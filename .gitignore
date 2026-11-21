@@ -44,3 +44,48 @@ work/transcripts/
 work/ocr/
 work/*.log
 work/ytdlp.log
+
+# Local research derivatives contain source frames or full archived pages.
+work/contact/
+work/archive_txt/*
+!work/archive_txt/BINARIES.md
+
+# Local prototype databases
+prototype/data/
+*.db
+
+# Local databases, credentials, downloads, and driver artifacts
+*.[dD][bB]
+*.[dD][bB]-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+.env
+.env.*
+.envrc
+secrets/
+secret/
+credentials/
+secrets.*
+credentials.*
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+.npmrc
+.netrc
+.pypirc
+[Dd]ownloads/
+*.part
+*.bak
+*.bak.*
+driver.out
+loop.out
+STATE/logs/
+walkthroughs/run.log
+
+# Raw OCR of source screenshots can include personal data
+work/ocr_preliminary/

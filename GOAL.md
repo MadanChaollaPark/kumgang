@@ -1,6 +1,6 @@
 # GOAL (shared brief for every agent in this loop)
 
-Project: ORIGINAL Korean-language replacement for **금강장사 3.0** (사찰신도 관리프로그램 by 투투컴퓨터, Seoul; developed since 1988; product page https://www.twotwocom.co.kr/document/sub2_1), built from public evidence only. Everything lives in /workspace/kumgang. All UI/text in Korean. This mirrors the earlier /workspace/garamjigi project (do NOT read-modify anything outside /workspace/kumgang; never touch /workspace/garamjigi, /workspace/loop, r10 or flashcard-ext).
+Project: ORIGINAL Korean-language replacement for **금강장사 3.0** (사찰신도 관리프로그램 by 투투컴퓨터, Seoul; developed since 1988; product page https://www.twotwocom.co.kr/document/sub2_1), built from public evidence only. Everything lives in /workspace/kumgang. All UI/text in Korean. This mirrors the earlier /workspace/garamjigi project. Work only in /workspace/kumgang, with read-only access to the shared workflow reference below.
 
 Modules to cover (from the official product page, sources/site/document_sub2_1.md):
 일정관리 · 신도관리(축원 입력/수정/삭제, 가족, 영가, 동참기도조회, 시주내역, 도로명주소/우편번호) · 종무관리(행사 접수 + 수입/지출 한곳에서, 일일 결산) · 기부금영수증 · 기도관리(큰항목: 일반행사/인등행사/연등행사/영가행사/불사행사; 년도별 행사 생성; 인등·연등·영가는 등 위치; 동참회원, 회비납부내역, 미수관리, 출력양식) · 회계관리(일/월/년 결산, 항목별 계표, 자금 유동현황/예산) · 생일관리(날짜/나이별 검색, 연령별 편지) · 모듬처리(선택 축원 일괄 작업) · 전체신도 인쇄(축원문, 영가축원문, 등표, 위패, 봉투/라벨) · SMS전송 (**local stub only: write to an outbox table/log; never send, never call any SMS API**). Also seen in videos: 축원검색, 영가관리, 신수보기, 전체신도검색, 행사설정, 행사접수, 사찰 수입지출, 수입지출현황.
@@ -32,4 +32,6 @@ Deliverables (all under /workspace/kumgang)
 6. docs/EVIDENCE_INDEX.md mapping claims to video/frame/timestamp/URL, with a few key frame images copied to docs/evidence/ (no real personal data).
 7. Final zip: kumgang-deliverables.zip (docs, prototype minus node_modules/venvs, walkthroughs incl. screenshots, key evidence frames/transcript excerpts; NOT the videos, installers, downloaded binaries or full copies of manuals/pages — cite them instead; short excerpts only).
 
-Files used by the loop: STATE/PLAN.md (orchestrator), STATE/BUILD_REPORT.md (builder), STATE/REVIEW.md (reviewer = orchestrator model), STATE/CHECKLIST.md (living checklist, orchestrator owns), STATE/ALL_DONE (reviewer only, when everything is verified), LOOP_LOG.md (driver owns; do not edit). Tests: the driver runs `bash prototype/run_tests.sh` itself after every build — create and maintain that script (exit 0 = pass).
+Files used by the loop: STATE/PLAN.md (orchestrator), STATE/BUILD_REPORT.md (builder), STATE/REVIEW.md (Codex Sol reviewer), STATE/CHECKLIST.md (living checklist, orchestrator owns), STATE/ALL_DONE (reviewer only, when everything is verified), LOOP_LOG.md (driver owns; do not edit). Tests: the driver runs `bash prototype/run_tests.sh` itself after every build — create and maintain that script (exit 0 = pass).
+
+Workflow reference: read /workspace/vendor-hunt/workflow-maps/KUMGANG_WORKFLOWS.md when present; cover every listed workflow and automate steps flagged as copy-paste. Clean-room: never copy assets/layouts/code.
