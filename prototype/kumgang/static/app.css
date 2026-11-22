@@ -161,7 +161,7 @@ button:disabled { opacity: .5; cursor: default; }
 .form-grid > .checks { align-content: start; }
 .form-grid > .wide { grid-column: 1 / -1; }
 .field { display: grid; align-content: start; gap: 5px; }
-.field > span { color: var(--forest); font-size: .87rem; font-weight: 650; }
+.field > label { color: var(--forest); font-size: .87rem; font-weight: 650; }
 .field input, .field select, .field textarea {
   width: 100%;
   min-height: 39px;

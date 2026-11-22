@@ -46,7 +46,7 @@ class RoundTwoHTTP(WebFixture):
         new_url = "/receipts/new?household=1&year=2026"
         option = f'name="ledger_ids" value="{ledger_id}"'
         self.get(new_url, option)
-        location = self.issue(ledger_id, donor_name="<기부자>", donor_addr="가상시 연꽃로 88")
+        location = self.issue(ledger_id, donor_name="<기부자>", donor_addr="가상시 연꽃로 88", donor_confirmed=1)
         path = location.split("?")[0]
         receipt = self.get(location, "2026-0001")
         for text in ("일련번호", "합계", "120,000원", "금 일십이만원정", "(직인)", "******-*******",

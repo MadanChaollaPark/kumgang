@@ -42,6 +42,7 @@ PRINT_KINDS = {"chukwon": "축원문", "spirit-chukwon": "영가축원문", "lam
                "wipae": "위패", "labels": "봉투·라벨"}
 PRINT_SCOPES = (("all", "전체신도"), ("modum", "모듬"), ("event", "행사"), ("selected", "선택한 축원번호"))
 SMS_BANNER = "이 시제품은 문자를 실제로 보내지 않습니다. 보관함에만 기록합니다."
+BOOLEAN_ATTRIBUTES = {"checked", "selected", "required", "disabled", "autofocus", "readonly", "hidden", "multiple"}
 
 
 def h(value):
@@ -57,6 +58,8 @@ def attributes(**options):
     parts = []
     for name, value in options.items():
         name = name.rstrip("_").replace("_", "-")
+        if name in BOOLEAN_ATTRIBUTES and not value:
+            continue
         if value is True:
             parts.append(f" {name}")
         elif value is not False and value is not None:
@@ -73,8 +76,11 @@ def link(text, href, **options):
     return f"<a{attributes(href=href, **options)}>{h(text)}</a>"
 
 
-def field(label, control, *, wide=False):
-    return f'<label class="field{" wide" if wide else ""}"><span>{h(label)}</span>{control}</label>'
+def field(label, render, name, *args, wide=False, ident=None, **options):
+    ident = ident or f"field-{name}"
+    control = render(name, *args, id=ident, **options)
+    return (f'<div class="field{" wide" if wide else ""}">'
+            f'<label for="{h(ident)}">{h(label)}</label>{control}</div>')
 
 
 def input_box(name, value="", **options):
@@ -91,7 +97,11 @@ def select_box(name, choices, selected="", **options):
     for item in choices:
         value, label = item if isinstance(item, tuple) else (item, item)
         tags.append(f"<option{attributes(value=value, selected=str(value) == str(selected))}>{h(label)}</option>")
-    return f"<select{attributes(name=name, **options)}>{''.join(tags)}</select>"
+    return select_html(name, "".join(tags), **options)
+
+
+def select_html(name, tags, **options):
+    return f"<select{attributes(name=name, **options)}>{tags}</select>"
 
 
 def textarea(name, value="", **options):
@@ -99,7 +109,13 @@ def textarea(name, value="", **options):
 
 
 def check(name, label, checked=False, value="1", **options):
-    return f'<label class="check">{input_box(name, value, type="checkbox", checked=checked, **options)}<span>{h(label)}</span></label>'
+    return choice_input(name, label, value, type="checkbox", checked=bool(checked), **options)
+
+
+def choice_input(name, label, value, **options):
+    ident = f"choice-{name}-{value}"
+    control = input_box(name, value, **options, id=ident)
+    return f'<label class="check" for="{h(ident)}">{control}<span>{h(label)}</span></label>'
 
 
 def panel(title, body, *, ident=None, action=""):
@@ -271,9 +287,9 @@ class Page:
         partial = svc.flag(self.query.get("partial"))
         results = svc.search_households(self.conn, query, criterion, partial, kind)
         controls = (
-            field("검색어", input_box("q", query, autofocus=True, data_search=True, maxlength=200))
-            + field("검색 기준", select_box("field", svc.SEARCH_FIELDS, criterion))
-            + field("신도 구분", select_box("kind", (("", "전체신도"), *svc.HOUSEHOLD_KINDS), kind))
+            field("검색어", input_box, "q", query, autofocus=True, data_search=True, maxlength=200)
+            + field("검색 기준", select_box, "field", svc.SEARCH_FIELDS, criterion)
+            + field("신도 구분", select_box, "kind", (("", "전체신도"), *svc.HOUSEHOLD_KINDS), kind)
             + check("partial", "검색어 포함으로 찾기", partial)
             + buttons(button("검색", class_="primary"))
         )
@@ -297,19 +313,19 @@ class Page:
 
     def household_form(self, values, path, *, new=False):
         controls = (
-            field("대주 성명", input_box("head_name", values.get("head_name"), required=True, autofocus=True,
-                                       maxlength=60)) if new else ""
+            field("대주 성명", input_box, "head_name", values.get("head_name"), required=True, autofocus=True,
+                                       maxlength=60) if new else ""
         )
         controls += (
-            field("신도 구분", select_box("kind", svc.HOUSEHOLD_KINDS, values.get("kind", "신도"),
-                                         autofocus=not new))
-            + field("전화번호", input_box("phone", values.get("phone"), type="tel", maxlength=40))
-            + field("휴대전화", input_box("mobile", values.get("mobile"), type="tel", maxlength=40))
-            + field("우편번호", input_box("zipcode", values.get("zipcode"), inputmode="numeric",
-                                        maxlength=5, pattern="[0-9]{5}"))
-            + field("도로명주소", input_box("road_addr", values.get("road_addr"), maxlength=200))
-            + field("상세주소", input_box("addr_detail", values.get("addr_detail"), maxlength=200))
-            + field("비고", textarea("memo", values.get("memo"), maxlength=2000, rows=2), wide=True)
+            field("신도 구분", select_box, "kind", svc.HOUSEHOLD_KINDS, values.get("kind", "신도"),
+                                         autofocus=not new)
+            + field("전화번호", input_box, "phone", values.get("phone"), type="tel", maxlength=40)
+            + field("휴대전화", input_box, "mobile", values.get("mobile"), type="tel", maxlength=40)
+            + field("우편번호", input_box, "zipcode", values.get("zipcode"), inputmode="numeric",
+                                        maxlength=5, pattern="[0-9]{5}")
+            + field("도로명주소", input_box, "road_addr", values.get("road_addr"), maxlength=200)
+            + field("상세주소", input_box, "addr_detail", values.get("addr_detail"), maxlength=200)
+            + field("비고", textarea, "memo", values.get("memo"), maxlength=2000, rows=2, wide=True)
             + '<div class="checks">'
             + check("addr_unknown", "주소불명", svc.flag(values.get("addr_unknown")))
             + check("sms_ok", "문자 수신 동의", svc.flag(values.get("sms_ok")))
@@ -331,7 +347,7 @@ class Page:
             self.fields or {}, "/chukwon/new", new=True
         )), back="/chukwon", status=self.error_status())
 
-    def household(self, household_id):
+    def household(self, household_id, *, status=None):
         record = svc.get_household(self.conn, household_id)
         path = f"/chukwon/{household_id}"
         if self.fields is not None:
@@ -380,13 +396,13 @@ class Page:
             + link("동참/시주 조회", f"{path}/history", class_="button secondary")
             + link("행사접수", url("/intake", household=household_id), class_="button primary")
         )
-        return self.content("축원문", body, actions=actions, back="/chukwon", status=self.error_status())
+        return self.content("축원문", body, actions=actions, back="/chukwon", status=status or self.error_status())
 
     def remove_household(self, household_id):
         self.attempt(lambda: svc.delete_household(self.conn, household_id))
         if self.error:
             self.fields = None
-            return self.household(household_id)
+            return self.household(household_id, status=HTTPStatus.OK)
         return self.redirect("/chukwon", "household-deleted")
 
     def household_history(self, household_id):
@@ -417,16 +433,16 @@ class Page:
             if saved is not None:
                 return self.redirect_to_section(base, "member-saved", "family")
         controls = (
-            field("성명", input_box("name", values.get("name"), autofocus=True, required=True, maxlength=60))
-            + field("관계", input_box("relation", values.get("relation"), required=True, maxlength=40,
-                                       placeholder="예: 배우자"))
-            + field("음양", select_box("calendar", (("양", "양력"), ("음", "음력")), values.get("calendar", "양")))
-            + field("생년", input_box("birth_y", values.get("birth_y"), type="number", min=1, max=9999))
-            + field("생월", input_box("birth_m", values.get("birth_m"), type="number", min=1, max=12))
-            + field("생일", input_box("birth_d", values.get("birth_d"), type="number", min=1, max=31))
-            + field("생시", input_box("birth_hour", values.get("birth_hour"), maxlength=40))
-            + field("휴대전화", input_box("mobile", values.get("mobile"), type="tel", maxlength=40))
-            + field("순서", input_box("ord", values.get("ord"), type="number", min=1, max=99999))
+            field("성명", input_box, "name", values.get("name"), autofocus=True, required=True, maxlength=60)
+            + field("관계", input_box, "relation", values.get("relation"), required=True, maxlength=40,
+                                       placeholder="예: 배우자")
+            + field("음양", select_box, "calendar", (("양", "양력"), ("음", "음력")), values.get("calendar", "양"))
+            + field("생년", input_box, "birth_y", values.get("birth_y"), type="number", min=1, max=9999)
+            + field("생월", input_box, "birth_m", values.get("birth_m"), type="number", min=1, max=12)
+            + field("생일", input_box, "birth_d", values.get("birth_d"), type="number", min=1, max=31)
+            + field("생시", input_box, "birth_hour", values.get("birth_hour"), maxlength=40)
+            + field("휴대전화", input_box, "mobile", values.get("mobile"), type="tel", maxlength=40)
+            + field("순서", input_box, "ord", values.get("ord"), type="number", min=1, max=99999)
             + buttons(button("저장", class_="primary"))
         )
         body = form(path, controls, class_="form-grid")
@@ -462,15 +478,15 @@ class Page:
                 return self.redirect_to_section(base, "spirit-saved", "spirits")
         family = [("", "미지정")] + [(row["id"], row["name"]) for row in svc.members(self.conn, household_id)]
         controls = (
-            field("영가명", input_box("name", values.get("name"), autofocus=True, required=True, maxlength=60))
-            + field("본관", input_box("bongwan", values.get("bongwan"), maxlength=40))
-            + field("성별", select_box("gender", (("", "미지정"), "남", "여", "미상"), values.get("gender", "")))
-            + field("복위와의 관계", input_box("relation_to_bokwi", values.get("relation_to_bokwi"), maxlength=60))
-            + field("복위", select_box("bokwi_member_id", family, values.get("bokwi_member_id", "")))
-            + field("사망일", input_box("death_date", values.get("death_date"), type="date"))
-            + field("제사 월", input_box("jesa_month", values.get("jesa_month"), type="number", min=1, max=12))
-            + field("제사 일", input_box("jesa_day", values.get("jesa_day"), type="number", min=1, max=31))
-            + field("순서", input_box("ord", values.get("ord"), type="number", min=1, max=99999))
+            field("영가명", input_box, "name", values.get("name"), autofocus=True, required=True, maxlength=60)
+            + field("본관", input_box, "bongwan", values.get("bongwan"), maxlength=40)
+            + field("성별", select_box, "gender", (("", "미지정"), "남", "여", "미상"), values.get("gender", ""))
+            + field("복위와의 관계", input_box, "relation_to_bokwi", values.get("relation_to_bokwi"), maxlength=60)
+            + field("복위", select_box, "bokwi_member_id", family, values.get("bokwi_member_id", ""))
+            + field("사망일", input_box, "death_date", values.get("death_date"), type="date")
+            + field("제사 월", input_box, "jesa_month", values.get("jesa_month"), type="number", min=1, max=12)
+            + field("제사 일", input_box, "jesa_day", values.get("jesa_day"), type="number", min=1, max=31)
+            + field("순서", input_box, "ord", values.get("ord"), type="number", min=1, max=99999)
             + buttons(button("저장", class_="primary"))
         )
         body = form(path, controls, class_="form-grid")
@@ -497,7 +513,7 @@ class Page:
             household_id = svc.record_id(household_id, "축원")
             svc.get_household(self.conn, household_id)
         choices = [("", "전체 축원"), *((row["id"], household_label(row)) for row in svc.search_households(self.conn))]
-        filters = field("축원", select_box("household", choices, household_id, autofocus=True))
+        filters = field("축원", select_box, "household", choices, household_id, autofocus=True)
         filters += buttons(button("조회", class_="primary"))
         entries = [
             (link(row["receipt_no"], f'/receipts/{row["id"]}/print'), h(row["year"]), h(row["donor_name"]),
@@ -518,8 +534,8 @@ class Page:
         household = svc.get_household(self.conn, svc.record_id(household_id, "축원")) if household_id else None
         choices = [("", "축원 선택"), *((row["id"], household_label(row)) for row in svc.search_households(self.conn))]
         filters = (
-            field("축원", select_box("household", choices, household_id, autofocus=True, required=True))
-            + field("기부 연도", input_box("year", year, type="number", min=1900, max=9999, required=True))
+            field("축원", select_box, "household", choices, household_id, autofocus=True, required=True)
+            + field("기부 연도", input_box, "year", year, type="number", min=1900, max=9999, required=True)
             + buttons(button("시주내역 조회", class_="primary"))
         )
         body = panel("발급 대상", form("/receipts/new", filters, method="get", class_="filters"))
@@ -528,14 +544,16 @@ class Page:
                 raise svc.RuleError("발급할 축원을 골라 주세요.")
             receipt_id = self.attempt(lambda: svc.issue_receipt(
                 self.conn, household["id"], year, params.get("ledger_ids", ()),
-                donor_name=params.get("donor_name"), donor_addr=params.get("donor_addr")
+                donor_name=params.get("donor_name"), donor_addr=params.get("donor_addr"),
+                donor_confirmed=params.get("donor_confirmed") == "1",
             ))
             if receipt_id is not None:
                 return self.redirect(f"/receipts/{receipt_id}/print", "receipt-issued")
         if household:
             entries = []
             checked = set(params.get("ledger_ids", ()))
-            for row in svc.eligible_donations(self.conn, household["id"], year):
+            donations = svc.eligible_donations(self.conn, household["id"], year)
+            for row in donations:
                 value = str(row["id"])
                 entries.append((
                     check("ledger_ids", f'{row["tx_date"]} {row["account_name"]} 선택', value in checked, value),
@@ -543,15 +561,20 @@ class Page:
                 ))
             eligible = table(("선택", "날짜", "구분", "입금자명", "내역", "금액"), entries,
                              "발급할 수 있는 수입 내역이 없습니다.")
+            donor_name = params.get("donor_name", household["head_name"])
             controls = (
-                field("기부자 성명", input_box("donor_name", params.get("donor_name", household["head_name"]),
-                                             maxlength=60, required=True))
-                + field("기부자 주소", input_box("donor_addr", params.get("donor_addr", address(household)),
-                                              maxlength=400), wide=True)
+                field("기부자 성명", input_box, "donor_name", donor_name,
+                                             maxlength=60, required=True)
+                + field("기부자 주소", input_box, "donor_addr", params.get("donor_addr", address(household)),
+                                              maxlength=400, wide=True)
             )
+            selected = [row for row in donations if str(row["id"]) in checked]
+            confirmation = ""
+            if svc.receipt_donor_mismatches(selected, donor_name or household["head_name"] or ""):
+                confirmation = check("donor_confirmed", "납부자와 기부자가 다름을 확인했습니다")
             body += panel("기부내용선택", form(
                 "/receipts/new", hidden("household", household["id"]) + hidden("year", year)
-                + f'<div class="form-grid">{controls}</div>' + eligible
+                + f'<div class="form-grid">{controls}</div>' + eligible + confirmation
                 + buttons(button("발급", class_="primary", disabled=not entries)), class_="stack-form"
             ) if entries else eligible)
         return self.content("기부금영수증 발급", body, back=url("/receipts", household=household_id),
@@ -586,7 +609,7 @@ class Page:
         body += "</article>"
         if not receipt["voided_at"]:
             controls = (
-                field("취소 사유", input_box("reason", (self.fields or {}).get("reason"), required=True, maxlength=200))
+                field("취소 사유", input_box, "reason", (self.fields or {}).get("reason"), required=True, maxlength=200)
                 + buttons(button("영수증 취소", class_="danger"))
             )
             body += '<div class="no-print receipt-controls">' + panel("발급 취소", form(
@@ -610,14 +633,14 @@ class Page:
         events = [(row["id"], f'{row["year"]} · {row["name"]}') for row in svc.events(self.conn)]
         scope = self.query.get("scope", "all")
         controls = (
-            field("대상", select_box("scope", PRINT_SCOPES, scope, autofocus=True, data_print_scope=True))
-            + field("양식", select_box("kind", PRINT_KINDS.items(), self.query.get("format", "chukwon")))
-            + field("모듬", select_box("modum", (("", "모듬 선택"), *groups), self.query.get("modum"),
-                                     data_print_target="modum"))
-            + field("행사", select_box("event", (("", "행사 선택"), *events), self.query.get("event"),
-                                     data_print_target="event"))
-            + field("축원번호", input_box("numbers", self.query.get("numbers"), placeholder="예: 000001, 000002",
-                                        data_print_target="selected"))
+            field("대상", select_box, "scope", PRINT_SCOPES, scope, autofocus=True, data_print_scope=True)
+            + field("양식", select_box, "kind", PRINT_KINDS.items(), self.query.get("format", "chukwon"))
+            + field("모듬", select_box, "modum", (("", "모듬 선택"), *groups), self.query.get("modum"),
+                                     data_print_target="modum")
+            + field("행사", select_box, "event", (("", "행사 선택"), *events), self.query.get("event"),
+                                     data_print_target="event")
+            + field("축원번호", input_box, "numbers", self.query.get("numbers"), placeholder="예: 000001, 000002",
+                                        data_print_target="selected")
             + buttons(button("미리보기", class_="primary"))
         )
         body = panel("인쇄 대상과 양식", form("/print", controls, method="get", class_="form-grid"))
@@ -698,10 +721,14 @@ class Page:
                     f'<p>복위 {h(spirit["bokwi_name"] or row["head_name"])}</p></article>' for spirit in spirits
                 )
             elif spirits:
-                names = "".join(f'<li>{h(spirit["name"])}</li>' for spirit in spirits)
+                names = "".join(
+                    f'<li><strong>{h(spirit["name"])}</strong> '
+                    f'<span>복위 {h(spirit["bokwi_name"] or row["head_name"])}</span></li>'
+                    for spirit in spirits
+                )
                 cards.append(
                     '<article class="print-paper chukwon-sheet"><h2>영가축원문</h2>'
-                    f'<p>축원번호 {h(row["chukwon_no"])}</p><p>복위 {h(row["head_name"])}</p>'
+                    f'<p>축원번호 {h(row["chukwon_no"])}</p>'
                     f'<h3>영가</h3><ul>{names}</ul></article>'
                 )
         return cards
@@ -710,11 +737,11 @@ class Page:
         params = bulk_fields(self.query, "start end min_age max_age kind")
         rows = self.attempt(lambda: svc.birthdays(self.conn, **params))
         controls = (
-            field("양력 시작 월일", input_box("start", params["start"], placeholder="MM-DD", maxlength=5, autofocus=True))
-            + field("양력 끝 월일", input_box("end", params["end"], placeholder="MM-DD", maxlength=5))
-            + field("최소 나이", input_box("min_age", params["min_age"], type="number", min=1, max=150))
-            + field("최대 나이", input_box("max_age", params["max_age"], type="number", min=1, max=150))
-            + field("신도 구분", select_box("kind", (("", "전체신도"), *svc.HOUSEHOLD_KINDS), params["kind"]))
+            field("양력 시작 월일", input_box, "start", params["start"], placeholder="MM-DD", maxlength=5, autofocus=True)
+            + field("양력 끝 월일", input_box, "end", params["end"], placeholder="MM-DD", maxlength=5)
+            + field("최소 나이", input_box, "min_age", params["min_age"], type="number", min=1, max=150)
+            + field("최대 나이", input_box, "max_age", params["max_age"], type="number", min=1, max=150)
+            + field("신도 구분", select_box, "kind", (("", "전체신도"), *svc.HOUSEHOLD_KINDS), params["kind"])
             + buttons(button("검색", class_="primary"))
         )
         filters = form("/birthdays", controls, method="get", class_="form-grid")
@@ -778,8 +805,8 @@ class Page:
             for row in groups
         ]
         filters = (
-            field("대주·가족 성명", input_box("q", query, autofocus=True, data_search=True, maxlength=200))
-            + field("모듬", select_box("modum", (("", "전체신도"), *choices), group_id))
+            field("대주·가족 성명", input_box, "q", query, autofocus=True, data_search=True, maxlength=200)
+            + field("모듬", select_box, "modum", (("", "전체신도"), *choices), group_id)
             + buttons(button("검색", class_="primary"))
         )
         rows = [row for row in svc.search_households(self.conn, query, partial=True)
@@ -796,8 +823,8 @@ class Page:
         results = table(("선택", "축원번호", "대주", "신도 구분", "주소"), entries, "해당하는 축원이 없습니다.")
         if entries:
             change_controls = (
-                field("변경할 모듬", select_box("group", (("", "모듬 선택"), *choices),
-                                           (self.fields or {}).get("group") or group_id))
+                field("변경할 모듬", select_box, "group", (("", "모듬 선택"), *choices),
+                                           (self.fields or {}).get("group") or group_id)
                 + buttons(
                     button("모듬에 추가", name="action", value="add", class_="primary"),
                     button("모듬에서 빼기", name="action", value="remove"),
@@ -832,15 +859,15 @@ class Page:
         groups = [(row["id"], f'{row["name"]} · {row["count"]}세대') for row in svc.modum_groups(self.conn)]
         eligible = [row for row in svc.search_households(self.conn) if row["sms_ok"] and row["mobile"].strip()]
         controls = (
-            field("대상", select_box("audience", (("selected", "선택 축원"), ("modum", "모듬")),
-                                    audience, autofocus=True, data_sms_audience=True))
-            + field("모듬", select_box("modum", (("", "모듬 선택"), *groups), modum_id, data_sms_modum=True))
+            field("대상", select_box, "audience", (("selected", "선택 축원"), ("modum", "모듬")),
+                                    audience, autofocus=True, data_sms_audience=True)
+            + field("모듬", select_box, "modum", (("", "모듬 선택"), *groups), modum_id, data_sms_modum=True)
             + '<fieldset class="wide" data-sms-households><legend>축원 선택</legend>'
             + "".join(check("household_ids", f'{household_label(row)} · {row["mobile"]}',
                             row["id"] in selected_ids, row["id"]) for row in eligible)
             + ('<p class="empty">휴대전화와 문자 수신 동의가 있는 축원이 없습니다.</p>' if not eligible else "")
             + "</fieldset>"
-            + field("본문", textarea("body", params.get("body"), rows=4, maxlength=2000, required=True), wide=True)
+            + field("본문", textarea, "body", params.get("body"), rows=4, maxlength=2000, required=True, wide=True)
             + buttons(button("보관함에 기록", class_="primary"))
         )
         body = f'<p class="alert success">{h(SMS_BANNER)}</p>'
@@ -860,7 +887,7 @@ class Page:
         start, end = svc.period_bounds("월", day)
         rows = svc.schedules(self.conn, start, end)
         controls = (
-            field("조회할 달", input_box("month", month, type="month", required=True, autofocus=True, min="0001-01", max="9999-12"))
+            field("조회할 달", input_box, "month", month, type="month", required=True, autofocus=True, min="0001-01", max="9999-12")
             + buttons(button("조회", class_="primary"), link("이번 달", "/schedule", class_="button"))
         )
         entries = [
@@ -894,11 +921,11 @@ class Page:
                 saved_on = svc.get_schedule(self.conn, saved)["date"]
                 return self.redirect("/schedule", "schedule-saved", month=saved_on[:7])
         controls = (
-            field("날짜", input_box("date", values.get("date"), type="date", required=True, autofocus=True))
-            + field("시간", input_box("start_time", values.get("start_time"), type="time"))
-            + field("구분", select_box("category", svc.SCHEDULE_KINDS, values.get("category")))
-            + field("제목", input_box("title", values.get("title"), required=True, maxlength=200), wide=True)
-            + field("메모", textarea("content", values.get("content"), rows=4, maxlength=2000), wide=True)
+            field("날짜", input_box, "date", values.get("date"), type="date", required=True, autofocus=True)
+            + field("시간", input_box, "start_time", values.get("start_time"), type="time")
+            + field("구분", select_box, "category", svc.SCHEDULE_KINDS, values.get("category"))
+            + field("제목", input_box, "title", values.get("title"), required=True, maxlength=200, wide=True)
+            + field("메모", textarea, "content", values.get("content"), rows=4, maxlength=2000, wide=True)
             + buttons(button("저장", class_="primary"))
         )
         body = form(path, controls, class_="form-grid")
@@ -920,8 +947,8 @@ class Page:
         category = self.query.get("category", "")
         rows = svc.events(self.conn, year, category)
         filters = form("/events",
-                       field("행사년도", select_box("year", (("", "전체 연도"), *years), year, autofocus=True))
-                       + field("행사분류", select_box("category", (("", "전체 분류"), *svc.CATEGORIES), category))
+                       field("행사년도", select_box, "year", (("", "전체 연도"), *years), year, autofocus=True)
+                       + field("행사분류", select_box, "category", (("", "전체 분류"), *svc.CATEGORIES), category)
                        + buttons(button("조회", class_="primary")), method="get", class_="filters")
         entries = [
             (h(row["year"]), h(row["category"]), link(row["name"], f'/events/{row["id"]}'),
@@ -960,21 +987,21 @@ class Page:
                 event = svc.get_event(self.conn, saved)
                 return self.redirect("/events", "event-saved", year=event["year"], category=event["category"])
         controls = (
-            field("행사명", input_box("name", values.get("name"), required=True, autofocus=True, maxlength=100))
-            + field("행사년도", input_box("year", values["year"], type="number", min=1900, max=9999, required=True))
-            + field("행사분류", select_box("category", svc.CATEGORIES, values["category"]))
-            + field("시작일", input_box("start_on", values.get("start_on"), type="date"))
-            + field("만료일", input_box("end_on", values.get("end_on"), type="date"))
-            + field("접수종류", select_box("intake_type", svc.INTAKE_TYPES, values["intake_type"], data_intake_type=True))
-            + field("회비구분", select_box("fee_type", svc.FEE_TYPES, values.get("fee_type", "동참금")))
-            + field("금액 (원)", input_box("amount", values["amount"], type="number", min=0,
-                                           max=svc.MAX_MONEY, required=True))
+            field("행사명", input_box, "name", values.get("name"), required=True, autofocus=True, maxlength=100)
+            + field("행사년도", input_box, "year", values["year"], type="number", min=1900, max=9999, required=True)
+            + field("행사분류", select_box, "category", svc.CATEGORIES, values["category"])
+            + field("시작일", input_box, "start_on", values.get("start_on"), type="date")
+            + field("만료일", input_box, "end_on", values.get("end_on"), type="date")
+            + field("접수종류", select_box, "intake_type", svc.INTAKE_TYPES, values["intake_type"], data_intake_type=True)
+            + field("회비구분", select_box, "fee_type", svc.FEE_TYPES, values.get("fee_type", "동참금"))
+            + field("금액 (원)", input_box, "amount", values["amount"], type="number", min=0,
+                                           max=svc.MAX_MONEY, required=True)
             + '<div class="lamp-fields wide" data-lamp-fields>'
-            + field("등 위치 수", input_box("lamp_count", values["lamp_count"], type="number", min=0,
-                                             max=svc.MAX_LAMP_SLOTS, data_lamp_count=True))
-            + field("위치 접두어", input_box("location_prefix", values["location_prefix"], maxlength=80))
+            + field("등 위치 수", input_box, "lamp_count", values["lamp_count"], type="number", min=0,
+                                             max=svc.MAX_LAMP_SLOTS, data_lamp_count=True)
+            + field("위치 접두어", input_box, "location_prefix", values["location_prefix"], maxlength=80)
             + "</div>"
-            + field("비고", textarea("memo", values.get("memo"), maxlength=2000, rows=2), wide=True)
+            + field("비고", textarea, "memo", values.get("memo"), maxlength=2000, rows=2, wide=True)
             + buttons(button("저장", class_="primary"))
         )
         content = form(path, controls, class_="form-grid")
@@ -1015,8 +1042,8 @@ class Page:
             if registration_id is not None:
                 return self.redirect(f"/intake/{registration_id}", "registered")
         query = data.get("q", "")
-        term = field("성명", input_box("q", query, autofocus=not household, data_search=True,
-                                     maxlength=200, placeholder="가족 또는 대주 이름"))
+        term = field("성명", input_box, "q", query, autofocus=not household, data_search=True,
+                                     maxlength=200, placeholder="가족 또는 대주 이름")
         search = form("/intake", term + hidden("event", event_id) + buttons(button("축원검색", class_="secondary")),
                       method="get", class_="filters")
         matches = svc.search_households(self.conn, query, partial=True) if query.strip() and not household else []
@@ -1039,8 +1066,8 @@ class Page:
         ]
         event_picker = form(
             "/intake", hidden("household", household_id) + hidden("q", query)
-            + field("행사", select_box("event", event_choices, event_id, required=True,
-                                       autofocus=bool(household and not event)))
+            + field("행사", select_box, "event", event_choices, event_id, required=True,
+                                       autofocus=bool(household and not event))
             + buttons(button("행사 선택", class_="secondary")), method="get", class_="filters"
         )
         body = '<div class="split">' + panel("축원 선택", search) + panel("행사 선택", event_picker) + "</div>"
@@ -1073,12 +1100,8 @@ class Page:
                 first = False
                 if lamp:
                     value = f"{label}:{person_id}"
-                    opts["required"] = True
-                    controls += (
-                        f'<label class="check">{input_box("person", value, type="radio", **opts,
-                                                        checked=values.get("person") == value)}'
-                        f'<span>{h(person["name"])}</span></label>'
-                    )
+                    controls += choice_input("person", person["name"], value, type="radio", required=True,
+                                             checked=values.get("person") == value, **opts)
                 else:
                     controls += check(parameter, person["name"], person_id in values.get(parameter, []), person_id, **opts)
             if not people:
@@ -1089,15 +1112,15 @@ class Page:
             controls += slot_grid(svc.lamp_slots(self.conn, event["id"]), values.get("slot_id"),
                                   prefix=event["location_prefix"])
         controls += (
-            field("신청자", input_box("applicant", values.get("applicant", household["head_name"]),
-                                      required=True, maxlength=60))
-            + field("동참금 (원)", input_box("pledged", values.get("pledged", event["amount"]), type="number",
-                                           min=0, max=svc.MAX_MONEY, required=True))
-            + field("입금액 (원)", input_box("initial_amount", values.get("initial_amount", 0), type="number",
-                                           min=0, max=svc.MAX_MONEY))
-            + field("입금 구분", select_box("method", svc.METHODS, values.get("method", "현금")))
-            + field("작업자", input_box("worker", values.get("worker", "종무실"), maxlength=60))
-            + field("입금 내역", input_box("memo", values.get("memo"), maxlength=2000))
+            field("신청자", input_box, "applicant", values.get("applicant", household["head_name"]),
+                                      required=True, maxlength=60)
+            + field("동참금 (원)", input_box, "pledged", values.get("pledged", event["amount"]), type="number",
+                                           min=0, max=svc.MAX_MONEY, required=True)
+            + field("입금액 (원)", input_box, "initial_amount", values.get("initial_amount", 0), type="number",
+                                           min=0, max=svc.MAX_MONEY)
+            + field("입금 구분", select_box, "method", svc.METHODS, values.get("method", "현금"))
+            + field("작업자", input_box, "worker", values.get("worker", "종무실"), maxlength=60)
+            + field("입금 내역", input_box, "memo", values.get("memo"), maxlength=2000)
             + buttons(button("접수 저장", class_="primary"))
         )
         return form("/intake", controls, class_="form-grid")
@@ -1143,13 +1166,13 @@ class Page:
             if action == "pay":
                 values = self.fields or {}
                 controls = (
-                    field("금액 (원)", input_box("amount", values.get("amount", record["outstanding"]),
+                    field("금액 (원)", input_box, "amount", values.get("amount", record["outstanding"]),
                                                 type="number", min=1, max=record["outstanding"], required=True,
-                                                autofocus=True))
-                    + field("입금일", input_box("paid_on", values.get("paid_on", db.today()), type="date", required=True))
-                    + field("구분", select_box("method", svc.METHODS, values.get("method", "현금")))
-                    + field("작업자", input_box("worker", values.get("worker", "종무실"), maxlength=60, required=True))
-                    + field("내역", input_box("memo", values.get("memo"), maxlength=2000), wide=True)
+                                                autofocus=True)
+                    + field("입금일", input_box, "paid_on", values.get("paid_on", db.today()), type="date", required=True)
+                    + field("구분", select_box, "method", svc.METHODS, values.get("method", "현금"))
+                    + field("작업자", input_box, "worker", values.get("worker", "종무실"), maxlength=60, required=True)
+                    + field("내역", input_box, "memo", values.get("memo"), maxlength=2000, wide=True)
                     + buttons(button("입금 저장", class_="primary"))
                 )
                 body += panel("회비입력", form(f"{base}/pay", controls, class_="form-grid"))
@@ -1172,8 +1195,8 @@ class Page:
         day = svc.date_value(self.query.get("date") or db.today(), "날짜")
         direction = self.query.get("direction", "")
         controls = (
-            field("날짜", input_box("date", day, type="date", required=True, autofocus=True))
-            + field("수입/지출", select_box("direction", (("", "전체"), *svc.DIRECTIONS), direction))
+            field("날짜", input_box, "date", day, type="date", required=True, autofocus=True)
+            + field("수입/지출", select_box, "direction", (("", "전체"), *svc.DIRECTIONS), direction)
             + buttons(button("조회", class_="secondary"))
         )
         records = svc.ledger_rows(self.conn, day, day, direction=direction)
@@ -1226,17 +1249,17 @@ class Page:
                                           for row in svc.search_households(self.conn)]
         controls = (
             hidden("return_to", return_to)
-            + field("날짜", input_box("tx_date", values["tx_date"], type="date", required=True, autofocus=True))
-            + field("수입/지출", select_box("direction", svc.DIRECTIONS, direction,
-                                          data_account_direction=True, disabled=bool(linked)))
+            + field("날짜", input_box, "tx_date", values["tx_date"], type="date", required=True, autofocus=True)
+            + field("수입/지출", select_box, "direction", svc.DIRECTIONS, direction,
+                                          data_account_direction=True, disabled=bool(linked))
             + options
-            + field("금액 (원)", input_box("amount", values.get("amount"), type="number", min=1, max=svc.MAX_MONEY,
-                                          required=True))
-            + field("구분", select_box("method", svc.METHODS, values.get("method", "현금")))
-            + field("축원", select_box("household_id", households, values.get("household_id"), disabled=bool(linked)))
-            + field("입금자명", input_box("payer_name", values.get("payer_name"), maxlength=60, readonly=bool(linked)))
-            + field("작업자", input_box("worker", values["worker"], maxlength=60, required=True))
-            + field("내역", textarea("memo", values.get("memo"), maxlength=2000, rows=2), wide=True)
+            + field("금액 (원)", input_box, "amount", values.get("amount"), type="number", min=1, max=svc.MAX_MONEY,
+                                          required=True)
+            + field("구분", select_box, "method", svc.METHODS, values.get("method", "현금"))
+            + field("축원", select_box, "household_id", households, values.get("household_id"), disabled=bool(linked))
+            + field("입금자명", input_box, "payer_name", values.get("payer_name"), maxlength=60, readonly=bool(linked))
+            + field("작업자", input_box, "worker", values["worker"], maxlength=60, required=True)
+            + field("내역", textarea, "memo", values.get("memo"), maxlength=2000, rows=2, wide=True)
         )
         if linked:
             controls += (hidden("direction", direction) + hidden("account_id", values["account_id"])
@@ -1268,7 +1291,7 @@ class Page:
             if not self.error:
                 return self.redirect("/ledger/close", "closed", date=day)
         controls = (
-            field("날짜", input_box("date", day, type="date", required=True, autofocus=True))
+            field("날짜", input_box, "date", day, type="date", required=True, autofocus=True)
             + buttons(button("조회", class_="secondary"))
         )
         closed = svc.get_close(self.conn, day)
@@ -1283,7 +1306,7 @@ class Page:
         if not closed:
             close_controls = (
                 hidden("date", day)
-                + field("작업자", input_box("worker", data.get("worker", "종무실"), maxlength=60, required=True))
+                + field("작업자", input_box, "worker", data.get("worker", "종무실"), maxlength=60, required=True)
                 + buttons(button("일일 결산 처리", class_="primary", disabled=not records))
             )
             close_body += form("/ledger/close", close_controls, class_="filters close-form",
@@ -1301,15 +1324,15 @@ class Page:
         account_id = self.query.get("account_id", "")
         worker = self.query.get("worker", "")
         controls = (
-            field("일/월/년/기간", select_box("period", ("일", "월", "년", "기간"), period, autofocus=True,
-                                           data_report_period=True))
-            + field("기준일", input_box("date", start_field, type="date", required=True))
-            + field("기간 마지막 날", input_box("end", end_field, type="date", data_report_end=True))
-            + field("수입/지출", select_box("direction", (("", "전체"), *svc.DIRECTIONS), direction))
-            + field("조회 구분", select_box("status", (("", "입출금내역"), ("삭제", "삭제내역"),
-                                                      ("미결산", "미결산내역"), ("결산", "결산내역")), status))
-            + field("계정과목", select_box("account_id", account_report_options(svc.accounts(self.conn)), account_id))
-            + field("작업자", input_box("worker", worker, maxlength=60))
+            field("일/월/년/기간", select_box, "period", ("일", "월", "년", "기간"), period, autofocus=True,
+                                           data_report_period=True)
+            + field("기준일", input_box, "date", start_field, type="date", required=True)
+            + field("기간 마지막 날", input_box, "end", end_field, type="date", data_report_end=True)
+            + field("수입/지출", select_box, "direction", (("", "전체"), *svc.DIRECTIONS), direction)
+            + field("조회 구분", select_box, "status", (("", "입출금내역"), ("삭제", "삭제내역"),
+                                                      ("미결산", "미결산내역"), ("결산", "결산내역")), status)
+            + field("계정과목", select_box, "account_id", account_report_options(svc.accounts(self.conn)), account_id)
+            + field("작업자", input_box, "worker", worker, maxlength=60)
             + buttons(button("조회", class_="primary"))
         )
         records = svc.ledger_rows(self.conn, start, end, direction=direction, status=status,
@@ -1328,12 +1351,13 @@ def slot_grid(slots, selected, registration_id=None, *, prefix="", autofocus=Fal
         occupied = row["registration_id"] is not None and row["registration_id"] != registration_id
         location = row["location_label"].removeprefix(prefix + " ") if prefix else row["location_label"]
         checked = str(row["id"]) == str(selected) and not occupied
+        ident = f'slot-{row["id"]}'
         selector = input_box("slot_id", row["id"], type="radio", disabled=occupied,
-                             required=not occupied, checked=checked, autofocus=autofocus and checked)
+                             required=not occupied, checked=checked, autofocus=autofocus and checked, id=ident)
         inputs.append(
-            f'<label class="slot{" occupied" if occupied else ""}" title="{h(row["location_label"])}">'
+            f'<label class="slot{" occupied" if occupied else ""}" for="{ident}" title="{h(row["location_label"])}">'
             f'{selector}'
-            f'<span><strong>{h(row["slot_no"])}번</strong><small>{h(location)}</small>'
+            f'<span><strong>{h(row["slot_no"])}번</strong> <small>{h(location)}</small> '
             f'<small>{h("배정됨") if occupied else ""}</small></span></label>'
         )
     return (
@@ -1377,10 +1401,11 @@ def account_controls(accounts, selected, locked=False):
 
     controls = []
     for level, data_name in (("관", "data_account_root"), ("항", "data_account_middle"), ("목", "data_account_leaf")):
-        properties = attributes(name="account_id" if level == "목" else None, disabled=locked,
-                                required=level == "목" and not locked, **{data_name: True})
-        select = f'<select{properties}><option value="">{"선택" if level == "목" else "전체"}</option>{"".join(tags[level])}</select>'
-        controls.append(field(f"계정명({level})", select))
+        leaf = level == "목"
+        options = f'<option value="">{"선택" if leaf else "전체"}</option>{"".join(tags[level])}'
+        controls.append(field(f"계정명({level})", select_html, "account_id" if leaf else None, options,
+                              ident=data_name.removeprefix("data_").replace("_", "-"),
+                              disabled=locked, required=leaf and not locked, **{data_name: True}))
     return "".join(controls)
 
 
@@ -1488,6 +1513,19 @@ def parse_form(data):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def log_request(self, code="-", size="-"):
+        method = getattr(self, "command", None) or "-"
+        try:
+            path = urlsplit(getattr(self, "path", "")).path or "-"
+        except ValueError:
+            path = "-"
+        self.log_message("%s %s %s", method, path, code)
+
+    def log_error(self, *_):
+        # The protocol handler may include the raw request line in its error message.
+        # The status and parsed path are already recorded by log_request.
+        pass
+
     def do_GET(self):
         self.dispatch()
 

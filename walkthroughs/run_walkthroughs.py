@@ -1,4 +1,4 @@
-"""새 축원에 가족과 영가를 등록하고 각 단계의 화면을 기록한다."""
+"""가상 자료로 종무실 업무를 실행하고 각 단계의 화면을 기록한다."""
 
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -12,13 +12,26 @@ from time import monotonic, sleep
 from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
 
-from playwright.sync_api import Error as BrowserError, expect, sync_playwright
-
-
 WALKTHROUGHS = Path(__file__).resolve().parent
 ROOT = WALKTHROUGHS.parent
 SCREENSHOTS = WALKTHROUGHS / "screenshots"
 KST = timezone(timedelta(hours=9))
+
+REQUIRED_LABELS = tuple(
+    (path, label) for path, labels in (
+        ("/chukwon/new", ("대주 성명", "신도 구분", "도로명주소", "상세주소", "우편번호", "주소불명", "문자 수신 동의")),
+        ("/chukwon/1/member/new", ("성명", "관계", "생년", "생월", "생일")),
+        ("/chukwon/1/spirit/new", ("영가명", "본관", "성별", "복위와의 관계", "복위")),
+        ("/intake", ("성명", "행사")),
+        ("/intake?household=25&event={event}", ("동참금 (원)", "입금액 (원)", "입금 내역")),
+        ("/intake/{registration}/pay", ("금액 (원)", "내역")),
+        ("/ledger", ("날짜",)),
+        ("/ledger/new", ("날짜", "수입/지출", "계정명(목)", "금액 (원)", "축원", "내역")),
+        ("/receipts/new", ("축원", "기부 연도")),
+        ("/receipts/new?household=1&year=2026", ("{day} 시주금 선택",)),
+        ("/print", ("대상", "양식")),
+    ) for label in labels
+)
 
 
 class EnvironmentUnavailable(RuntimeError):
@@ -57,7 +70,7 @@ def ready_url(server, startup_log):
 
 @contextmanager
 def local_app():
-    with TemporaryDirectory(prefix=".round2-", dir=WALKTHROUGHS) as temp:
+    with TemporaryDirectory(prefix=".round3-", dir=WALKTHROUGHS) as temp:
         temp = Path(temp)
         startup_log = temp / "server.log"
         env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
@@ -79,16 +92,18 @@ def local_app():
                     server.wait(timeout=4)
 
 
-def new_household(page):
+def new_household(page, expect):
     page.goto("/chukwon/new")
-    head = page.get_by_label("대주 성명")
+    head = page.get_by_label("대주 성명", exact=True)
     expect(head).to_be_focused()
+    expect(page.get_by_label("주소불명", exact=True)).not_to_be_checked()
+    expect(page.get_by_label("문자 수신 동의", exact=True)).not_to_be_checked()
     head.fill("가상별가람")
     head.press("Tab")
-    expect(page.get_by_label("신도 구분")).to_be_focused()
-    page.get_by_label("도로명주소").fill("가상시 연꽃로 640")
-    page.get_by_label("상세주소").fill("가상동 101호")
-    postal_code = page.get_by_label("우편번호")
+    expect(page.get_by_label("신도 구분", exact=True)).to_be_focused()
+    page.get_by_label("도로명주소", exact=True).fill("가상시 연꽃로 640")
+    page.get_by_label("상세주소", exact=True).fill("가상동 101호")
+    postal_code = page.get_by_label("우편번호", exact=True)
     postal_code.fill("00640")
     postal_code.press("Enter")
     expect(page.get_by_role("status")).to_have_text("축원을 저장했습니다.")
@@ -123,36 +138,201 @@ def new_household(page):
     page.get_by_label("복위", exact=True).select_option(label="가상별가람")
     spirit.press("Enter")
     expect(page.get_by_role("status")).to_have_text("영가 정보를 저장했습니다.")
-    expect(page.locator("#spirits")).to_contain_text("가상해나무")
-    expect(page.locator("#spirits")).to_contain_text("가상별가람")
-    expect(page.locator("#spirits")).to_be_focused()
+    spirits = page.locator("#spirits")
+    saved = spirits.get_by_role("row").filter(has=page.get_by_role("cell", name="가상해나무", exact=True))
+    expect(saved.get_by_role("cell", name="여", exact=True)).to_be_visible()
+    expect(saved.get_by_role("cell", name="가상별가람", exact=True)).to_be_visible()
+    expect(spirits).to_be_focused()
     page.screenshot(path=SCREENSHOTS / "a_spirit.png", full_page=True)
 
 
-def main():
-    log("시작 | A. 축원·가족·영가")
+def ledger_row(page, memo):
+    return page.get_by_role("row").filter(has=page.get_by_role("cell", name=memo, exact=True))
+
+
+def amount(text):
+    return int(text.strip().removesuffix("원").replace(",", ""))
+
+
+def lamp_intake(page, expect):
+    page.goto("/intake")
+    page.get_by_label("성명", exact=True).fill("진한결")
+    page.get_by_role("button", name="축원검색", exact=True).click()
+    page.get_by_role("link", name="진한결 축원 선택", exact=True).click()
+    page.get_by_label("행사", exact=True).select_option(label="2026 · 인등행사 · 대웅전 인등")
+    page.get_by_role("button", name="행사 선택", exact=True).click()
+    page.get_by_role("radio", name="진한결", exact=True).check()
+    page.get_by_role("radio", name="2번 A열 02", exact=True).check()
+    expect(page.get_by_label("동참금 (원)", exact=True)).to_have_value("100000")
+    page.get_by_label("입금액 (원)", exact=True).fill("30000")
+    page.get_by_label("입금 내역", exact=True).fill("가상 인등 첫 입금")
+    page.get_by_role("button", name="접수 저장", exact=True).click()
+    expect(page.get_by_role("status")).to_have_text("행사 접수를 저장했습니다.")
+    expect(page.get_by_role("definition")).to_have_text(["100,000원", "30,000원", "70,000원"])
+    expect(page.get_by_role("cell", name="2번 · 대웅전 A열 02", exact=True)).to_be_visible()
+    expect(page.get_by_role("link", name="입금", exact=True)).to_be_visible()
+    page.screenshot(path=SCREENSHOTS / "b_intake.png", full_page=True)
+
+    page.get_by_role("link", name="입금", exact=True).click()
+    expect(page.get_by_label("금액 (원)", exact=True)).to_have_value("70000")
+    page.get_by_label("내역", exact=True).fill("가상 인등 잔금")
+    page.get_by_role("button", name="입금 저장", exact=True).click()
+    expect(page.get_by_role("status")).to_have_text("입금을 기록했습니다.")
+    expect(page.get_by_role("definition")).to_have_text(["100,000원", "100,000원", "0원"])
+    expect(ledger_row(page, "가상 인등 첫 입금").get_by_role("cell", name="30,000원", exact=True)).to_be_visible()
+    expect(ledger_row(page, "가상 인등 잔금").get_by_role("cell", name="70,000원", exact=True)).to_be_visible()
+
+    page.goto("/ledger")
+    for memo, value in (("가상 인등 첫 입금", "30,000원"), ("가상 인등 잔금", "70,000원")):
+        entry = ledger_row(page, memo)
+        expect(entry.get_by_role("cell", name=value, exact=True)).to_be_visible()
+        expect(entry.get_by_role("cell", name="행사수입 › 행사 동참금 › 인등", exact=True)).to_be_visible()
+    page.screenshot(path=SCREENSHOTS / "b_paid.png", full_page=True)
+
+
+def add_ledger(page, expect, day, direction, account, value, memo, household=None):
+    page.goto("/ledger/new")
+    page.get_by_label("날짜", exact=True).fill(day)
+    page.get_by_label("수입/지출", exact=True).select_option(direction)
+    page.get_by_label("계정명(목)", exact=True).select_option(label=account)
+    page.get_by_label("금액 (원)", exact=True).fill(str(value))
+    page.get_by_label("내역", exact=True).fill(memo)
+    if household:
+        page.get_by_label("축원", exact=True).select_option(label=household)
+    page.get_by_role("button", name="저장", exact=True).click()
+    expect(page.get_by_role("status")).to_have_text("수입지출 내역을 저장했습니다.")
+
+
+def daily_close(page, expect):
+    page.goto("/ledger")
+    day = page.get_by_label("날짜", exact=True).input_value()
+    income, expense, net, count = page.get_by_role("definition").all_text_contents()
+    income_memo, expense_memo = "가상 시주 수입 5만원", "가상 사무용품 지출"
+    add_ledger(page, expect, day, "수입", "보시금 › 시주금 › 시주금", 50_000, income_memo)
+    add_ledger(page, expect, day, "지출", "운영비 › 일반운영비 › 사무용품비", 12_000, expense_memo)
+    page.goto(f"/ledger?date={day}")
+    expect(page.get_by_role("definition")).to_have_text([
+        f"{amount(income) + 50_000:,}원", f"{amount(expense) + 12_000:,}원",
+        f"{amount(net) + 38_000:,}원", f"{int(count.removesuffix('건')) + 2}건",
+    ])
+    income_row, expense_row = ledger_row(page, income_memo), ledger_row(page, expense_memo)
+    expect(income_row.get_by_role("cell", name="50,000원", exact=True)).to_be_visible()
+    expect(expense_row.get_by_role("cell", name="12,000원", exact=True)).to_be_visible()
+    edit_url = income_row.get_by_role("link", name="수정", exact=True).get_attribute("href")
+    page.screenshot(path=SCREENSHOTS / "c_ledger.png", full_page=True)
+
+    page.get_by_role("link", name="일일 결산", exact=True).click()
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.get_by_role("button", name="일일 결산 처리", exact=True).click()
+    expect(page.get_by_role("status")).to_have_text("일일 결산을 완료했습니다.")
+    for memo in (income_memo, expense_memo):
+        expect(ledger_row(page, memo).get_by_role("cell", name="결산", exact=True)).to_be_visible()
+    page.screenshot(path=SCREENSHOTS / "c_closed.png", full_page=True)
+    response = page.goto(edit_url)
+    assert response.status == 422, f"결산 후 수정 화면 응답 {response.status}"
+    expect(page.get_by_role("alert")).to_have_text("결산된 내역은 수정할 수 없습니다")
+
+
+def donation_receipt(page, expect):
+    page.goto("/ledger")
+    day = page.get_by_label("날짜", exact=True).input_value()
+    household = "000001 · 김하늘"
+    for name in ("기도", "인등"):
+        add_ledger(page, expect, day, "수입", f"행사수입 › 행사 동참금 › {name}", 30_000, f"가상 {name} 회비", household)
+    page.goto("/receipts/new")
+    page.get_by_label("축원", exact=True).select_option(label=household)
+    page.get_by_label("기부 연도", exact=True).fill(day[:4])
+    page.get_by_role("button", name="시주내역 조회", exact=True).click()
+    expect(page.get_by_role("cell", name="기도", exact=True)).to_have_count(0)
+    expect(page.get_by_role("cell", name="인등", exact=True)).to_have_count(0)
+    expect(page.get_by_role("checkbox")).to_have_count(1)
+    page.get_by_label(f"{day} 시주금 선택", exact=True).check()
+    page.get_by_role("button", name="발급", exact=True).click()
+    expect(page.get_by_role("status")).to_have_text("기부금영수증을 발급했습니다.")
+    expect(page.get_by_role("heading", name="기부금영수증 미리보기", exact=True)).to_be_visible()
+    receipt = page.get_by_role("article")
+    for text in ("(직인)", "금 팔만원정", "******-*******", "80,000원"):
+        expect(receipt).to_contain_text(text)
+    page.screenshot(path=SCREENSHOTS / "d_receipt_preview.png", full_page=True)
+    page.get_by_role("link", name="돌아가기", exact=True).click()
+    expect(page.get_by_role("heading", name="기부금영수증 발급내역", exact=True)).to_be_visible()
+    issued = page.get_by_role("row").filter(has=page.get_by_role("cell", name="김하늘", exact=True))
+    expect(issued.get_by_role("link", name=f"{day[:4]}-0001", exact=True)).to_be_visible()
+    expect(issued.get_by_role("cell", name="발급", exact=True)).to_be_visible()
+    expect(issued.get_by_role("cell", name="80,000원", exact=True)).to_be_visible()
+    page.screenshot(path=SCREENSHOTS / "d_receipt_history.png", full_page=True)
+
+
+def print_households(page, expect):
+    page.goto("/print")
+    page.get_by_label("대상", exact=True).select_option(label="전체신도")
+    page.get_by_label("양식", exact=True).select_option(label="축원문")
+    page.get_by_role("button", name="미리보기", exact=True).click()
+    expect(page.get_by_role("heading", name="축원문 미리보기", exact=True)).to_be_visible()
+    sheets = page.get_by_role("article")
+    for index, (head, family) in enumerate((("김하늘", "박하람"), ("박서연", "이봄이"))):
+        expect(sheets.nth(index)).to_contain_text(f"대주 {head}")
+        expect(sheets.nth(index).get_by_role("listitem").filter(has_text=f"배우자 {family}")).to_be_visible()
+    page.screenshot(path=SCREENSHOTS / "e_chukwon_preview.png")
+    back = page.get_by_role("link", name="돌아가기", exact=True)
+    expect(back).to_have_attribute("href", "/print?scope=all&format=chukwon")
+    back.click()
+    expect(page.get_by_label("대상", exact=True)).to_have_value("all")
+    expect(page.get_by_label("양식", exact=True)).to_have_value("chukwon")
+    page.screenshot(path=SCREENSHOTS / "e_print_hub.png", full_page=True)
+
+
+SCENARIOS = (
+    ("A. 축원·가족·영가", new_household, ("a_household.png", "a_family.png", "a_spirit.png")),
+    ("B. 인등 접수·분납", lamp_intake, ("b_intake.png", "b_paid.png")),
+    ("C. 수입·지출과 일일 결산", daily_close, ("c_ledger.png", "c_closed.png")),
+    ("D. 기부금영수증", donation_receipt, ("d_receipt_preview.png", "d_receipt_history.png")),
+    ("E. 전체신도 인쇄", print_households, ("e_print_hub.png", "e_chukwon_preview.png")),
+)
+
+
+def run_scenario(scenario, base_url):
     try:
-        with local_app() as base_url, sync_playwright() as browser_tools:
-            try:
-                browser = browser_tools.chromium.launch(headless=True)
-            except BrowserError as exc:
-                if "Operation not permitted" in str(exc) or "Permission denied" in str(exc):
-                    raise EnvironmentUnavailable("이 실행 환경에서 Chromium을 시작할 수 없습니다.") from exc
-                raise
-            try:
-                page = browser.new_page(base_url=base_url, viewport={"width": 1440, "height": 1000}, locale="ko-KR")
-                SCREENSHOTS.mkdir(exist_ok=True)
-                new_household(page)
-            finally:
-                browser.close()
-    except EnvironmentUnavailable as exc:
-        log(f"SKIP | {exc}")
-        return 77
-    except Exception as exc:
-        log(f"실패 | {exc}")
+        from playwright.sync_api import Error as BrowserError, expect, sync_playwright
+    except ModuleNotFoundError as exc:
+        if exc.name != "playwright":
+            raise
+        raise EnvironmentUnavailable("이 실행 환경에 Playwright가 설치되어 있지 않습니다.") from exc
+    with sync_playwright() as browser_tools:
+        try:
+            browser = browser_tools.chromium.launch(headless=True)
+        except BrowserError as exc:
+            unavailable = ("Operation not permitted", "Permission denied", "Executable doesn't exist",
+                           "Host system is missing dependencies", "No usable sandbox")
+            if any(reason in str(exc) for reason in unavailable):
+                raise EnvironmentUnavailable("이 실행 환경에서 Chromium을 시작할 수 없습니다.") from exc
+            raise
+        try:
+            page = browser.new_page(base_url=base_url, viewport={"width": 1440, "height": 1000}, locale="ko-KR")
+            page.set_default_timeout(10000)
+            scenario(page, expect)
+        finally:
+            browser.close()
+
+
+def main():
+    SCREENSHOTS.mkdir(exist_ok=True)
+    failed = skipped = 0
+    for name, scenario, files in SCENARIOS:
+        try:
+            with local_app() as base_url:
+                run_scenario(scenario, base_url)
+        except EnvironmentUnavailable as exc:
+            skipped += 1
+            log(f"SKIP | {name} | {exc}")
+        except Exception as exc:
+            failed += 1
+            log(f"실패 | {name} | {type(exc).__name__}: {' '.join(str(exc).splitlines())}")
+        else:
+            log(f"통과 | {name} | {', '.join('screenshots/' + file for file in files)}")
+    if failed:
         return 1
-    log("통과 | A. 축원·가족·영가 | screenshots/a_household.png, a_family.png, a_spirit.png")
-    return 0
+    return 77 if skipped else 0
 
 
 if __name__ == "__main__":

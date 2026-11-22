@@ -51,6 +51,7 @@ def seed_accounts(conn):
                     leaves[leaf] = conn.execute("""
                         INSERT INTO account (parent_id, level, name, direction) VALUES (?, '목', ?, ?)
                     """, (middle_id, leaf, direction)).lastrowid
+    db.set_default_receipt_accounts(conn)
     return leaves
 
 

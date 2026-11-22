@@ -1,68 +1,83 @@
-# STATE/PLAN.md — Round 2 work package for BUILDER (≈60 min, 2026-11-21 13:45 → ~14:50 KST)
+# Round 3 PLAN — BUILDER work package (≈45–70 min)
 
-## Round 2 parity handoff
+Written 2026-11-22 09:50 KST by the orchestrator (re-checked 09:52 after the driver restart; cutoff 2026-11-24 03:50:17 KST, packaging mode from 02:50:17). Inputs: STATE/REVIEW.md (Round 2: FAIL, regressions found), driver gate (unit_api exit 0; walkthrough exit 1 at `get_by_label("성별", exact=True)`), PARITY_MATRIX.md (K01–K26: 21 IN-PROGRESS, 5 TODO, 0 VERIFIED), current map (same 26 IDs).
 
-Reviewer is Codex Sol with t3code review skill by owner decision 2026-11-21; do not revert
+Goal for this round: turn the driver gate green (both suites exit 0), fix the reproduced data-integrity findings R1–R3, R5–R7, and add browser walkthroughs B–E so K04–K06, K15/K16, K19, K22/K23 and K12 get original screenshots.
 
-Continue this round’s work package from the existing changes. Update PARITY_MATRIX.md for affected workflows, naming the remaining steps and each test or original screenshot that exists. The driver runs the unit/API/evidence suite and the browser suite on loopback. Record coverage gaps for the four remaining baseline walkthroughs if the harness still only covers A. Existing instructions below are the Round 2 slice.
+## Ground rules
+- Work only in /workspace/kumgang. Do not edit driver.py, LOOP_LOG.md, GOAL.md or STATE/ALL_DONE. No git commit/tag/push. No network except package installs. Fictional data only.
+- Your sandbox cannot bind TCP or launch Chromium. The driver runs `bash walkthroughs/run.sh` after your build and that environment can (it reached two saves in Round 2). So every Playwright selector must be checked against the real rendered HTML with an in-process handler test (step A1c). Do not claim walkthroughs passed; report "written, selectors checked in-process, not run".
+- Both reviewers (Kiro Opus 5.5, Codex Sol) and the driver rerun both suites; any failure makes the round FAIL.
+- Keep `bash prototype/run_tests.sh` exit 0 after every step. Run it after each lettered step.
+- Do NOT start sign-in/roles/audit (DoD 3) this round. A partial auth layer would break every HTTP test and walkthrough. It is the first item for Round 4.
 
-For Round 3, use the current STATE/REVIEW.md, the driver verdict and PARITY_MATRIX.md to select work. Fix failures first. Likely priorities are end-to-end reception/arrears, ledger and 기부금영수증 walkthroughs; operator accounts/permissions; and recoverable member/ledger imports. Reorder from actual review evidence. Work only in /workspace/kumgang with fictional data.
+## A. Regressions and reproduced defects (do first, in order)
 
-Read first: GOAL.md, STATE/CHECKLIST.md, STATE/BUILD_REPORT.md (Round 1), docs/WORKFLOW_GUIDE.md sections 기부금영수증 / 전체신도 인쇄 / 생일관리 / 모듬관리 / SMS / 일정관리, and work/notes/03–06,08.md. Work only in /workspace/kumgang. No git commit/push, no network sends or external logins.
+### A1 · Label association for selects (R5; K04–K06; deliverable 3)
+Cause: `field()` (prototype/kumgang/web.py:77) wraps the control inside `<label>`. For a `<select>` the accessible name becomes "성별 미지정", so `exact=True` never matches. Same for 복위.
+- a. Give every control rendered by `field()` an explicit id and render `<label for="…">텍스트</label>` (or `aria-labelledby` to a span with an id) so the accessible name equals the label text exactly. Ids must be unique per page.
+- b. Check every page the walkthroughs touch: /chukwon/new, member/new, spirit/new, /intake, /intake/N/pay, /ledger/new, /ledger/close, /receipts/new, /print.
+- c. New test `prototype/tests/test_round3.py::test_form_controls_have_exact_label_association`. Render those pages via the existing `RoundTwoHTTP`/`WebFixture` in-process handler, parse with `html.parser`, and assert that each input/select/textarea (except hidden/submit) has an id referenced by exactly one `<label for>` whose stripped text equals the expected Korean label. Include 성별 and 복위.
+- Acceptance: `bash prototype/run_tests.sh` exit 0, with the new test listed in the output.
 
-State: evidence base + docs drafts are done; prototype core (축원/가족/영가, 행사설정/접수/등 위치/미수, 수입지출/결산/현황) works and `bash prototype/run_tests.sh` passes (29 tests + 4 evidence checks). Orchestrator confirmed the server serves 7 routes over loopback. Your sandbox cannot bind sockets or start Chrome: do NOT spend time retrying that; use the in-memory handler test path you already built.
+### A2 · Checkbox defaults (R1; K04, K12, K19, K25)
+`attributes()` (web.py:56) emits `checked="0"`. Make `check()` pass `bool(checked)` and make `attributes()` treat `False`/`0`/`None` as absent for boolean attributes (`checked`, `selected`, `required`, `disabled`, `autofocus`).
+- Tests: `test_new_household_checkboxes_default_unchecked` (GET /chukwon/new has no `checked` on addr_unknown and sms_ok); `test_household_saved_without_consent_is_not_sms_eligible` (POST the rendered defaults with a fictional mobile → stored flags 0 and the household absent from the SMS eligible list and outbox); `test_explicit_consent_and_edit_toggle` (opt in → 1 and eligible; edit and uncheck → 0).
+- Acceptance: tests pass. A known address stays available to label and receipt defaults.
 
-Keep the existing stack (Python stdlib + SQLite, kumgang/web.py, services.py), existing visual design and conventions. Every new screen: Korean title, first input autofocus, Enter submits, logical tab order, listed in the nav + a shortcut (Alt+7, Alt+8, Alt+9, Alt+0 or a documented letter key), HTML-escaped output, POST-only mutations with the existing cross-origin guard. All seed data fictional.
+### A3 · Receipt eligibility and donor check (R2; K15, K19, K20)
+- Add `account.receipt_eligible INTEGER NOT NULL DEFAULT 0` as an additive migration in db.py. Seed or migrate it to 1 for 보시금 › 시주금/불전금 and 행사 동참금 › 불사. Tag this in the README and WORKFLOW_GUIDE as **Inferred**, needing confirmation of the legal donation types with the temple and 투투컴퓨터.
+- Use one shared predicate in `eligible_donations()` and `issue_receipt()` (services.py:~819/848): income, not deleted, eligible account, same household and year, not already on an active receipt.
+- Donor check: if any selected row has a `payer_name` that is not blank and differs from the donor name, reject with a Korean RuleError naming the rows. Accept only when the form also posts `donor_confirmed=1`, and show a review checkbox "납부자와 기부자가 다름을 확인했습니다" on /receipts/new in that case.
+- Tests: event-fee row (기도 30,000원) is absent from the list and rejected on a direct POST; mismatched payer is rejected without confirmation and accepted with it; valid issue → void with reason → reissue still works.
 
-## A. Evidence chore (≤5 min)
-1. `nice -n 10 python3 work/read_archive.py` (it converts sources/archive/snap → work/archive_txt; make sure the remaining ~915 snapshots get converted; skip binaries as the script already does).
-2. In sources/INDEX.md §6 replace only the "**Archives.**" bullet with the real numbers: ARCHIVE_DONE 2339 targets, files in sources/archive/snap, files in work/archive_txt (use `ls | wc -l`). Do not rewrite other sections.
-Accept: `ls work/archive_txt | wc -l` ≥ 2000 (or explain the shortfall in BUILD_REPORT); INDEX bullet no longer says "still in progress".
+### A4 · Keep closed ledger attribution (R3; K04, K07, K22–K24)
+In `delete_household()` (services.py:188), raise a RuleError ("수입·지출 또는 납부 기록이 있는 축원은 삭제할 수 없습니다. 보관 처리를 사용해 주세요.") when any ledger or payment row references the household. Add a minimal "보관" (archive) flag only if it fits in 10 minutes; otherwise block deletion only.
+- Test: close a date with a linked 시주 row, attempt the delete → error shown, HTTP 200 form with a Korean message (not 303), row keeps household_id and status 결산, and /chukwon/N/history still lists it.
 
-## B. Prototype modules (priority order; stop B at ~45 min mark and go to C)
-B1. 기부금영수증 (priority)
-- Routes: `/receipts` (발급내역 list: 일련번호, 연도, 기부자, 금액, 발급일, 상태), `/receipts/new?household=<id>&year=<yyyy>` (lists eligible income ledger rows of that household/year from 시주내역 with checkboxes; uses existing `services.issue_receipt`), `/receipts/<id>/print` (print-preview HTML), POST `/receipts/<id>/void` (취소 + 사유; voided receipt keeps its number, shows "취소" watermark; its ledger rows become eligible again).
-- Print HTML: own layout, `@page { size: A4; }`, fields: 일련번호 (YYYY-NNNN), 기부자 성명/주소/(주민번호 칸은 마스킹 placeholder "******-*******"), 기부금 단체 = fictional "연화사" with fictional address/고유번호 "000-00-00000", 기부내용 table (날짜·구분·금액), 합계 (숫자 + 한글 금액, e.g. "금 일십이만원정"), 발급일, a dashed box labelled "(직인)" as 직인 placeholder (no real seal image), a "인쇄" button using `window.print()` hidden under `@media print`.
-- Link from 축원 detail ("기부금영수증 발급" + "기부금발급내역", matching EV-110 labels) and from nav.
-- Tag in a code comment/README: legal form fields are **Needs confirmation** (data1 post on 기부금영수증 변경).
-B2. 인쇄 미리보기 (priority) — replace the `/print` placeholder with a real hub
-- Hub `/print`: choose 대상 (전체신도 / 모듬 / 행사 / 선택한 축원번호 list) and 양식: 축원문, 영가축원문, 등표, 위패, 봉투·라벨. Submit with GET → `/print/<kind>?...`.
-- `/print/chukwon`: one block per 세대: 주소, 대주 + 가족 이름/생년 간지 or 나이 in 표시 순서, own simple bordered design, vertical text optional.
-- `/print/spirit-chukwon`: 복위(대주) + 영가명 list per 세대.
-- `/print/lamp?event=<id>`: one tag per 등 접수: 행사명, 등 위치 label (from lamp_slot), 동참자 이름; card size 74×210 mm via CSS (cite EV-126 in a comment).
-- `/print/wipae?event=<id>|household=<id>`: one tablet per 영가 using `writing-mode: vertical-rl`, text like "故 ○○○ 영가" with 복위 line; own frame (plain CSS border, no product artwork).
-- `/print/labels`: address labels grid (3×8 on A4) for selected 세대 (skip 주소불명).
-- All print pages: `@media print` hides nav/buttons; page breaks between items (`break-after: page` for 위패/등표 where appropriate).
-B3. 생일관리 `/birthdays`: filters 기간(월/일 from–to, 양력; if 음력 flag exists show it), 나이 from–to, 신도 구분; results table (축원번호, 이름, 관계, 생일, 나이); checkbox select → "생일 편지 미리보기" `/birthdays/letter?ids=...` (own letter text with name/age; fictional 사찰 name). Age computed with a single documented rule (만 나이 or 세는 나이 — choose one, mark **Needs confirmation**).
-B4. 모듬관리 `/modum`: list groups with member counts; filter 축원 by 모듬/검색; checkbox select households → bulk actions: 모듬에 추가, 모듬에서 빼기, 선택 인쇄 (→ /print/chukwon or /print/labels with ids), 문자 보관함에 담기 (→ B5). Bulk action is one transaction; report count changed.
-B5. SMS stub `/sms`: compose (본문, 대상 = selected households/ids or 모듬; only members with 휴대전화 and SMS 체크), POST writes rows into `sms_outbox` with status `보관(미발송)`; list page shows outbox with a fixed banner "이 시제품은 문자를 실제로 보내지 않습니다. 보관함에만 기록합니다." No network code: no urllib/http.client/smtplib/requests/socket connect in the SMS path.
-B6. 일정관리 `/schedule`: month view as a simple table/list (default current KST month), add/edit/delete (날짜, 시간, 제목, 구분, 메모), "오늘 일정" already on the dashboard must reflect it.
+### A5 · Keep 복위 in memorial outputs (R6; K05, K06, K08)
+- `print/spirit-chukwon` must print each 영가's selected 복위 (fallback to the head only when 복위 is unset), consistent with 위패.
+- `delete_member()` (services.py:248): if the member is a 복위 for any 영가, refuse with a Korean message asking the operator to reassign 복위 first.
+- Tests: a non-head sponsor appears on both 위패 and 영가축원문; deleting that member is refused and both outputs are unchanged; after reassignment, deletion succeeds.
 
-## C. Tests (must pass; keep `bash prototype/run_tests.sh` exit 0)
-Add `prototype/tests/test_round2.py` (or extend existing files) using the same in-memory handler + temp SQLite approach:
-1. GET 200 + Korean `<title>` for: /receipts, /receipts/new?household=1&year=<seed year>, /print, /print/chukwon?scope=all, /print/spirit-chukwon?scope=all, /print/lamp?event=<seed 인등 event>, /print/wipae?household=<id with 영가>, /print/labels?scope=all, /birthdays, /modum, /sms, /schedule.
-2. Receipt flow: issue via POST from eligible rows → 303 → print HTML contains 일련번호, 합계 number, 한글 금액, "(직인)"; issuing same rows again is rejected; void → rows eligible again; voided print shows "취소".
-3. 한글 금액 unit test (e.g. 120000 → "일십이만", 1005000 → "일백만오천" — define and test your format).
-4. Print content: 축원문 contains a seeded 대주 and family name; 등표 contains the seeded slot label; 위패 contains seeded 영가명 and `vertical-rl`; labels exclude 주소불명 세대.
-5. 생일: month filter and age filter return expected seeded members (seed deterministic birthdays if needed).
-6. 모듬: bulk add/remove changes counts atomically; invalid id aborts whole batch.
-7. SMS: POST creates N outbox rows with status 보관(미발송), skips members without phone/SMS 체크; a test greps the SMS service/handler source for `urllib|http.client|smtplib|requests|socket` and asserts none.
-8. 일정: create/edit/delete round-trip; HTML escaping of 제목.
-Accept: `bash prototype/run_tests.sh; echo EXIT=$?` → EXIT=0, test count ≥ 29 + 15. Paste the tail (Ran N tests / OK / EXIT=0) into BUILD_REPORT.
+### A6 · Sanitized request log (R7; DoD 5)
+Override `Handler.log_request`/`log_message` to log method, path without the query string, and status. Never log the query or the body.
+- Test: capture stderr while GET `/chukwon?q=가상검색이름&phone=010-0000-1234` runs through the handler; assert neither value appears and the path `/chukwon` does.
 
-## D. Stretch (only if A–C done, ≤10 min): walkthrough harness skeleton
-- `walkthroughs/run_walkthroughs.py` run with `/workspace/venv/bin/python`: picks a free port, starts `prototype/run.py --db <tmp> --reset` as subprocess, waits for HTTP 200, runs scenario (a) 새 신도 축원 입력 + 가족 + 영가 using keyboard (Tab/Enter) where possible, saves `walkthroughs/screenshots/a_*.png`, appends to `walkthroughs/output.log`, exits non-zero on any failed assertion, always kills the server.
-- `walkthroughs/run.sh` wrapper. Do NOT hook it into run_tests.sh yet; do not claim it ran (your sandbox can't). Orchestrator/driver will run it in Round 3.
+## B. Walkthroughs A–E (deliverable 3; K04–K06, K15/K16, K22/K23, K19, K12)
+Restructure walkthroughs/run_walkthroughs.py. Each scenario gets its own fresh `local_app()` and page, and runs even if an earlier one fails. Log one line per scenario: `통과 | X | files` or `실패 | X | error`. Exit 0 only if all pass. Exit 77 only if the server or Chromium is unavailable. Any failure exits 1. Use exact labels from A1, ids and roles only. No `wait_for_timeout`. Set `page.set_default_timeout(10000)`.
+- **A (fix):** existing flow plus: the 주소불명 and 문자 수신 동의 checkboxes are unchecked on load; the 영가 is saved with 성별=여 and 복위=가상별가람; `#spirits` shows the 복위. Screenshots: `a_household.png`, `a_family.png`, `a_spirit.png`.
+- **B 인등 접수:** /intake → choose a seeded household and 대웅전 인등 (100,000원). Pick a free 등 위치, pay 30,000원 → registration shows 미수 70,000원 (`b_intake.png`). Then add a later payment of 70,000원 from the registration page → 미수 0, and /ledger for today lists both payments (`b_paid.png`).
+- **C 일일 결산:** /ledger/new: add one fictional income (시주금 50,000원) and one expense (사무용품비 12,000원). Check that /ledger totals for today include both. Close the date via /ledger/close (confirm step) → rows show 결산, and editing a closed row is refused with a Korean message (`c_ledger.png`, `c_closed.png`).
+- **D 기부금영수증:** for a seeded household with a 시주금 row: /receipts/new, select the eligible row (assert no 기도/인등 fee rows listed), issue, open the preview, then assert 직인 placeholder, the Korean amount and the masked donor ID. Check the issued row appears in /receipts history (`d_receipt_preview.png`, `d_receipt_history.png`).
+- **E 전체신도 인쇄:** /print → 전체 target, 축원문 form → preview shows ≥2 households with head and family names. Return to the hub and assert the target/form are preserved (`e_print_hub.png`, `e_chukwon_preview.png`).
+- Seed the fixtures through the UI or the documented `--reset` seed. Do not insert directly into the DB.
+- Selector check (required, since you cannot run Chrome): add `test_walkthrough_labels_exist_in_rendered_pages` to test_round3.py. It imports a list of `(path, label)` pairs from a small constant in run_walkthroughs.py (e.g. `REQUIRED_LABELS`) and asserts each label resolves exactly through A1's association on the in-process page.
+- Write `walkthroughs/REPORT.md`: scenario → steps → assertions → screenshots → covered K IDs, plus a "last run" line that the driver run will confirm. Mark it "not run by builder".
+- Acceptance: `python3 -m py_compile walkthroughs/run_walkthroughs.py` and `bash -n walkthroughs/run.sh` exit 0. `bash walkthroughs/run.sh` in the sandbox exits 77 with a SKIP line, never 1 from your side. The driver run must exit 0 and produce the 11 PNGs above.
 
-## E. Update docs/README minimal
-- prototype/README.md: add new screens + shortcuts + "SMS는 보관함 기록만" + print usage (browser 인쇄 → PDF).
-- No changes to WORKFLOW_GUIDE this round except fixing a link if you add one.
+## C. Bookkeeping (10 min, last)
+- Update PARITY_MATRIX.md rows K04, K05, K06, K12, K15, K16, K19, K22, K23: add the new test names and the screenshot paths the driver will produce. Keep status IN-PROGRESS; the reviewer upgrades rows after seeing screenshots. Keep all other open items.
+- Update prototype/README.md: receipt-eligible accounts (Inferred), the 복위 deletion rule, household deletion blocked by financial records, log policy.
+- Write STATE/BUILD_REPORT.md: each step with the exact command, exit code and test counts. List what was not run.
 
-## Report (STATE/BUILD_REPORT.md, overwrite, title "Round 2 빌드 보고서")
-Per task A–E: done/not done, files changed, exact commands run with real exit codes and output tails. Mark anything not executed as "미실행". Do not claim browser/TCP verification.
+## Stretch (only if A–C are done with ≥15 min left; low risk, docs only)
+- docs/MIGRATION_NOTE.md (deliverable 4): observed field list from the WORKFLOW_GUIDE data-model section, mapped to prototype tables. Cover the historical DBF/report filename candidates in work/archive_txt/BINARIES.md (candidates only). State that no authorized 3.0 export or schema was available, and include the 2004 report that a backup alone was insufficient (map K01).
+- docs/QUESTIONS_FOR_TEMPLE_ADMIN.md (deliverable 5): questions grouped by K-ID from every "Needs confirmation" item in the matrix and guide (receipt-eligible types, legal form, 복위 grouping, renumbering, 49재 rules, lunar/age rules, reconciliation).
 
-## Acceptance summary (orchestrator will check)
-- `bash prototype/run_tests.sh` EXIT=0 with the new tests listed in C.
-- Orchestrator curl over loopback: /receipts, /print/chukwon?scope=all, /print/lamp?event=…, /print/wipae?…, /birthdays, /modum, /sms, /schedule → 200.
-- `grep -rnE 'urllib|http\.client|smtplib|requests' prototype/kumgang` → nothing in SMS path.
-- INDEX §6 Archives bullet updated; work/archive_txt count reported.
+## Acceptance commands (run from /workspace/kumgang; record exit codes)
+```bash
+bash prototype/run_tests.sh; echo EXIT=$?                       # must be 0; test_round3 tests listed
+python3 -m py_compile prototype/kumgang/*.py prototype/tests/*.py walkthroughs/run_walkthroughs.py; echo EXIT=$?
+node --check prototype/kumgang/static/app.js; bash -n walkthroughs/run.sh; git diff --check; echo EXIT=$?
+bash walkthroughs/run.sh; echo EXIT=$?                          # sandbox: 77 SKIP expected; driver: must be 0
+grep -rn "checked=\"0\"" prototype/kumgang && echo BAD || echo OK
+```
+
+## Evidence to capture (driver run)
+walkthroughs/screenshots/{a_household,a_family,a_spirit,b_intake,b_paid,c_ledger,c_closed,d_receipt_preview,d_receipt_history,e_print_hub,e_chukwon_preview}.png, plus walkthroughs/output.log and walkthroughs/REPORT.md.
+
+## Next (Round 4+, keep in checklist)
+DoD 3 auth: pbkdf2/scrypt salted hashes, HttpOnly SameSite=Strict session, 관리자/종무원/조회 roles enforced server-side, append-only audit table, denied direct-request tests, walkthrough login step. DoD 4: backup/restore and CSV/XLSX import/export with dry run and rollback. DoD 7: 10k-member benchmark. K11, K17, K18, K21, K26. Guides, ZIP and clean-install check in packaging mode (from 2026-11-24 02:50:17 KST; next-round cutoff 2026-11-24 03:50:17 KST).
+
+Reviewers are Kiro Opus 5.5 and Codex Sol, both at high reasoning effort, by owner decision 2026-11-21; do not revert

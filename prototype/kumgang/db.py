@@ -160,6 +160,7 @@ def init(conn):
         level TEXT NOT NULL CHECK (level IN ('관', '항', '목')),
         name TEXT NOT NULL,
         direction TEXT NOT NULL CHECK (direction IN ('수입', '지출')),
+        receipt_eligible INTEGER NOT NULL DEFAULT 0 CHECK (receipt_eligible IN (0, 1)),
         UNIQUE (parent_id, level, name, direction)
     );
     CREATE TABLE IF NOT EXISTS ledger (
@@ -239,6 +240,12 @@ def init(conn):
     CREATE INDEX IF NOT EXISTS ledger_household ON ledger(household_id);
     """)
     with atomic(conn):
+        if "receipt_eligible" not in column_names(conn, "account"):
+            conn.execute("""
+                ALTER TABLE account ADD COLUMN receipt_eligible INTEGER NOT NULL DEFAULT 0
+                CHECK (receipt_eligible IN (0, 1))
+            """)
+            set_default_receipt_accounts(conn)
         if "voided_at" not in column_names(conn, "receipt"):
             conn.execute("ALTER TABLE receipt ADD COLUMN voided_at TEXT")
             conn.execute("ALTER TABLE receipt ADD COLUMN void_reason TEXT NOT NULL DEFAULT ''")
@@ -265,6 +272,21 @@ def init(conn):
                 SELECT id, created_at, recipients_json, body, kind FROM sms_outbox_previous
             """)
             conn.execute("DROP TABLE sms_outbox_previous")
+
+
+def set_default_receipt_accounts(conn):
+    # Inferred seed and upgrade defaults. Confirm legal donation categories with the temple.
+    conn.execute("""
+        UPDATE account SET receipt_eligible = 1 WHERE id IN (
+            SELECT leaf.id FROM account leaf
+            JOIN account parent ON parent.id = leaf.parent_id
+            JOIN account root ON root.id = parent.parent_id
+            WHERE leaf.level = '목' AND parent.level = '항' AND root.level = '관'
+              AND leaf.direction = '수입' AND parent.direction = '수입' AND root.direction = '수입'
+              AND ((root.name = '보시금' AND leaf.name IN ('시주금', '불전금'))
+                OR (parent.name = '행사 동참금' AND leaf.name = '불사'))
+        )
+    """)
 
 
 def column_names(conn, table):

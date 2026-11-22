@@ -1,74 +1,53 @@
-# Round 2 빌드 보고서
+# Round 3 · 빌더 보고
 
-2026-11-21 KST · BUILDER · `STATE/PLAN.md`
+빌더 검증에서 근거 4개와 단위·HTTP 65개가 통과했다. A–E 브라우저 시나리오를 작성했고, 실제 HTTP 핸들러를 프로세스 안에서 호출해 생성된 HTML의 레이블을 확인했다. 브라우저 실행 명령은 로컬 서버 바인딩 제한으로 A–E 모두 `SKIP`, 종료 77이었다. 브라우저 재실행과 이번 라운드 화면 11장 확인은 드라이버와 검토자에게 남아 있다.
 
-라운드 2 체크포인트에 있던 여섯 모듈과 워크스루 초안을 이어받았다. 보관본 변환을 다시 실행했고, 인쇄 설정 복귀와 영수증 기본 주소의 오류를 수정했다. 최종 검사에서 서비스·HTTP 테스트 54개와 근거 검사 4개가 통과했다. HTTP 요청은 테스트용 SQLite 파일과 실제 서버 핸들러를 사용해 메모리 바이트 스트림으로 검증했다.
+## 수행한 작업과 변경 파일
 
-## 계획별 결과
-
-| 항목 | 결과 | 구현 및 확인 |
+| 단계 | 작업 | 파일 |
 | --- | --- | --- |
-| A · 보관본 | 완료 | 수집 로그 끝은 `ARCHIVE_DONE 2339`다. `sources/archive/snap` 2,329개와 `work/archive_txt` 2,004개를 확인했다. 변환기는 HTML 텍스트 2,003개를 작성하고 바이너리 컨테이너 40개를 하나의 목록에 기록했으며 기타 입력 307개를 건너뛰었다. `sources/INDEX.md` §6의 Archives 항목에 결과를 반영했다. |
-| B1 · 기부금영수증 | 완료 | 축원·기부 연도별 가용 수입 선택, 발급내역, A4 미리보기, 원 단위 한글 금액, 마스킹, 직인 자리, 사유를 포함한 발급 취소. 동일 내역의 중복·동시 발급을 거부하며 취소 후 다시 선택할 수 있다. 취소본의 번호와 거래 스냅샷은 유지된다. 주소불명 축원의 기본 기부자 주소는 공란으로 저장한다. |
-| B2 · 인쇄 | 완료 | 전체·모듬·행사·축원번호를 대상으로 축원문, 영가축원문, 74 × 210 mm 등표, 세로 위패, A4 3 × 8 주소 라벨 HTML을 만든다. 등표는 실제 배정 위치와 동참자를 표시한다. 인쇄 허브로 돌아갈 때 대상·양식·선택 축원번호를 보존한다. |
-| B3 · 생일 | 완료 | 양력 월일 범위, 세는 나이, 신도 구분으로 조회하고 선택 인원의 연령대별 편지를 미리본다. 기간 조건을 쓰지 않으면 음력 생일도 원래 달력 구분으로 표시한다. |
-| B4 · 모듬 | 완료 | 세대 수, 모듬·성명 검색, 일괄 추가·제거와 실제 변경 수, 선택 인쇄·문자 작성 연결을 확인했다. 잘못된 축원 ID가 포함되면 전체 변경을 취소한다. |
-| B5 · 문자 | 완료 | 선택 축원 또는 모듬에서 대표 휴대전화와 수신 동의를 확인한다. 적격 축원별로 로컬 SQLite에 `보관(미발송)`을 저장한다. SMS 함수의 네트워크 클라이언트 참조 검사도 통과했다. |
-| B6 · 일정 | 완료 | 한국 표준시 현재 월을 기본값으로 쓰는 월별 목록과 날짜·시간·구분·제목·메모 등록·수정·삭제를 확인했다. 오늘 일정이 홈에 즉시 반영된다. |
-| C · 자동 검사 | 완료 | 기존 29개와 라운드 2의 25개 서비스·HTTP 테스트, 별도 근거 검사 4개가 통과했다. 실패 0, 건너뜀 0. |
-| D · 워크스루 초안 | 초안 검증 완료, 시나리오 미실행 | 체크포인트의 시나리오 A는 임시 DB와 포트를 쓰고 서버 종료를 처리한다. Python·셸 구문과 Playwright 모듈 가져오기를 확인했다. 브라우저 실행, 키보드 동작, 스크린샷과 출력 로그 생성은 미실행이다. |
-| E · README | 완료 | 새 화면과 Alt 단축키, 문자 보관 방식, 미리보기에서 대상 유지, 브라우저 인쇄·PDF 저장 안내를 확인했다. |
+| A1 · 양식 레이블 | 일반 필드, 체크박스, 등 위치, 참가자, 관·항·목 선택에 고유 ID와 명시적인 한국어 레이블을 연결했다. 실제 HTML의 전체 입력 요소 및 성별·복위의 정확한 레이블을 검사했다. | `prototype/kumgang/web.py`, `prototype/kumgang/static/app.css`, `prototype/tests/test_round3.py`, `prototype/tests/test_web.py` |
+| A2 · 불명 및 동의 | 주소불명과 문자 수신 동의를 해제 상태로 렌더링하고, 동의 없는 새 축원의 수신대상·보관함 제외와 주소의 라벨·영수증 전달을 검사했다. 동의 추가와 해제도 검사했다. | `prototype/kumgang/web.py`, `prototype/tests/test_round3.py` |
+| A3 · 영수증 | `account.receipt_eligible`을 더하는 마이그레이션과 초기값을 적용했다. 후보 조회와 발급은 같은 판단을 사용한다. 납부자 명의가 다르면 거래를 표시하고 `donor_confirmed=1`을 요구한다. 기도 회비 직접 제출 거부, 명의 검토, 취소·재발급과 재시작 시 계정 설정 유지가 통과했다. | `prototype/kumgang/db.py`, `prototype/kumgang/seed.py`, `prototype/kumgang/services.py`, `prototype/kumgang/web.py`, `prototype/tests/test_round2.py`, `prototype/tests/test_round3.py`, `prototype/README.md`, `docs/WORKFLOW_GUIDE.md` |
+| A4 · 원장 귀속 | 원장 또는 납부 기록이 있는 축원 삭제를 막고, 기존 축원 화면에 한국어 메시지와 HTTP 200을 반환한다. 마감된 시주가 원래 축원에 결산 상태로 남아 이력에 표시되는 것을 검사했다. | `prototype/kumgang/services.py`, `prototype/kumgang/web.py`, `prototype/tests/test_round3.py` |
+| A5 · 복위 | 영가축원문과 위패에서 각 영가에 지정된 복위를 사용한다. 미지정이면 대주를 표시한다. 복위를 바꾼 뒤 가족을 삭제할 수 있다. 삭제 거부 전후 두 출력과 재지정 후 삭제를 검사했다. | `prototype/kumgang/services.py`, `prototype/kumgang/web.py`, `prototype/tests/test_round3.py`, `prototype/tests/test_services.py` |
+| A6 · 요청 로그 | HTTP 메서드·경로·상태를 기록한다. 정상 GET과 POST, 잘못된 요청 줄에서 검색어나 전화번호, 입력 본문이 노출되지 않는 것을 검사했다. | `prototype/kumgang/web.py`, `prototype/tests/test_round3.py` |
+| B · 브라우저 | 축원·가족·영가, 인등 분납, 일일 결산, 영수증, 전체 축원문 인쇄의 독립 임시 서버 및 페이지를 작성했다. 시나리오별 결과와 사진 경로를 기록한다. `test_walkthrough_labels_exist_in_rendered_pages`가 작성한 레이블과 생성된 양식을 대조한다. | `walkthroughs/run_walkthroughs.py`, `walkthroughs/REPORT.md`, `walkthroughs/output.log`, `prototype/tests/test_round3.py` |
+| C · 검토 근거 | 변경 업무의 테스트, 예정 또는 미확보 화면, 남은 구현과 검증을 표에 남겼다. 검토 상태는 IN-PROGRESS로 유지했다. | `PARITY_MATRIX.md`, `prototype/README.md`, `STATE/BUILD_REPORT.md` |
+| 추가 문서 | 공개 관찰 필드와 시제품 테이블의 대응, DBF 및 보고서 파일명 후보, K01의 2004년 백업 변환 지원 기록을 정리했다. K01–K26의 확인 질문을 사찰과 공급사에 맞춰 작성했다. | `docs/MIGRATION_NOTE.md`, `docs/QUESTIONS_FOR_TEMPLE_ADMIN.md` |
 
-근거로 `GOAL.md`, `sources/INDEX.md`, `STATE/PLAN.md`, `STATE/CHECKLIST.md`, 직전 보고서, `/workspace/vendor-hunt/workflow-maps/KUMGANG_WORKFLOWS.md`, 업무 가이드와 영상 노트 03·04·05·06·08을 읽었다. 마스킹한 영상 프레임 03 f_00005, 04 f_00014, 08 f_00011을 열어 문자 대상 옵션과 영가·신도 출력 양식 선택을 확인했다.
+## 실행한 명령과 결과
 
-## 변경 파일
+모든 명령은 `/workspace/kumgang`에서 실행했다. 단계별 `bash prototype/run_tests.sh` 출력의 근거 테스트와 단위·HTTP 테스트는 각각 별도 집계다. 빌더 환경의 HTTP 검증은 동일한 운영 핸들러에 요청 바이트를 전달했다.
 
-- 이번 재개 작업에서 수정한 파일은 `prototype/kumgang/services.py`, `prototype/kumgang/web.py`, `prototype/tests/test_round2.py`, `prototype/README.md`, `sources/INDEX.md`, `STATE/BUILD_REPORT.md`다.
-- 체크포인트에 포함돼 검증한 라운드 2 파일은 `prototype/kumgang/db.py`, `prototype/kumgang/seed.py`, `prototype/kumgang/static/app.css`, `prototype/kumgang/static/app.js`, `walkthroughs/run.sh`, `walkthroughs/run_walkthroughs.py`와 앞줄의 시제품 파일이다.
-- `nice`로 실행한 변환 작업이 `work/archive_txt/*.txt`와 `work/archive_txt/BINARIES.md`를 다시 생성했다.
+| 시점 | 명령 | 종료 | 테스트 결과 |
+| --- | --- | ---: | --- |
+| 기준 | `bash prototype/run_tests.sh` | 0 | 근거 4, 단위·HTTP 54 통과 |
+| A1 | `bash prototype/run_tests.sh` | 0 | 근거 4, 단위·HTTP 55 통과 |
+| A2 최초 | `bash prototype/run_tests.sh` | 1 | 근거 4, 단위·HTTP 57 통과, 1 오류. 테스트가 select에도 `type` 키를 요구해 검사식을 수정했다. |
+| A2 재실행 | `bash prototype/run_tests.sh` | 0 | 근거 4, 단위·HTTP 58 통과 |
+| A3 | `bash prototype/run_tests.sh` | 0 | 근거 4, 단위·HTTP 61 통과 |
+| A4 | `bash prototype/run_tests.sh` | 0 | 근거 4, 단위·HTTP 62 통과 |
+| A5 최초 | `bash prototype/run_tests.sh` | 1 | 근거 4, 단위·HTTP 62 통과, 1 실패. 직접 제출 테스트에 브라우저가 보내는 음양 필드를 추가했다. |
+| A5 재실행 | `bash prototype/run_tests.sh` | 0 | 근거 4, 단위·HTTP 63 통과 |
+| A6 최초 | `bash prototype/run_tests.sh` | 1 | 근거 4, 단위·HTTP 63 통과, 1 실패. 로그 테스트에서 재사용 시 이전 요청을 유지하는 인프로세스 테스트 연결을 건별로 열도록 수정했다. |
+| A6 재실행 | `bash prototype/run_tests.sh` | 0 | 근거 4, 단위·HTTP 64 통과 |
+| B | `bash prototype/run_tests.sh` | 0 | 근거 4, 단위·HTTP 65 통과 |
+| C 및 추가 문서 후 최종 | `bash prototype/run_tests.sh` | 0 | 근거 4, 단위·HTTP 65 통과, 실패 0, 오류 0. `test_round3.py` 11개 포함. |
+| B | `python3 -m py_compile walkthroughs/run_walkthroughs.py` | 0 | 시나리오 문법 검사 통과 |
+| 최종 | `python3 -m py_compile prototype/kumgang/*.py prototype/tests/*.py walkthroughs/run_walkthroughs.py` | 0 | 전체 Python 문법 검사 통과 |
+| 최종 | `node --check prototype/kumgang/static/app.js` | 0 | JavaScript 문법 검사 통과 |
+| B 및 최종 | `bash -n walkthroughs/run.sh` | 0 | 셸 진입점 문법 검사 통과 |
+| B | `bash walkthroughs/run.sh` | 77 | 통과 0, 실행 실패 0, 건너뜀 5. 로컬 서버 소켓 바인딩 권한 부족. 로그 시각 2026-11-22 19:13:17–18 KST. |
+| 최종 | `grep -rn 'checked="0"' prototype/kumgang` | 1 | 검색 결과 0건 |
+| 최종 | `git diff --check` | 2 | 기존 드라이버 소유 `LOOP_LOG.md:38`, `:41`의 줄 끝 공백 2건 |
+| 최종 | `git diff --check -- PARITY_MATRIX.md STATE/BUILD_REPORT.md docs prototype walkthroughs` | 0 | 변경한 추적 파일의 공백 오류 0건 |
 
-## 실행 명령과 실제 결과
+`find walkthroughs -maxdepth 1 -type d -name '.round3-*'`는 임시 디렉터리를 찾지 못했다. `pgrep -af '^(/workspace/venv/bin/)?python3? .*/prototype/run.py .*walkthrough.db'`는 남은 시나리오 서버를 찾지 못했다. 두 파일에서 소유자가 지정한 Kiro Opus 5.5와 Codex Sol의 역할 및 추론 설정 문구를 확인했다.
 
-작업 디렉터리는 `/workspace/kumgang`이다.
+## 남은 검증과 의사결정
 
-```bash
-nice -n 10 python3 work/read_archive.py
-tail -n 1 work/archive.log
-ls sources/archive/snap | wc -l
-ls work/archive_txt | wc -l
-rg -c '^\| `' work/archive_txt/BINARIES.md
-```
-
-종료 코드는 모두 0이었다. 변환기의 일부 입력에서 디코딩 대체 문자 경고가 나왔다. 마지막 줄은 `HTML converted: 2003; binaries listed: 40; other snapshots skipped: 307`이었다. 후속 명령은 순서대로 `ARCHIVE_DONE 2339`, `2329`, `2004`, `40`을 출력했다.
-
-```bash
-bash prototype/run_tests.sh
-result=$?
-printf 'EXIT=%s\n' "$result"
-exit "$result"
-```
-
-수정 전 체크포인트에서 서비스·HTTP 테스트 52개와 근거 검사 4개가 통과했다. 수정 후 최종 출력은 다음과 같다.
-
-```text
-Ran 4 tests in 0.065s
-OK
-HTTP transport: in-process byte streams (TCP denied by environment)
-Ran 54 tests in 4.183s
-OK
-EXIT=0
-```
-
-```bash
-node --check prototype/kumgang/static/app.js && python3 -m py_compile prototype/run.py prototype/kumgang/*.py prototype/tests/*.py walkthroughs/run_walkthroughs.py && bash -n prototype/run_tests.sh && bash -n walkthroughs/run.sh && git diff --check
-nice -n 10 /workspace/venv/bin/python -c 'import runpy; runpy.run_path("walkthroughs/run_walkthroughs.py", run_name="walkthrough_import_check"); print("Playwright import OK")'
-rg -n 'urllib|http\.client|smtplib|requests|socket' prototype/kumgang -g '*.py'
-```
-
-정적 검사와 Playwright 가져오기는 종료 0이었고 가져오기 명령은 `Playwright import OK`를 출력했다. 전체 Python 소스 검색은 종료 0이었고 `web.py:11`의 공용 URL·양식 파서 `urllib.parse` 한 줄을 출력했다. SMS 함수 경로 검사는 1개 통과했다.
-
-## 미실행 및 확인 대기
-
-- 루프백 curl, 브라우저와 PDF 렌더링, 워크스루 A 및 스크린샷은 미실행이다. TCP 허용 환경에서 검증할 항목이다. 이번 작업에서 워크스루 서버와 브라우저를 띄우지 않았다.
-- **Inferred** 시제품은 축원·기부 연도의 유효 원장 수입을 선택 대상으로 삼고 발급일의 연도로 일련번호를 만든다. 취소 영수증과 거래 스냅샷을 보관한다.
-- **Needs confirmation** 실제 영수증 발급 대상 수입, 법정 양식과 번호·직인 운영 기준, 실물 인쇄 여백, 생일 나이와 음력 환산 규칙은 확인이 필요하다. 시제품 생일 조건은 올해 기준 세는 나이와 양력 기간 검색을 사용한다.
+- 브라우저 A–E의 실제 동작, 통과 로그 및 현재 PNG 11장은 드라이버 실행으로 확인한다. 기존 `a_household.png`와 `a_family.png`는 Round 2의 중간 화면이다. [실행 계획과 화면 목록](../walkthroughs/REPORT.md) · [실행 로그](../walkthroughs/output.log)
+- 보시금의 시주금·불전금 및 행사 동참금의 불사만 초기 영수증 후보로 지정한 것은 **Inferred**다. 사찰과 투투컴퓨터에 법정 기부 유형·명의 대조·영수증 양식을 확인해야 한다.
+- 이번 라운드는 금융 링크가 있는 축원 삭제를 제한했다. 한국어 메시지의 보관 처리에 해당하는 보관·복구 기능은 열려 있다.
+- 공급사 3.0 내보내기/스키마는 미확보 상태다. 인증·권한·감사, 가져오기와 백업 복원, 규모 벤치마크 및 릴리스 포장 등 후속 검증은 계획과 검증표에 남아 있다. [업무 검증표](../PARITY_MATRIX.md) · [라운드 계획](PLAN.md)

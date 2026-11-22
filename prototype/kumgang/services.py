@@ -188,6 +188,11 @@ def update_household(conn, household_id, **fields):
 def delete_household(conn, household_id):
     get_household(conn, household_id)
     if conn.execute("""
+        SELECT EXISTS(SELECT 1 FROM ledger WHERE household_id = ?)
+            OR EXISTS(SELECT 1 FROM payment WHERE household_id = ?)
+    """, (household_id, household_id)).fetchone()[0]:
+        raise RuleError("수입·지출 또는 납부 기록이 있는 축원은 삭제할 수 없습니다. 보관 처리를 사용해 주세요.")
+    if conn.execute("""
         SELECT 1 FROM registration WHERE household_id = ? AND status = '접수'
     """, (household_id,)).fetchone():
         raise RuleError("진행 중인 행사 접수가 있는 축원은 삭제할 수 없습니다.")
@@ -249,6 +254,8 @@ def delete_member(conn, household_id, member_id):
     if get_household(conn, household_id)["head_member_id"] == member_id:
         raise RuleError("대주를 변경한 뒤 이 가족을 삭제할 수 있습니다.")
     get_member(conn, household_id, member_id)
+    if conn.execute("SELECT 1 FROM spirit WHERE bokwi_member_id = ?", (member_id,)).fetchone():
+        raise RuleError("이 가족은 영가의 복위입니다. 영가 정보에서 복위를 먼저 변경해 주세요.")
     linked = conn.execute("""
         SELECT 1 FROM registration_participant p JOIN registration r ON r.id = p.registration_id
         WHERE p.member_id = ? AND r.status = '접수'
@@ -739,7 +746,7 @@ def ledger_rows(conn, start=None, end=None, *, direction="", status="", househol
         account_id = None
     worker = clean(worker, "작업자", limit=60)
     return conn.execute("""
-        SELECT l.*, h.chukwon_no, a.name AS account_name,
+        SELECT l.*, h.chukwon_no, a.name AS account_name, a.receipt_eligible,
             root.name || ' › ' || parent.name || ' › ' || a.name AS account_path,
             p.registration_id AS linked_registration_id,
             EXISTS(SELECT 1 FROM receipt_item i JOIN receipt r ON r.id = i.receipt_id
@@ -805,7 +812,7 @@ def close_day(conn, close_date, worker="종무실"):
 
 @writes
 def issue_receipt(conn, household_id, year, ledger_ids, *, issued_on=None,
-                  donor_name=None, donor_birth=None, donor_addr=None):
+                  donor_name=None, donor_birth=None, donor_addr=None, donor_confirmed=False):
     household = get_household(conn, household_id)
     year = number(year, "기부 연도", 1900, 9999)
     issued_on = date_value(issued_on or db.today(), "발급일")
@@ -815,18 +822,27 @@ def issue_receipt(conn, household_id, year, ledger_ids, *, issued_on=None,
         donor_addr = ""
         if not household["addr_unknown"]:
             donor_addr = f'{household["road_addr"]} {household["addr_detail"]}'.strip()
-    items = []
-    for ledger_id in selected_ids(ledger_ids, "기부 내역"):
-        row = get_ledger(conn, ledger_id)
-        if (row["household_id"] != household_id or row["direction"] != "수입"
-                or row["status"] == "삭제" or not row["tx_date"].startswith(f"{year}-")):
-            raise RuleError("선택한 내역 중 발급 대상 축원·연도의 유효한 수입이 아닌 항목이 있습니다.")
-        if receipt_uses_ledger(conn, ledger_id):
-            raise RuleError("이미 영수증에 포함된 내역은 다시 발급할 수 없습니다.")
-        account = conn.execute("SELECT name FROM account WHERE id = ?", (row["account_id"],)).fetchone()
-        items.append((row["id"], row["amount"], row["tx_date"], account["name"]))
-    if not items:
+    requested = selected_ids(ledger_ids, "기부 내역")
+    if not requested:
         raise RuleError("기부 내역을 하나 이상 골라 주세요.")
+    income = {row["id"]: row for row in receipt_income_rows(conn, household_id, year)}
+    selected = []
+    for ledger_id in requested:
+        row = income.get(ledger_id)
+        if row is None:
+            get_ledger(conn, ledger_id)
+        error = receipt_eligibility_error(row)
+        if error:
+            raise RuleError(error)
+        selected.append(row)
+    mismatches = receipt_donor_mismatches(selected, donor_name)
+    if mismatches and not donor_confirmed:
+        details = ", ".join(
+            f'{row["tx_date"]} {row["account_name"]} (거래 {row["id"]}번, {row["payer_name"]})'
+            for row in mismatches
+        )
+        raise RuleError(f"납부자와 기부자가 다른 내역을 확인해 주세요. {details}")
+    items = [(row["id"], row["amount"], row["tx_date"], row["account_name"]) for row in selected]
     sequence = conn.execute("""
         SELECT COALESCE(MAX(CAST(SUBSTR(receipt_no, 6) AS INTEGER)), 0) + 1
         FROM receipt WHERE receipt_no LIKE ?
@@ -846,9 +862,24 @@ def issue_receipt(conn, household_id, year, ledger_ids, *, issued_on=None,
 
 
 def eligible_donations(conn, household_id, year):
+    return [row for row in receipt_income_rows(conn, household_id, year) if not receipt_eligibility_error(row)]
+
+
+def receipt_income_rows(conn, household_id, year):
     year = number(year, "기부 연도", 1900, 9999)
-    rows = ledger_rows(conn, f"{year}-01-01", f"{year}-12-31", direction="수입", household_id=household_id)
-    return [row for row in rows if not row["has_receipt"]]
+    return ledger_rows(conn, f"{year}-01-01", f"{year}-12-31", direction="수입", household_id=household_id)
+
+
+def receipt_eligibility_error(row):
+    if row is None or not row["receipt_eligible"]:
+        return "선택한 내역 중 발급 대상 축원·연도의 유효한 수입이 아닌 항목이 있습니다."
+    if row["has_receipt"]:
+        return "이미 영수증에 포함된 내역은 다시 발급할 수 없습니다."
+    return ""
+
+
+def receipt_donor_mismatches(rows, donor_name):
+    return [row for row in rows if row["payer_name"].strip() not in ("", donor_name.strip())]
 
 
 def receipts(conn, household_id=None):

@@ -72,8 +72,11 @@ class ServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(svc.RuleError, "대주를 변경"):
             svc.delete_member(self.conn, self.household_id, self.head_id)
         svc.change_head(self.conn, self.household_id, second)
+        with self.assertRaisesRegex(svc.RuleError, "복위를 먼저 변경"):
+            svc.delete_member(self.conn, self.household_id, self.head_id)
+        svc.save_spirit(self.conn, self.household_id, spirit_id, bokwi_member_id=second)
         svc.delete_member(self.conn, self.household_id, self.head_id)
-        self.assertIsNone(svc.get_spirit(self.conn, self.household_id, spirit_id)["bokwi_member_id"])
+        self.assertEqual(svc.get_spirit(self.conn, self.household_id, spirit_id)["bokwi_member_id"], second)
         svc.delete_household(self.conn, self.household_id)
         self.assertEqual(svc.members(self.conn, self.household_id), [])
         self.assertEqual(svc.spirits(self.conn, self.household_id), [])

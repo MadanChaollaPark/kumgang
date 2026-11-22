@@ -7,3 +7,13 @@
 Call log:
   - waiting for get_by_label("성별", exact=True)
 
+[2026-11-22 19:13:17 KST] SKIP | A. 축원·가족·영가 | 이 실행 환경에서 로컬 서버를 시작할 수 없습니다.
+[2026-11-22 19:13:17 KST] SKIP | B. 인등 접수·분납 | 이 실행 환경에서 로컬 서버를 시작할 수 없습니다.
+[2026-11-22 19:13:17 KST] SKIP | C. 수입·지출과 일일 결산 | 이 실행 환경에서 로컬 서버를 시작할 수 없습니다.
+[2026-11-22 19:13:17 KST] SKIP | D. 기부금영수증 | 이 실행 환경에서 로컬 서버를 시작할 수 없습니다.
+[2026-11-22 19:13:18 KST] SKIP | E. 전체신도 인쇄 | 이 실행 환경에서 로컬 서버를 시작할 수 없습니다.
+[2026-11-22 20:55:50 KST] 통과 | A. 축원·가족·영가 | screenshots/a_household.png, screenshots/a_family.png, screenshots/a_spirit.png
+[2026-11-22 20:55:51 KST] 통과 | B. 인등 접수·분납 | screenshots/b_intake.png, screenshots/b_paid.png
+[2026-11-22 20:55:52 KST] 통과 | C. 수입·지출과 일일 결산 | screenshots/c_ledger.png, screenshots/c_closed.png
+[2026-11-22 20:55:53 KST] 통과 | D. 기부금영수증 | screenshots/d_receipt_preview.png, screenshots/d_receipt_history.png
+[2026-11-22 20:55:54 KST] 통과 | E. 전체신도 인쇄 | screenshots/e_print_hub.png, screenshots/e_chukwon_preview.png

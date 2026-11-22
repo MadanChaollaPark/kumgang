@@ -41,9 +41,10 @@ class BufferedRequest:
 class BufferedHTTPConnection(HTTPConnection):
     """Use HTTP request and response parsing without socket syscalls."""
 
-    def __init__(self, server):
+    def __init__(self, server, handler_class=QuietHandler):
         super().__init__("localhost", server.server_port)
         self.server = server
+        self.handler_class = handler_class
         self.request_buffer = bytearray()
 
     def connect(self):
@@ -54,7 +55,7 @@ class BufferedHTTPConnection(HTTPConnection):
 
     def makefile(self, *_):
         exchange = BufferedRequest(self.request_buffer)
-        QuietHandler(exchange, ("127.0.0.1", 0), self.server)
+        self.handler_class(exchange, ("127.0.0.1", 0), self.server)
         return BytesIO(exchange.response)
 
     def close(self):
@@ -63,6 +64,7 @@ class BufferedHTTPConnection(HTTPConnection):
 
 class WebFixture(unittest.TestCase):
     reported_buffered_transport = False
+    in_process = False
 
     def setUp(self):
         directory = self.enterContext(TemporaryDirectory(prefix="http-test-", dir=PROTOTYPE / "data"))
@@ -70,13 +72,15 @@ class WebFixture(unittest.TestCase):
         with closing(db.connect(self.db_path)) as conn:
             db.init(conn)
             seed.seed(conn, today=date(2026, 11, 20))
-        self.buffered = False
-        try:
-            self.server = web.make_server(self.db_path, 0, QuietHandler)
-        except PermissionError:
-            self.buffered = True
+        self.buffered = self.in_process
+        if not self.buffered:
+            try:
+                self.server = web.make_server(self.db_path, 0, QuietHandler)
+            except PermissionError:
+                self.buffered = True
+        if self.buffered:
             self.server = SimpleNamespace(server_port=8765, db_path=self.db_path)
-            if not type(self).reported_buffered_transport:
+            if not self.in_process and not type(self).reported_buffered_transport:
                 print("HTTP transport: in-process byte streams (TCP denied by environment)", flush=True)
                 type(self).reported_buffered_transport = True
         else:

@@ -1,5 +1,19 @@
 # STATE/CHECKLIST.md — living checklist (orchestrator owns)
-Updated 2026-11-22 KST after Round 2 review. Statuses apply to the scope of each row.
+Updated 2026-11-22 09:52 KST at Round 3 planning (next-round cutoff 2026-11-24 03:50:17 KST), from the Round 2 review (FAIL), driver gate (unit_api exit 0, walkthrough exit 1) and the current map (K01–K26, unchanged IDs). Statuses apply to the scope of each row.
+
+## Round 2 review findings → Round 3 status
+| # | Finding (STATE/REVIEW.md) | Map/DoD | Status | Round 3 plan step |
+|---|---|---|---|---|
+| R1 | `checked="0"` renders false flags as checked (addr_unknown, sms_ok) | K04 K12 K19 K25 | TODO | PLAN A2 |
+| R2 | Receipt lists/issues event fees; donor/payer mismatch unchecked | K15 K19 K20 | TODO | PLAN A3 |
+| R3 | Household delete nulls household_id on closed ledger rows | K04 K07 K22–K24 | TODO | PLAN A4 |
+| R4 | No sign-in, roles, sessions or audit | DoD 3 | TODO | Deferred to Round 4 (PLAN §Next) |
+| R5 | Walkthrough A times out at `get_by_label("성별", exact=True)`; B–E absent | K04–K06, D3 | TODO | PLAN A1, B |
+| R6 | 영가축원문 ignores 복위; family delete silently drops 복위 link | K05 K06 K08 | TODO | PLAN A5 |
+| R7 | Request log contains search query values | K07, DoD 5 | TODO | PLAN A6 |
+| R8 | Driver gate passes without ZIP | D7 | TODO (driver-owned) | Driver owns driver.py; agents do not edit it. Package work in packaging mode (from 2026-11-24 02:50:17 KST). |
+| — | Map delta since Round 2 (09:40): K01 historical migration handoff note, K14 renumbering "To confirm", K22 bank/terminal re-entry "To confirm" | K01 K14 K22 | IN-PROGRESS | Recorded in PARITY_MATRIX open items; no new IDs |
+
 Earlier orchestrator checks at 13:40 KST
 - `bash prototype/run_tests.sh` → 29 unit/API tests + 4 evidence checks OK, EXIT=0.
 - `python3 prototype/run.py --port 8799 --db <tmp>` + curl → / /chukwon /events /intake /ledger /ledger/report /print all HTTP 200 with Korean <title> (orchestrator env has loopback TCP).
@@ -19,7 +33,7 @@ The entries below track the expanded Definition of Done. Existing VERIFIED entri
 | Backup/restore, CSV/Excel and migration | TODO | No authorized 3.0 export or verified schema. Require backup and restore, fictional CSV/Excel round trips for members and operations, validation, dry run, counts and rollback recovery. |
 | Korean UI and printable outputs | IN-PROGRESS | Korean handler HTML and original layouts exist. Driver A hits a select-label timeout. Verify keyboard, consent defaults, receipt reconciliation and form variants in Chromium and printed/PDF output. |
 | Deployable package, admin and user guides | IN-PROGRESS | README has one-command prototype startup. Package, full guides and clean local install evidence remain open. |
-| Automated tests, coverage and walkthroughs | IN-PROGRESS | Independent and driver Python suites passed 58 checks each. Independent browser exit 77 (sandbox), driver exit 1 (locator timeout). Need A–E, full workflow scenarios and measured risk-based coverage. |
+| Automated tests, coverage and walkthroughs | FAIL (Round 2) | Driver walkthrough exit 1 → round FAIL. Independent and driver Python suites passed 58 checks each. Independent browser exit 77 (sandbox), driver exit 1 (locator timeout). Need A–E, full workflow scenarios and measured risk-based coverage. |
 | 10,000 fictional members benchmark | TODO | Publish seed and run commands, environment and thresholds for search, intake/write and report/export. Record measured results. |
 
 ## 0. Evidence base (inputs)
@@ -60,7 +74,7 @@ The entries below track the expanded Definition of Done. Existing VERIFIED entri
 | P10 | 모듬 일괄 | IN-PROGRESS | Bulk add/remove, rollback and selected print/message handoffs passed. K09 configuration, export and recurring groups are open. |
 | P11 | SMS stub outbox only | IN-PROGRESS | Local-only row creation, recipient filtering and no network client tests passed. Explicit consent during household entry is broken. K25 handoffs and local preparation variants remain open. |
 | P12 | 일정관리, 회계 월/년·항목별 계표, 신수보기 stub, 전체신도검색 | IN-PROGRESS | Calendar note CRUD passed. 49재 generation K26, additional calendar views, 신수보기, full search and accounting reports remain open. |
-| P13 | run_tests.sh, exit 0 | VERIFIED | Independent and driver unit/API/evidence exit 0, 54 plus four checks each. Browser suite fails separately below. |
+| P13 | run_tests.sh, exit 0 | VERIFIED (Round 2 scope) | Independent and driver unit/API/evidence exit 0, 54 plus four checks each. Browser suite fails separately below. |
 
 ## 3. walkthroughs/
 | # | Scenario | Status | Evidence |
