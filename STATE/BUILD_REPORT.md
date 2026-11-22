@@ -1,124 +1,74 @@
-# 2라운드 빌드 보고서
+# Round 2 빌드 보고서
 
-2026-11-20 KST · BUILDER · `STATE/PLAN.md` 시제품 핵심 업무
+2026-11-21 KST · BUILDER · `STATE/PLAN.md`
 
-## 작업 결과
+라운드 2 체크포인트에 있던 여섯 모듈과 워크스루 초안을 이어받았다. 보관본 변환을 다시 실행했고, 인쇄 설정 복귀와 영수증 기본 주소의 오류를 수정했다. 최종 검사에서 서비스·HTTP 테스트 54개와 근거 검사 4개가 통과했다. HTTP 요청은 테스트용 SQLite 파일과 실제 서버 핸들러를 사용해 메모리 바이트 스트림으로 검증했다.
 
-| 범위 | 구현 |
-| --- | --- |
-| 축원·가족·영가 | 축원 등록·수정·삭제, 성명·주소·축원번호·전화·영가명 검색 및 부분일치, 가족·영가 등록·수정·삭제, 대주변경, 동참·납부·시주 원장 조회 |
-| 행사설정·접수 | 연도 및 5개 큰항목 필터, 행사 등록·수정, 등 위치 생성·배정·변경, 빈번호보기, 동참 인원, 회비 분납과 미수/완납, 회비납부내역 |
-| 수입·지출·결산 | 계정 관/항/목, 수입·지출 등록·수정, 일일 결산, 일·월·년·기간 현황, 삭제내역과 복원 |
-| 저장 | SQLite 외래키, 거래 원 단위 정수, 행사 입금과 원장의 원자적 기록, 결산 내역 잠금, 발급 대상 수입 검증과 기부금영수증 중복 방지 |
-| 화면 | 크림색·짙은 녹색의 한국어 UI, 페이지별 첫 입력 초점, 기본 Tab/Enter, Alt+1~6, 검색 및 돌아가기 키, 한국 표준시 |
-| 근거 | `GOAL.md`, `sources/INDEX.md`, `STATE/PLAN.md`, 업무 가이드와 영상 노트 01·02·09~12를 읽었다. 공개용 마스킹 이미지 09의 f00027, 10의 f00025, 11의 f00007을 열어 접수종류, 빈번호보기, 계정 관/항/목을 확인했다. |
+## 계획별 결과
 
-**Inferred** 일반접수는 한 축원의 여러 사람을 담고 등접수는 한 사람과 한 위치를 연결한다. 위치는 접두어 아래 12칸 단위로 부여한다. 날짜별 결산은 해당 날짜의 미결산 거래 전체를 잠근다. 근거 및 운영상 확인 사항은 업무 가이드의 [행사설정](../docs/WORKFLOW_GUIDE.md#기도관리-행사설정), [행사접수](../docs/WORKFLOW_GUIDE.md#행사접수), [수입지출현황·결산](../docs/WORKFLOW_GUIDE.md#수입지출현황결산)에 있다.
+| 항목 | 결과 | 구현 및 확인 |
+| --- | --- | --- |
+| A · 보관본 | 완료 | 수집 로그 끝은 `ARCHIVE_DONE 2339`다. `sources/archive/snap` 2,329개와 `work/archive_txt` 2,004개를 확인했다. 변환기는 HTML 텍스트 2,003개를 작성하고 바이너리 컨테이너 40개를 하나의 목록에 기록했으며 기타 입력 307개를 건너뛰었다. `sources/INDEX.md` §6의 Archives 항목에 결과를 반영했다. |
+| B1 · 기부금영수증 | 완료 | 축원·기부 연도별 가용 수입 선택, 발급내역, A4 미리보기, 원 단위 한글 금액, 마스킹, 직인 자리, 사유를 포함한 발급 취소. 동일 내역의 중복·동시 발급을 거부하며 취소 후 다시 선택할 수 있다. 취소본의 번호와 거래 스냅샷은 유지된다. 주소불명 축원의 기본 기부자 주소는 공란으로 저장한다. |
+| B2 · 인쇄 | 완료 | 전체·모듬·행사·축원번호를 대상으로 축원문, 영가축원문, 74 × 210 mm 등표, 세로 위패, A4 3 × 8 주소 라벨 HTML을 만든다. 등표는 실제 배정 위치와 동참자를 표시한다. 인쇄 허브로 돌아갈 때 대상·양식·선택 축원번호를 보존한다. |
+| B3 · 생일 | 완료 | 양력 월일 범위, 세는 나이, 신도 구분으로 조회하고 선택 인원의 연령대별 편지를 미리본다. 기간 조건을 쓰지 않으면 음력 생일도 원래 달력 구분으로 표시한다. |
+| B4 · 모듬 | 완료 | 세대 수, 모듬·성명 검색, 일괄 추가·제거와 실제 변경 수, 선택 인쇄·문자 작성 연결을 확인했다. 잘못된 축원 ID가 포함되면 전체 변경을 취소한다. |
+| B5 · 문자 | 완료 | 선택 축원 또는 모듬에서 대표 휴대전화와 수신 동의를 확인한다. 적격 축원별로 로컬 SQLite에 `보관(미발송)`을 저장한다. SMS 함수의 네트워크 클라이언트 참조 검사도 통과했다. |
+| B6 · 일정 | 완료 | 한국 표준시 현재 월을 기본값으로 쓰는 월별 목록과 날짜·시간·구분·제목·메모 등록·수정·삭제를 확인했다. 오늘 일정이 홈에 즉시 반영된다. |
+| C · 자동 검사 | 완료 | 기존 29개와 라운드 2의 25개 서비스·HTTP 테스트, 별도 근거 검사 4개가 통과했다. 실패 0, 건너뜀 0. |
+| D · 워크스루 초안 | 초안 검증 완료, 시나리오 미실행 | 체크포인트의 시나리오 A는 임시 DB와 포트를 쓰고 서버 종료를 처리한다. Python·셸 구문과 Playwright 모듈 가져오기를 확인했다. 브라우저 실행, 키보드 동작, 스크린샷과 출력 로그 생성은 미실행이다. |
+| E · README | 완료 | 새 화면과 Alt 단축키, 문자 보관 방식, 미리보기에서 대상 유지, 브라우저 인쇄·PDF 저장 안내를 확인했다. |
+
+근거로 `GOAL.md`, `sources/INDEX.md`, `STATE/PLAN.md`, `STATE/CHECKLIST.md`, 직전 보고서, `/workspace/vendor-hunt/workflow-maps/KUMGANG_WORKFLOWS.md`, 업무 가이드와 영상 노트 03·04·05·06·08을 읽었다. 마스킹한 영상 프레임 03 f_00005, 04 f_00014, 08 f_00011을 열어 문자 대상 옵션과 영가·신도 출력 양식 선택을 확인했다.
 
 ## 변경 파일
 
-- `prototype/run.py`, `prototype/README.md` — 로컬 실행, 데이터 파일과 초기화 옵션, 화면 사용법
-- `prototype/kumgang/__init__.py`, `db.py`, `seed.py`, `services.py` — 스키마, 초기 자료, 업무 규칙 및 원장 연결
-- `prototype/kumgang/web.py`, `static/app.css`, `static/app.js` — HTTP, 양식, 한국어 화면 및 키보드 동작
-- `prototype/tests/test_services.py`, `prototype/tests/test_web.py` — SQLite·HTTP 검증
-- `prototype/run_tests.sh`, `prototype/tests/check_evidence.py` — 근거 검사와 새 테스트를 연속으로 실행하고 이전 라운드 전용 문구를 갱신
-- `.gitignore` — `prototype/data/`와 `*.db` 추가
-- `STATE/BUILD_REPORT.md` — 현재 라운드 기록
+- 이번 재개 작업에서 수정한 파일은 `prototype/kumgang/services.py`, `prototype/kumgang/web.py`, `prototype/tests/test_round2.py`, `prototype/README.md`, `sources/INDEX.md`, `STATE/BUILD_REPORT.md`다.
+- 체크포인트에 포함돼 검증한 라운드 2 파일은 `prototype/kumgang/db.py`, `prototype/kumgang/seed.py`, `prototype/kumgang/static/app.css`, `prototype/kumgang/static/app.js`, `walkthroughs/run.sh`, `walkthroughs/run_walkthroughs.py`와 앞줄의 시제품 파일이다.
+- `nice`로 실행한 변환 작업이 `work/archive_txt/*.txt`와 `work/archive_txt/BINARIES.md`를 다시 생성했다.
 
 ## 실행 명령과 실제 결과
 
-명령은 모두 `/workspace/kumgang`에서 실행했다. Python 버전은 3.13.5였다.
+작업 디렉터리는 `/workspace/kumgang`이다.
 
 ```bash
-python3 -c "import sys; sys.path.insert(0,'prototype'); from kumgang import db,seed; c=db.connect(':memory:'); db.init(c); seed.seed(c); print(c.execute('select count(*) from household').fetchone()); print(tuple(c.execute('select count(*) from household').fetchone()))"
-python3 -c "import sys; sys.path.insert(0,'prototype'); from kumgang import db,seed; c=db.connect(':memory:'); db.init(c); seed.seed(c); print({t:c.execute(f'select count(*) from {t}').fetchone()[0] for t in ['household','member','spirit','event','lamp_slot','registration','payment','ledger','daily_close','modum','schedule']}); print(c.execute('pragma foreign_key_check').fetchall()); print(seed.seed(c))"
+nice -n 10 python3 work/read_archive.py
+tail -n 1 work/archive.log
+ls sources/archive/snap | wc -l
+ls work/archive_txt | wc -l
+rg -c '^\| `' work/archive_txt/BINARIES.md
 ```
 
-두 명령 모두 종료 0. 세대 수는 `(25,)`였다. 가족 65, 영가 15, 행사 10, 등 위치 488, 접수 20, 입금 15, 원장 35, 일일 결산 4, 모듬 3, 일정 5를 확인했다. 외래키 위반은 0건이었고 같은 연결에서 두 번째 `seed()`는 `False`를 반환했다.
+종료 코드는 모두 0이었다. 변환기의 일부 입력에서 디코딩 대체 문자 경고가 나왔다. 마지막 줄은 `HTML converted: 2003; binaries listed: 40; other snapshots skipped: 307`이었다. 후속 명령은 순서대로 `ARCHIVE_DONE 2339`, `2329`, `2004`, `40`을 출력했다.
 
 ```bash
-python3 -m unittest discover -s prototype/tests -p test_services.py -v
 bash prototype/run_tests.sh
 result=$?
 printf 'EXIT=%s\n' "$result"
 exit "$result"
 ```
 
-서비스 단독 실행은 17개 통과, 0개 실패였다. 전체 최종 실행은 근거 4개, 서비스 17개, HTTP 12개로 **33개 통과, 0개 실패, 0개 건너뜀, `EXIT=0`**이었다. 최종 출력의 근거 검사 시간은 0.002초, 서비스·HTTP 검사는 0.536초였다.
+수정 전 체크포인트에서 서비스·HTTP 테스트 52개와 근거 검사 4개가 통과했다. 수정 후 최종 출력은 다음과 같다.
 
-HTTP 검사는 GET 17개 경로의 200과 한국어 제목, 축원·가족·영가 저장 후 303, HTML 이스케이프, 행사 설정, 등 위치 점유 경쟁, 분납, 원장 정정·복원 및 일일 결산을 확인했다. 첫 TCP 테스트는 소켓 생성에서 12개 오류를 냈다. Unix 소켓 객체는 생성됐으나 바인드와 연결된 쌍의 데이터 전송은 거부됐다. 이후 테스트는 같은 서버 핸들러에 메모리 바이트 스트림으로 실제 HTTP 요청을 전달했고, 핸들러 응답을 `http.client`로 파싱했다. SQLite는 각 검사에서 실제 임시 파일을 사용했다. TCP 사용이 가능하면 테스트 실행기가 임시 포트의 실제 서버를 사용한다.
-
-```bash
-python3 prototype/run.py --port 8765 --reset > prototype/data/startup-check.log 2>&1 &
-server_pid=$!
-trap 'kill "$server_pid" 2>/dev/null || true' EXIT
-wait "$server_pid"
-startup_result=$?
-cat prototype/data/startup-check.log
-printf 'STARTUP_EXIT=%s\n' "$startup_result"
-curl --noproxy '*' --max-time 3 -sS http://localhost:8765/ > prototype/data/loopback.html
-curl_result=$?
-printf 'CURL_EXIT=%s\n' "$curl_result"
-if grep -q 축원 prototype/data/loopback.html; then printf 'HOME_TEXT=present\n'; else printf 'HOME_TEXT=unavailable\n'; fi
+```text
+Ran 4 tests in 0.065s
+OK
+HTTP transport: in-process byte streams (TCP denied by environment)
+Ran 54 tests in 4.183s
+OK
+EXIT=0
 ```
 
-시작 명령은 `[Errno 1] Operation not permitted`로 종료 1이었다. curl은 접속 실패로 종료 7, 홈 텍스트 확인은 `HOME_TEXT=unavailable`이었다. 이 환경에서는 TCP 실행 수용 기준을 확인하지 못했다.
-
 ```bash
-PYTHONPATH=prototype python3 - <<'PY'
-from contextlib import closing
-from pathlib import Path
-from tempfile import TemporaryDirectory
-import run
-from kumgang import db, services
-
-with TemporaryDirectory(dir=Path('prototype/data')) as directory:
-    path = Path(directory) / 'startup.db'
-    run.prepare_database(path)
-    with closing(db.connect(path)) as conn:
-        print('first_seed', conn.execute('SELECT count(*) FROM household').fetchone()[0])
-        services.create_household(conn, '가상 확인자')
-    run.prepare_database(path)
-    with closing(db.connect(path)) as conn:
-        print('restart', conn.execute('SELECT count(*) FROM household').fetchone()[0])
-        assert conn.execute('SELECT count(*) FROM household').fetchone()[0] == 26
-    run.prepare_database(path, reset=True)
-    with closing(db.connect(path)) as conn:
-        print('after_reset', conn.execute('SELECT count(*) FROM household').fetchone()[0])
-        assert conn.execute('SELECT count(*) FROM household').fetchone()[0] == 25
-    foreign_path = Path(directory) / 'foreign.db'
-    with closing(db.connect(foreign_path)) as conn:
-        conn.execute('CREATE TABLE preserved (id INTEGER)')
-    try:
-        run.prepare_database(foreign_path, reset=True)
-    except ValueError as exc:
-        print('foreign_db_guard', exc)
-    else:
-        raise AssertionError('expected guard')
-    with closing(db.connect(foreign_path)) as conn:
-        assert conn.execute('SELECT count(*) FROM preserved').fetchone()[0] == 0
-PY
-node --check prototype/kumgang/static/app.js
-python3 -m py_compile prototype/run.py prototype/kumgang/*.py prototype/tests/*.py
-bash -n prototype/run_tests.sh
-git diff --check
-git check-ignore prototype/data/kumgang.db prototype/check.db
+node --check prototype/kumgang/static/app.js && python3 -m py_compile prototype/run.py prototype/kumgang/*.py prototype/tests/*.py walkthroughs/run_walkthroughs.py && bash -n prototype/run_tests.sh && bash -n walkthroughs/run.sh && git diff --check
+nice -n 10 /workspace/venv/bin/python -c 'import runpy; runpy.run_path("walkthroughs/run_walkthroughs.py", run_name="walkthrough_import_check"); print("Playwright import OK")'
+rg -n 'urllib|http\.client|smtplib|requests|socket' prototype/kumgang -g '*.py'
 ```
 
-위 명령은 모두 종료 0이었다. 초기화 확인 결과는 `first_seed 25`, `restart 26`, `after_reset 25`였다. 다른 SQLite 파일에 대한 초기화는 거부됐고 기존 표에 접근할 수 있었다. `git check-ignore`는 두 경로 모두를 출력했다.
+정적 검사와 Playwright 가져오기는 종료 0이었고 가져오기 명령은 `Playwright import OK`를 출력했다. 전체 Python 소스 검색은 종료 0이었고 `web.py:11`의 공용 URL·양식 파서 `urllib.parse` 한 줄을 출력했다. SMS 함수 경로 검사는 1개 통과했다.
 
-홈·행사접수·원장 HTML을 실제 핸들러에서 받아 오프라인 렌더링을 시도했다. 로컬 HTML에서 CSS와 JavaScript 링크만 상대 경로로 바꿨다.
+## 미실행 및 확인 대기
 
-```bash
-timeout 25s nice -n 10 google-chrome --headless --no-sandbox --disable-gpu --disable-background-networking --disable-component-update --disable-sync --disable-default-apps --no-first-run --no-proxy-server --user-data-dir="$PWD/prototype/data/visual/chrome" --window-size=1366,900 --screenshot="$PWD/prototype/data/visual/home.png" "file://$PWD/prototype/data/visual/home.html" > prototype/data/visual/chrome.log 2>&1
-timeout 15s nice -n 10 google-chrome --headless --no-sandbox --no-zygote --single-process --disable-breakpad --disable-crash-reporter --disable-crashpad-for-testing --disable-gpu --disable-background-networking --disable-component-update --disable-sync --disable-default-apps --no-first-run --no-proxy-server --user-data-dir="$PWD/prototype/data/visual/chrome-single" --window-size=1366,900 --screenshot="$PWD/prototype/data/visual/home.png" "file://$PWD/prototype/data/visual/home.html" > prototype/data/visual/chrome-single.log 2>&1
-```
-
-첫 실행은 Crashpad의 `setsockopt` 거부로 종료 133, 두 번째는 브라우저 프로세스의 `shutdown` 거부로 종료 134였다. 스크린샷은 생성되지 않았다. 검증용 HTTP 데이터베이스는 각 테스트에서 정리됐다. 스모크 진단 파일은 무시 경로 `prototype/data/`에 있다. 실행한 서버나 브라우저 프로세스는 남아 있지 않다.
-
-## 후속 범위 및 검증 대기
-
-- 로컬 TCP 접속과 브라우저에서의 화면·키보드 동작은 소켓 사용이 허용되는 환경에서 검증해야 한다.
-- 큰항목 다섯 개를 지원한다. 월회비 구분은 저장하며 월별 납입표·기간연장·취소·환불은 후속 업무다. 주소는 직접 입력한다.
-- 기부금영수증 저장 규칙은 테스트했다. 발급·발급내역 화면, 인쇄 미리보기, 생일·일정·모듬·회계 계표 및 문자 발송함 화면은 계획의 다음 라운드 범위다. 인쇄 링크는 다음 라운드 안내 화면을 연다.
-- Playwright 워크스루, 이관 노트, 관리자 질문, 최종 압축물은 계획에 명시된 이후 라운드에 남아 있다.
+- 루프백 curl, 브라우저와 PDF 렌더링, 워크스루 A 및 스크린샷은 미실행이다. TCP 허용 환경에서 검증할 항목이다. 이번 작업에서 워크스루 서버와 브라우저를 띄우지 않았다.
+- **Inferred** 시제품은 축원·기부 연도의 유효 원장 수입을 선택 대상으로 삼고 발급일의 연도로 일련번호를 만든다. 취소 영수증과 거래 스냅샷을 보관한다.
+- **Needs confirmation** 실제 영수증 발급 대상 수입, 법정 양식과 번호·직인 운영 기준, 실물 인쇄 여백, 생일 나이와 음력 환산 규칙은 확인이 필요하다. 시제품 생일 조건은 올해 기준 세는 나이와 양력 기간 검색을 사용한다.

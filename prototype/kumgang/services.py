@@ -812,7 +812,9 @@ def issue_receipt(conn, household_id, year, ledger_ids, *, issued_on=None,
     issue_year = int(issued_on[:4])
     donor_name = clean(donor_name or household["head_name"], "기부자 성명", required=True, limit=60)
     if donor_addr is None:
-        donor_addr = f'{household["road_addr"]} {household["addr_detail"]}'.strip()
+        donor_addr = ""
+        if not household["addr_unknown"]:
+            donor_addr = f'{household["road_addr"]} {household["addr_detail"]}'.strip()
     items = []
     for ledger_id in selected_ids(ledger_ids, "기부 내역"):
         row = get_ledger(conn, ledger_id)

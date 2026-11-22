@@ -104,6 +104,12 @@ class RoundTwoHTTP(WebFixture):
         self.assertIn("/receipts?household=1", body)
         self.assertIn("기부금발급내역", body)
 
+    def test_receipt_default_respects_unknown_donor_address(self):
+        with self.connection() as conn:
+            services.update_household(conn, 1, road_addr="가상시 보호로 123", addr_unknown=True)
+        body = self.get(self.issue(self.add_donation()), "주소불명")
+        self.assertNotIn("가상시 보호로 123", body)
+
     def test_chukwon_contains_head_family_address_and_birth_year_in_order(self):
         body = self.get("/print/chukwon?scope=all", "대주 김하늘")
         self.assertIn("배우자 박하람", body)
@@ -168,6 +174,16 @@ class RoundTwoHTTP(WebFixture):
         body = self.get("/print/chukwon?scope=modum&modum=2", "박서연")
         self.assertNotIn("김하늘", body)
         self.assertEqual(self.request("/print/chukwon?scope=event")[0], 422)
+
+    def test_print_returns_to_hub_with_selected_households_and_format(self):
+        preview = self.get("/print/labels?scope=selected&household_ids=1&household_ids=4", "봉투·라벨 미리보기")
+        back = "/print?scope=selected&format=labels&numbers=000001%2C+000004"
+        self.assertIn(f'href="{web.h(back)}"', preview)
+        hub = self.get(back, 'value="000001, 000004"')
+        self.assertIn('<option value="selected" selected>', hub)
+        self.assertIn('<option value="labels" selected>', hub)
+        individual = self.get("/print/wipae?household=1", "위패 미리보기")
+        self.assertIn('href="/chukwon/1" class="button secondary" data-back-link', individual)
 
     def test_birthdays_solar_month_age_and_kind_filters(self):
         with self.connection() as conn:

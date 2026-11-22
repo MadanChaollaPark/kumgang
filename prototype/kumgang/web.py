@@ -611,7 +611,7 @@ class Page:
         scope = self.query.get("scope", "all")
         controls = (
             field("대상", select_box("scope", PRINT_SCOPES, scope, autofocus=True, data_print_scope=True))
-            + field("양식", select_box("kind", PRINT_KINDS.items(), "chukwon"))
+            + field("양식", select_box("kind", PRINT_KINDS.items(), self.query.get("format", "chukwon")))
             + field("모듬", select_box("modum", (("", "모듬 선택"), *groups), self.query.get("modum"),
                                      data_print_target="modum"))
             + field("행사", select_box("event", (("", "행사 선택"), *events), self.query.get("event"),
@@ -666,10 +666,12 @@ class Page:
         body = '<div class="print-stack">' + "".join(cards) + "</div>" if cards else panel(
             "인쇄 대상", '<p class="empty">선택한 조건에 인쇄할 자료가 없습니다.</p>'
         )
-        back = f'/chukwon/{svc.record_id(household_id, "축원")}' if household_id else url(
-            "/print", scope=scope if scope != "selected" or not ids else "all",
-            modum=self.query.get("modum"), event=event_id, numbers=self.query.get("numbers")
-        )
+        if household_id and scope == "selected" and len(households) == 1 and ids == household_id:
+            back = f'/chukwon/{households[0]["id"]}'
+        else:
+            numbers = ", ".join(row["chukwon_no"] for row in households) if scope == "selected" else ""
+            back = url("/print", scope=scope, format=kind, modum=self.query.get("modum"),
+                       event=event_id, numbers=numbers)
         return self.print_document(f"{PRINT_KINDS[kind]} 미리보기", body, back, printable=bool(cards))
 
     def print_household_cards(self, kind, households, event_id):

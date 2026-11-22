@@ -1,6 +1,14 @@
 # STATE/PLAN.md — Round 2 work package for BUILDER (≈60 min, 2026-11-21 13:45 → ~14:50 KST)
 
-Read first: GOAL.md, STATE/CHECKLIST.md, STATE/BUILD_REPORT.md (Round 1), docs/WORKFLOW_GUIDE.md sections 기부금영수증 / 전체신도 인쇄 / 생일관리 / 모듬관리 / SMS / 일정관리, and work/notes/03–06,08.md. Work only in /workspace/kumgang. No git commit/push, no network sends, no logins.
+## Round 2 parity handoff
+
+Reviewer is Codex Sol with t3code review skill by owner decision 2026-11-21; do not revert
+
+Continue this round’s work package from the existing changes. Update PARITY_MATRIX.md for affected workflows, naming the remaining steps and each test or original screenshot that exists. The driver runs the unit/API/evidence suite and the browser suite on loopback. Record coverage gaps for the four remaining baseline walkthroughs if the harness still only covers A. Existing instructions below are the Round 2 slice.
+
+For Round 3, use the current STATE/REVIEW.md, the driver verdict and PARITY_MATRIX.md to select work. Fix failures first. Likely priorities are end-to-end reception/arrears, ledger and 기부금영수증 walkthroughs; operator accounts/permissions; and recoverable member/ledger imports. Reorder from actual review evidence. Work only in /workspace/kumgang with fictional data.
+
+Read first: GOAL.md, STATE/CHECKLIST.md, STATE/BUILD_REPORT.md (Round 1), docs/WORKFLOW_GUIDE.md sections 기부금영수증 / 전체신도 인쇄 / 생일관리 / 모듬관리 / SMS / 일정관리, and work/notes/03–06,08.md. Work only in /workspace/kumgang. No git commit/push, no network sends or external logins.
 
 State: evidence base + docs drafts are done; prototype core (축원/가족/영가, 행사설정/접수/등 위치/미수, 수입지출/결산/현황) works and `bash prototype/run_tests.sh` passes (29 tests + 4 evidence checks). Orchestrator confirmed the server serves 7 routes over loopback. Your sandbox cannot bind sockets or start Chrome: do NOT spend time retrying that; use the in-memory handler test path you already built.
 

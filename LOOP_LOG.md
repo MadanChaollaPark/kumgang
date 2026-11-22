@@ -20,3 +20,15 @@
 - `2026-11-21 16:05:17 KST` DRIVER STARTED pid=332822. start=2026-11-21 16:05:17 deadline/STOP_NEW=2026-11-23 16:05:17 KST (48h; finish current round then exit; no new round after STOP_NEW). PACKAGE_MODE from 2026-11-23 15:05:17 KST. Orchestrator: kiro-cli chat --model claude-opus-5.5 --no-interactive --trust-workspace --trust-tools=fs_read,grep,glob,execute_bash. Builder+Reviewer: codex exec -m gpt-6.2-sol -c model_reasoning_effort="high" -c features.fast_mode=false -c features.ultrafast_mode=false -s workspace-write -C /workspace/kumgang - (standard tier; Fast/priority disabled).
 - `2026-11-21 16:05:17 KST` RESUME: round 2, starting build from existing STATE/PLAN.md and workspace changes
 - `2026-11-21 16:05:17 KST` START iter02_build builder try 1
+- `2026-11-21 18:55:42 KST` DRIVER STARTED pid=344640. start=2026-11-21 16:05:17 deadline/STOP_NEW=2026-11-23 16:05:17 KST (48h; finish current round then exit; no new round after STOP_NEW). PACKAGE_MODE from 2026-11-23 15:05:17 KST. Orchestrator: kiro-cli chat --model claude-opus-5.5 --no-interactive --trust-workspace --trust-tools=fs_read,grep,glob,execute_bash. Builder+Reviewer: codex exec -m gpt-6.2-sol -c model_reasoning_effort="high" -c features.fast_mode=false -c features.ultrafast_mode=false -s workspace-write -C /workspace/kumgang - (standard tier; Fast/priority disabled).
+- `2026-11-21 18:55:42 KST` RESUME: round 2, starting build from existing STATE/PLAN.md and workspace changes
+- `2026-11-21 18:55:42 KST` START iter02_build builder try 1
+- `2026-11-21 20:14:23 KST` END iter02_build builder rc=0 4720s log=STATE/logs/iter02_build_builder_try1.log
+- `2026-11-21 20:14:26 KST` driver tests: PASS
+- `2026-11-21 20:14:26 KST` START iter02_review reviewer try 1
+- `2026-11-22 09:40:09 KST` DRIVER STARTED pid=378282. start=2026-11-21 16:05:17 deadline/STOP_NEW=2026-11-23 16:05:17 KST (48h; finish current round then exit; no new round after STOP_NEW). PACKAGE_MODE from 2026-11-23 15:05:17 KST. Orchestrator: kiro-cli chat --model claude-opus-5.5 --no-interactive --trust-workspace --trust-tools=fs_read,grep,glob,execute_bash. Builder+Reviewer: codex exec -m gpt-6.2-sol -c model_reasoning_effort="high" -c features.fast_mode=false -c features.ultrafast_mode=false -s workspace-write -C /workspace/kumgang - (standard tier; Fast/priority disabled).
+- `2026-11-22 09:40:09 KST` RESUME: round 2, starting review from existing build artifacts
+- `2026-11-22 09:40:45 KST` iter02 driver tests: unit_api exit=0 (STATE/logs/iter02_unit_api_tests.txt); walkthrough exit=1 (STATE/logs/iter02_walkthrough_tests.txt)
+- `2026-11-22 09:40:45 KST` START iter02_review reviewer try 1
+- `2026-11-22 09:46:14 KST` END iter02_review reviewer rc=0 329s log=STATE/logs/iter02_review_reviewer_try1.log
+- `2026-11-22 09:46:14 KST` iter02 parity verdict: FAIL (driver's test gate failed)
