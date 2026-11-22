@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import re
+import secrets
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -18,7 +19,7 @@ SCREENSHOTS = WALKTHROUGHS / "screenshots"
 KST = timezone(timedelta(hours=9))
 
 REQUIRED_LABELS = tuple(
-    (path, label) for path, labels in (
+    (path, label, None) for path, labels in (
         ("/chukwon/new", ("대주 성명", "신도 구분", "도로명주소", "상세주소", "우편번호", "주소불명", "문자 수신 동의")),
         ("/chukwon/1/member/new", ("성명", "관계", "생년", "생월", "생일")),
         ("/chukwon/1/spirit/new", ("영가명", "본관", "성별", "복위와의 관계", "복위")),
@@ -31,6 +32,17 @@ REQUIRED_LABELS = tuple(
         ("/receipts/new?household=1&year=2026", ("{day} 시주금 선택",)),
         ("/print", ("대상", "양식")),
     ) for label in labels
+) + (
+    ("/login", "아이디", None), ("/login", "비밀번호", None),
+    ("/login", "로그인", "button"), ("/login", "로그인", "heading"),
+    ("/ledger/new#viewer", "저장", "button"),
+    ("/ledger/new#denied", "이 작업을 할 권한이 없습니다.", "alert"),
+    ("/ledger/new#denied", "로그아웃", "button"),
+    ("/admin/audit", "감사 기록", "heading"),
+    ("/admin/audit", "시간", "columnheader"), ("/admin/audit", "작업자", "columnheader"),
+    ("/admin/audit", "작업", "columnheader"),
+    ("/admin/audit", "ledger_editor", "cell"), ("/admin/audit", "access.denied", "cell"),
+    ("/admin/audit", "login.success", "cell"),
 )
 
 
@@ -70,18 +82,26 @@ def ready_url(server, startup_log):
 
 @contextmanager
 def local_app():
-    with TemporaryDirectory(prefix=".round3-", dir=WALKTHROUGHS) as temp:
+    with TemporaryDirectory(prefix=".round4-", dir=WALKTHROUGHS) as temp:
         temp = Path(temp)
         startup_log = temp / "server.log"
+        database = str(temp / "walkthrough.db")
+        entry = [sys.executable, str(ROOT / "prototype" / "run.py"), "--db", database]
         env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+        admin_password = secrets.token_urlsafe(16)
+        viewer_password = secrets.token_urlsafe(16)
+        env["KUMGANG_ADMIN_PASSWORD"] = admin_password
         with startup_log.open("w", encoding="utf-8") as output:
             server = subprocess.Popen(
-                [sys.executable, str(ROOT / "prototype" / "run.py"),
-                 "--db", str(temp / "walkthrough.db"), "--port", "0", "--reset"],
+                [*entry, "--port", "0", "--reset"],
                 cwd=ROOT, stdout=output, stderr=subprocess.STDOUT, env=env
             )
         try:
-            yield ready_url(server, startup_log)
+            base_url = ready_url(server, startup_log)
+            subprocess.run([*entry, "--add-user", "viewer", "--role", "조회"], cwd=ROOT,
+                           env={**env, "KUMGANG_NEW_PASSWORD": viewer_password},
+                           capture_output=True, text=True, check=True, timeout=10)
+            yield base_url, admin_password, viewer_password
         finally:
             if server.poll() is None:
                 server.terminate()
@@ -190,7 +210,7 @@ def lamp_intake(page, expect):
     page.screenshot(path=SCREENSHOTS / "b_paid.png", full_page=True)
 
 
-def add_ledger(page, expect, day, direction, account, value, memo, household=None):
+def fill_ledger(page, day, direction, account, value, memo, household=None):
     page.goto("/ledger/new")
     page.get_by_label("날짜", exact=True).fill(day)
     page.get_by_label("수입/지출", exact=True).select_option(direction)
@@ -199,6 +219,10 @@ def add_ledger(page, expect, day, direction, account, value, memo, household=Non
     page.get_by_label("내역", exact=True).fill(memo)
     if household:
         page.get_by_label("축원", exact=True).select_option(label=household)
+
+
+def add_ledger(page, expect, day, direction, account, value, memo, household=None):
+    fill_ledger(page, day, direction, account, value, memo, household)
     page.get_by_role("button", name="저장", exact=True).click()
     expect(page.get_by_role("status")).to_have_text("수입지출 내역을 저장했습니다.")
 
@@ -282,16 +306,50 @@ def print_households(page, expect):
     page.screenshot(path=SCREENSHOTS / "e_print_hub.png", full_page=True)
 
 
+def login(page, user, pw):
+    page.goto("/login")
+    page.get_by_label("아이디", exact=True).fill(user)
+    page.get_by_label("비밀번호", exact=True).fill(pw)
+    page.get_by_role("button", name="로그인", exact=True).click()
+    page.wait_for_url("/")
+
+
+def permissions_audit(page, expect, admin_password, viewer_password):
+    page.goto("/login")
+    expect(page.get_by_role("heading", name="로그인", exact=True)).to_be_visible()
+    page.screenshot(path=SCREENSHOTS / "f_login.png", full_page=True)
+    login(page, "viewer", viewer_password)
+    day = datetime.now(KST).date().isoformat()
+    fill_ledger(page, day, "수입", "보시금 › 시주금 › 시주금", 10_000, "가상 권한 확인")
+    with page.expect_response(lambda response: response.url.endswith("/ledger/new")
+                              and response.request.method == "POST") as submitted:
+        page.get_by_role("button", name="저장", exact=True).click()
+    assert submitted.value.status == 403, f"조회 계정의 저장 응답 {submitted.value.status}"
+    expect(page.get_by_role("alert")).to_have_text("이 작업을 할 권한이 없습니다.")
+    page.screenshot(path=SCREENSHOTS / "f_denied.png", full_page=True)
+    page.get_by_role("button", name="로그아웃", exact=True).click()
+    login(page, "admin", admin_password)
+    page.goto("/admin/audit")
+    expect(page.get_by_role("heading", name="감사 기록", exact=True)).to_be_visible()
+    for heading in ("시간", "작업자", "작업"):
+        expect(page.get_by_role("columnheader", name=heading, exact=True)).to_be_visible()
+    denied = page.get_by_role("row").filter(has=page.get_by_role("cell", name="ledger_editor", exact=True))
+    expect(denied.get_by_role("cell", name="access.denied", exact=True)).to_be_visible()
+    expect(page.get_by_role("cell", name="login.success", exact=True)).to_have_count(2)
+    page.screenshot(path=SCREENSHOTS / "f_audit.png", full_page=True)
+
+
 SCENARIOS = (
     ("A. 축원·가족·영가", new_household, ("a_household.png", "a_family.png", "a_spirit.png")),
     ("B. 인등 접수·분납", lamp_intake, ("b_intake.png", "b_paid.png")),
     ("C. 수입·지출과 일일 결산", daily_close, ("c_ledger.png", "c_closed.png")),
     ("D. 기부금영수증", donation_receipt, ("d_receipt_preview.png", "d_receipt_history.png")),
     ("E. 전체신도 인쇄", print_households, ("e_print_hub.png", "e_chukwon_preview.png")),
+    ("F. 권한·감사", permissions_audit, ("f_login.png", "f_denied.png", "f_audit.png")),
 )
 
 
-def run_scenario(scenario, base_url):
+def run_scenario(scenario, base_url, admin_password, viewer_password):
     try:
         from playwright.sync_api import Error as BrowserError, expect, sync_playwright
     except ModuleNotFoundError as exc:
@@ -310,7 +368,11 @@ def run_scenario(scenario, base_url):
         try:
             page = browser.new_page(base_url=base_url, viewport={"width": 1440, "height": 1000}, locale="ko-KR")
             page.set_default_timeout(10000)
-            scenario(page, expect)
+            if scenario is permissions_audit:
+                scenario(page, expect, admin_password, viewer_password)
+            else:
+                login(page, "admin", admin_password)
+                scenario(page, expect)
         finally:
             browser.close()
 
@@ -320,8 +382,8 @@ def main():
     failed = skipped = 0
     for name, scenario, files in SCENARIOS:
         try:
-            with local_app() as base_url:
-                run_scenario(scenario, base_url)
+            with local_app() as app:
+                run_scenario(scenario, *app)
         except EnvironmentUnavailable as exc:
             skipped += 1
             log(f"SKIP | {name} | {exc}")

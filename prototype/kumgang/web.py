@@ -1,16 +1,17 @@
 """한국어 HTML 화면과 로컬 HTTP 진입점."""
 
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import date
 from html import escape
 from http import HTTPStatus
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
 import sqlite3
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import db
+from . import auth, db
 from . import services as svc
 
 
@@ -35,6 +36,8 @@ NOTICE = {
     "closed": "일일 결산을 완료했습니다.", "receipt-issued": "기부금영수증을 발급했습니다.",
     "receipt-voided": "기부금영수증을 취소했습니다.", "schedule-saved": "일정을 저장했습니다.",
     "schedule-deleted": "일정을 삭제했습니다.",
+    "user-saved": "계정을 저장했습니다.",
+    "flags-reviewed": "수신 동의와 주소불명 값을 확인했습니다.",
 }
 COUNT_NOTICES = {"modum-changed": "{count}세대의 모듬 소속을 변경했습니다.",
                  "sms-archived": "{count}건을 문자 보관함에 기록했습니다."}
@@ -43,6 +46,11 @@ PRINT_KINDS = {"chukwon": "축원문", "spirit-chukwon": "영가축원문", "lam
 PRINT_SCOPES = (("all", "전체신도"), ("modum", "모듬"), ("event", "행사"), ("selected", "선택한 축원번호"))
 SMS_BANNER = "이 시제품은 문자를 실제로 보내지 않습니다. 보관함에만 기록합니다."
 BOOLEAN_ATTRIBUTES = {"checked", "selected", "required", "disabled", "autofocus", "readonly", "hidden", "multiple"}
+# Only structured, non-identifying values go into business before/after snapshots.
+LEDGER_AUDIT_VALUES = {"tx_date", "direction", "account_id", "amount", "household_id", "method",
+                       "payer_defaulted", "status", "closed_on", "deleted_at"}
+RECEIPT_AUDIT_VALUES = {"receipt_no", "household_id", "issued_on", "year", "total", "voided_at"}
+EVENT_AUDIT_VALUES = {"year", "category", "start_on", "end_on", "intake_type", "fee_type", "amount", "lamp_count"}
 
 
 def h(value):
@@ -191,6 +199,10 @@ class Page:
         self.query = query
         self.fields = fields
         self.error = ""
+        self.user = None
+        self.session_token = ""
+        self.set_cookie = None
+        self.write_record = None
 
     def content(self, title, body, *, actions="", back=None, status=200, print_view=False):
         today = db.today()
@@ -203,6 +215,15 @@ class Page:
             nav.append(
                 f'<a{attributes(href=path, data_shortcut=key, aria_current="page" if active else None)}>'
                 f'<span>{h(label)}</span><kbd>Alt {key}</kbd></a>'
+            )
+        account = ""
+        if self.user:
+            if self.user["role"] == auth.ADMIN:
+                nav.extend((link("계정 관리", "/admin/users"), link("감사 기록", "/admin/audit")))
+            account = (
+                f'<div class="session-controls"><span>{h(self.user["display_name"])} · {h(self.user["role"])}</span>'
+                + link("비밀번호 변경", "/account/password")
+                + form("/logout", button("로그아웃", class_="quiet")) + "</div>"
             )
         alert = f'<p class="alert error" role="alert" tabindex="-1">{h(self.error)}</p>' if self.error else ""
         notice = self.query.get("notice", "")
@@ -227,11 +248,11 @@ class Page:
 <div class="shell">
   <aside class="sidebar">
     <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">蓮</span><span>연화<strong>사찰 사무실</strong></span></a>
-    <nav aria-label="업무 메뉴">{"".join(nav)}</nav>
-    <div class="key-guide"><kbd>/</kbd> 검색 <kbd>Esc</kbd> 돌아가기</div>
+    {'<nav aria-label="업무 메뉴">' + "".join(nav) + '</nav>' if self.user else ''}
+    {'<div class="key-guide"><kbd>/</kbd> 검색 <kbd>Esc</kbd> 돌아가기</div>' if self.user else ''}
   </aside>
   <div class="workspace">
-    <header class="topline"><span>연화사 종무실</span><time datetime="{today}">{stamp}</time></header>
+    <header class="topline"><span>연화사 종무실</span>{account}<time datetime="{today}">{stamp}</time></header>
     <main id="main" tabindex="-1">
       <div class="page-head"><h1>{h(title)}</h1>{buttons(back_link, actions) if back_link or actions else ""}</div>
       {alert}
@@ -256,6 +277,126 @@ class Page:
 
     def error_status(self):
         return 422 if self.error else 200
+
+    def record_write(self, entity, entity_id, *fields, before=None, after=None, related=None):
+        detail = {"fields": sorted(fields)}
+        if before is not None:
+            detail.update(before=before, after=after)
+        if related:
+            detail["related"] = related
+        self.write_record = entity, entity_id, detail
+
+    def record_update(self, entity, entity_id, previous, current, value_fields=None, *, related=None):
+        previous = dict(previous)
+        changed = [key for key in current.keys() if key != "id" and (key not in previous or previous[key] != current[key])]
+        if value_fields is None:
+            self.record_write(entity, entity_id, *changed, related=related)
+            return
+        values = [key for key in changed if key in value_fields]
+        self.record_write(entity, entity_id, *changed,
+                          before={key: previous[key] for key in values if key in previous},
+                          after={key: current[key] for key in values}, related=related)
+
+    def login(self):
+        params = self.fields if self.fields is not None else self.query
+        target = auth.local_next(params.get("next", ""))
+        if self.fields is not None:
+            token = auth.sign_in(self.conn, params.get("username", ""), params.get("password", ""), self.session_token)
+            if token:
+                self.set_cookie = auth.session_cookie(token)
+                return self.redirect(target)
+            self.error = auth.LOGIN_ERROR
+        changed = '<p class="alert success" role="status">비밀번호를 변경했습니다. 다시 로그인해 주세요.</p>'
+        body = changed if self.query.get("changed") == "1" and not self.error else ""
+        body += panel("계정", form("/login", hidden("next", target)
+            + field("아이디", input_box, "username", required=True, autofocus=True, autocomplete="username", maxlength=60)
+            + field("비밀번호", input_box, "password", type="password", required=True,
+                    autocomplete="current-password", maxlength=1024)
+            + buttons(button("로그인", class_="primary")), class_="form-grid"))
+        return self.content("로그인", body, status=401 if self.error else 200)
+
+    def logout(self):
+        auth.sign_out(self.conn, self.user, self.session_token)
+        self.set_cookie = auth.session_cookie("")
+        return self.redirect("/login")
+
+    def account_password(self):
+        if self.fields is not None:
+            self.attempt(lambda: auth.change_password(
+                self.conn, self.user, self.fields.get("current_password", ""), self.fields.get("password", "")))
+            if not self.error:
+                self.set_cookie = auth.session_cookie("")
+                return self.redirect("/login", changed=1)
+        controls = (field("현재 비밀번호", input_box, "current_password", type="password",
+                          required=True, autofocus=True, autocomplete="current-password", maxlength=1024)
+                    + self.new_password_field(required=True)
+                    + buttons(button("비밀번호 변경", class_="primary")))
+        return self.content("비밀번호 변경", panel("내 계정", form(self.path, controls, class_="form-grid")),
+                            back="/", status=self.error_status())
+
+    def new_password_field(self, *, required, label="새 비밀번호"):
+        return field(label, input_box, "password", type="password", required=required,
+                     autocomplete="new-password", minlength=10, maxlength=1024)
+
+    def admin_users(self):
+        fields = self.fields or {}
+        if self.fields is not None:
+            user_id = self.attempt(lambda: auth.create_user(
+                self.conn, fields.get("username", ""), fields.get("display_name", ""),
+                fields.get("role", ""), fields.get("password", ""), actor=self.user))
+            if user_id is not None:
+                return self.redirect(f"/admin/users/{user_id}", "user-saved")
+        users = self.conn.execute("SELECT id, username, display_name, role, active FROM app_user ORDER BY username")
+        rows = [(link(row["username"], f'/admin/users/{row["id"]}'), h(row["display_name"]), h(row["role"]),
+                 h("사용" if row["active"] else "중지")) for row in users]
+        controls = (
+            field("아이디", input_box, "username", fields.get("username"), required=True, maxlength=60)
+            + field("이름", input_box, "display_name", fields.get("display_name"), required=True, maxlength=60)
+            + field("역할", select_box, "role", auth.ROLES, fields.get("role", auth.CLERK))
+            + self.new_password_field(required=True, label="비밀번호") + buttons(button("계정 추가", class_="primary"))
+        )
+        body = panel("계정 목록", table(("아이디", "이름", "역할", "사용 여부"), rows))
+        body += panel("계정 추가", form(self.path, controls, class_="form-grid"))
+        return self.content("계정 관리", body, back="/", status=self.error_status())
+
+    def admin_user(self, user_id):
+        user = auth.get_user(self.conn, user_id)
+        if self.fields is not None:
+            self.attempt(lambda: auth.update_user(
+                self.conn, self.user, user_id, self.fields.get("role", ""), self.fields.get("active", ""),
+                self.fields.get("password", "")))
+            if not self.error:
+                return self.redirect(self.path, "user-saved")
+        values = {**dict(user), **(self.fields or {})}
+        controls = (
+            field("역할", select_box, "role", auth.ROLES, values["role"])
+            + field("사용 여부", select_box, "active", (("1", "사용"), ("0", "중지")), values["active"])
+            + self.new_password_field(required=False)
+            + buttons(button("저장", class_="primary"))
+        )
+        return self.content(f'계정 수정 · {user["username"]}',
+                            panel(user["display_name"], form(self.path, controls, class_="form-grid")),
+                            back="/admin/users", status=self.error_status())
+
+    def admin_audit(self):
+        action = svc.clean(self.query.get("action"), "작업", limit=80)
+        day = svc.date_value(self.query.get("date"), "날짜", optional=True)
+        records = self.conn.execute("""
+            SELECT at, actor_name, actor_role, action, entity, entity_id, detail_json FROM audit_log
+            WHERE (? = '' OR action = ?) AND (? IS NULL OR substr(at, 1, 10) = ?)
+            ORDER BY id DESC LIMIT 200
+        """, (action, action, day, day))
+        rows = [(h(row["at"]), h(row["actor_name"] or "—"), h(row["actor_role"] or "—"), h(row["action"]),
+                 h(row["entity"]), h(row["entity_id"]), h(row["detail_json"])) for row in records]
+        broken = auth.verify_audit_chain(self.conn)
+        chain = "감사 기록 연결이 정상입니다." if broken is None else f"감사 기록 {broken}번에서 연결 오류가 발견되었습니다."
+        controls = (field("작업", input_box, "action", action, maxlength=80)
+                    + field("날짜", input_box, "date", day, type="date")
+                    + buttons(button("조회", class_="secondary")))
+        body = panel("조회 조건", form(self.path, controls, method="get", class_="filters"))
+        body += panel("최근 감사 기록", f'<p role="status">{h(chain)}</p>'
+                      + table(("시간", "작업자", "역할", "작업", "대상", "번호", "변경 내역"), rows))
+        return self.content("감사 기록", body, back="/")
 
     def home(self):
         summary = svc.dashboard(self.conn)
@@ -285,12 +426,14 @@ class Page:
         criterion = self.query.get("field", "성명")
         kind = self.query.get("kind", "")
         partial = svc.flag(self.query.get("partial"))
-        results = svc.search_households(self.conn, query, criterion, partial, kind)
+        review_only = svc.flag(self.query.get("flags_review"))
+        results = svc.search_households(self.conn, query, criterion, partial, kind, review_only=review_only)
         controls = (
             field("검색어", input_box, "q", query, autofocus=True, data_search=True, maxlength=200)
             + field("검색 기준", select_box, "field", svc.SEARCH_FIELDS, criterion)
             + field("신도 구분", select_box, "kind", (("", "전체신도"), *svc.HOUSEHOLD_KINDS), kind)
             + check("partial", "검색어 포함으로 찾기", partial)
+            + check("flags_review", "검토 필요", review_only)
             + buttons(button("검색", class_="primary"))
         )
         filters = form("/chukwon", controls, method="get", class_="filters")
@@ -301,6 +444,8 @@ class Page:
             for person in svc.members(self.conn, row["id"]):
                 is_head = person["id"] == row["head_member_id"]
                 name = link(person["name"], detail) + (" " + badge("대주") if is_head else "")
+                if is_head and row["flags_review"]:
+                    name += " " + badge("검토 필요")
                 rows.append((link(row["chukwon_no"], detail), h(row["kind"]), name, h(person["relation"]),
                              h(format_birth(person)), h(person["mobile"] or row["mobile"] or row["phone"]),
                              h(address)))
@@ -342,6 +487,8 @@ class Page:
                 self.conn, self.fields.get("head_name"), **fields
             ))
             if household_id is not None:
+                saved = svc.get_household(self.conn, household_id)
+                self.record_update("household", household_id, {}, saved, related={"member": saved["head_member_id"]})
                 return self.redirect(f"/chukwon/{household_id}", "household-saved")
         return self.content("축원입력", panel("신규 축원", self.household_form(
             self.fields or {}, "/chukwon/new", new=True
@@ -354,6 +501,7 @@ class Page:
             fields = bulk_fields(self.fields, "kind phone mobile zipcode road_addr addr_detail addr_unknown sms_ok memo")
             self.attempt(lambda: svc.update_household(self.conn, household_id, **fields))
             if not self.error:
+                self.record_update("household", household_id, record, svc.get_household(self.conn, household_id))
                 return self.redirect(path, "household-saved")
         family = svc.members(self.conn, household_id)
         deceased = svc.spirits(self.conn, household_id)
@@ -379,6 +527,11 @@ class Page:
             '<p class="record-line">'
             f'<strong>{h(household_label(record))}</strong><span>입력일 {h(record["created_on"])}</span></p>'
         )
+        if record["flags_review"]:
+            overview += '<p class="alert" role="status">이전 버전에서 저장된 수신 동의·주소불명 값을 확인해 주세요</p>'
+            if self.user and self.user["role"] in auth.ROLE_POLICY[("confirm_household_flags", "POST")]:
+                overview += form(f"{path}/flags/confirm", buttons(button("확인", class_="secondary")),
+                                 data_confirm="현재 저장된 값을 확인합니다. 변경 사항이 있으면 먼저 저장해 주세요.")
         form_values = {**dict(record), **fields} if self.fields is not None else dict(record)
         body = panel("축원 기본 정보", overview + self.household_form(form_values, path))
         body += panel("가족사항", table(("순서", "관계", "이름", "생년월일", "휴대전화", "관리"), family_rows),
@@ -402,8 +555,15 @@ class Page:
         self.attempt(lambda: svc.delete_household(self.conn, household_id))
         if self.error:
             self.fields = None
-            return self.household(household_id, status=HTTPStatus.OK)
+            return self.household(household_id, status=HTTPStatus.UNPROCESSABLE_ENTITY)
+        self.record_write("household", household_id, "deleted")
         return self.redirect("/chukwon", "household-deleted")
+
+    def confirm_household_flags(self, household_id):
+        previous = svc.get_household(self.conn, household_id)
+        svc.confirm_household_flags(self.conn, household_id)
+        self.record_update("household", household_id, previous, svc.get_household(self.conn, household_id))
+        return self.redirect(f"/chukwon/{household_id}", "flags-reviewed")
 
     def household_history(self, household_id):
         household = svc.get_household(self.conn, household_id)
@@ -427,10 +587,13 @@ class Page:
         path = f"{base}/member/{person_id or 'new'}"
         values = dict(svc.get_member(self.conn, household_id, person_id)) if person_id else {}
         if self.fields is not None:
+            previous = values.copy()
             changes = bulk_fields(self.fields, "name relation calendar birth_y birth_m birth_d birth_hour mobile ord")
             values.update(changes)
             saved = self.attempt(lambda: svc.save_member(self.conn, household_id, person_id, **changes))
             if saved is not None:
+                self.record_update("member", saved, previous, svc.get_member(self.conn, household_id, saved),
+                                   related={"household": household_id})
                 return self.redirect_to_section(base, "member-saved", "family")
         controls = (
             field("성명", input_box, "name", values.get("name"), autofocus=True, required=True, maxlength=60)
@@ -462,6 +625,10 @@ class Page:
         if self.error:
             self.fields = None
             return self.member_editor(household_id, person_id)
+        if action == "head":
+            self.record_write("household", household_id, "head_member_id", related={"member": person_id})
+        else:
+            self.record_write("member", person_id, "deleted", related={"household": household_id})
         return self.redirect_to_section(f"/chukwon/{household_id}", notice, "family")
 
     def spirit_editor(self, household_id, spirit_id=None):
@@ -471,10 +638,13 @@ class Page:
         values = dict(svc.get_spirit(self.conn, household_id, spirit_id)) if spirit_id else {}
         names = "name bongwan gender relation_to_bokwi bokwi_member_id death_date jesa_month jesa_day ord"
         if self.fields is not None:
+            previous = values.copy()
             changes = bulk_fields(self.fields, names)
             values.update(changes)
             saved = self.attempt(lambda: svc.save_spirit(self.conn, household_id, spirit_id, **changes))
             if saved is not None:
+                self.record_update("spirit", saved, previous, svc.get_spirit(self.conn, household_id, saved),
+                                   related={"household": household_id})
                 return self.redirect_to_section(base, "spirit-saved", "spirits")
         family = [("", "미지정")] + [(row["id"], row["name"]) for row in svc.members(self.conn, household_id)]
         controls = (
@@ -502,6 +672,7 @@ class Page:
         if self.error:
             self.fields = None
             return self.spirit_editor(household_id, spirit_id)
+        self.record_write("spirit", spirit_id, "deleted", related={"household": household_id})
         return self.redirect_to_section(f"/chukwon/{household_id}", "spirit-deleted", "spirits")
 
     def redirect_to_section(self, path, notice, section):
@@ -539,6 +710,7 @@ class Page:
             + buttons(button("시주내역 조회", class_="primary"))
         )
         body = panel("발급 대상", form("/receipts/new", filters, method="get", class_="filters"))
+        user_id = self.user["id"] if self.user else None
         if self.fields is not None:
             if household is None:
                 raise svc.RuleError("발급할 축원을 골라 주세요.")
@@ -546,8 +718,13 @@ class Page:
                 self.conn, household["id"], year, params.get("ledger_ids", ()),
                 donor_name=params.get("donor_name"), donor_addr=params.get("donor_addr"),
                 donor_confirmed=params.get("donor_confirmed") == "1",
+                donor_review=params.get("donor_review", ""), user_id=user_id,
             ))
             if receipt_id is not None:
+                self.record_update("receipt", receipt_id, {}, svc.get_receipt(self.conn, receipt_id),
+                                   RECEIPT_AUDIT_VALUES,
+                                   related={"ledger": [item["ledger_id"] for item in
+                                                       svc.receipt_items(self.conn, receipt_id)]})
                 return self.redirect(f"/receipts/{receipt_id}/print", "receipt-issued")
         if household:
             entries = []
@@ -557,7 +734,8 @@ class Page:
                 value = str(row["id"])
                 entries.append((
                     check("ledger_ids", f'{row["tx_date"]} {row["account_name"]} 선택', value in checked, value),
-                    h(row["tx_date"]), h(row["account_name"]), h(row["payer_name"]), h(row["memo"]), h(money(row["amount"]))
+                    h(row["tx_date"]), h(row["account_name"]), h(svc.receipt_payer_label(row)),
+                    h(row["memo"]), h(money(row["amount"]))
                 ))
             eligible = table(("선택", "날짜", "구분", "입금자명", "내역", "금액"), entries,
                              "발급할 수 있는 수입 내역이 없습니다.")
@@ -570,8 +748,15 @@ class Page:
             )
             selected = [row for row in donations if str(row["id"]) in checked]
             confirmation = ""
-            if svc.receipt_donor_mismatches(selected, donor_name or household["head_name"] or ""):
-                confirmation = check("donor_confirmed", "납부자와 기부자가 다름을 확인했습니다")
+            reviewed_name = donor_name or household["head_name"] or ""
+            mismatches = svc.receipt_donor_mismatches(selected, reviewed_name)
+            if selected and (mismatches or params.get("donor_confirmed") == "1" or params.get("donor_review")):
+                label = ("납부자와 기부자가 다름을 확인했습니다" if mismatches
+                         else "선택한 기부 내역과 기부자 정보를 확인했습니다")
+                confirmation = check("donor_confirmed", label)
+                confirmation += hidden("donor_review", svc.receipt_review_token(
+                    self.conn, household["id"], year, [row["id"] for row in selected], reviewed_name, user_id
+                ))
             body += panel("기부내용선택", form(
                 "/receipts/new", hidden("household", household["id"]) + hidden("year", year)
                 + f'<div class="form-grid">{controls}</div>' + eligible + confirmation
@@ -619,9 +804,11 @@ class Page:
         return self.print_document("기부금영수증 미리보기", body, target, status=self.error_status())
 
     def receipt_void(self, receipt_id):
+        previous = svc.get_receipt(self.conn, receipt_id)
         self.attempt(lambda: svc.void_receipt(self.conn, receipt_id, self.fields.get("reason")))
         if self.error:
             return self.receipt_preview(receipt_id)
+        self.record_update("receipt", receipt_id, previous, svc.get_receipt(self.conn, receipt_id), RECEIPT_AUDIT_VALUES)
         return self.redirect(f"/receipts/{receipt_id}/print", "receipt-voided")
 
     def print_hub(self):
@@ -680,7 +867,7 @@ class Page:
             cards = [
                 f'<article class="address-label"><strong>{h(row["head_name"])} 님</strong>'
                 f'<p>{h(address(row))}</p><p>{h(row["zipcode"])}</p></article>'
-                for row in households if row["road_addr"].strip() and not row["addr_unknown"]
+                for row in households if row["road_addr"].strip() and not row["addr_unknown"] and not row["flags_review"]
             ]
             cards = ['<section class="print-paper label-grid">' + "".join(cards[offset:offset + 24]) + "</section>"
                      for offset in range(0, len(cards), 24)]
@@ -792,9 +979,17 @@ class Page:
         query = self.query.get("q", "")
         group_id = self.query.get("modum", "")
         if self.fields is not None:
-            count = self.attempt(lambda: svc.set_modum_members(
-                self.conn, self.fields.get("group"), self.fields.get("household_ids", ()), self.fields.get("action")
-            ))
+            def change_group():
+                group = svc.record_id(self.fields.get("group"), "모듬")
+                previous = svc.modum_household_ids(self.conn, group)
+                count = svc.set_modum_members(self.conn, group, self.fields.get("household_ids", ()),
+                                              self.fields.get("action"))
+                current = svc.modum_household_ids(self.conn, group)
+                self.record_write("modum", group, "household_id",
+                                  related={"added": sorted(current - previous), "removed": sorted(previous - current)})
+                return count
+
+            count = self.attempt(change_group)
             if count is not None:
                 return self.redirect("/modum", "modum-changed", count=count, modum=group_id, q=query)
         allowed = svc.modum_household_ids(self.conn, group_id) if group_id else None
@@ -855,9 +1050,12 @@ class Page:
                 svc.record_id(modum_id, "모듬") if audience == "modum" else ""
             ))
             if count is not None:
+                records = self.conn.execute("SELECT id FROM sms_outbox ORDER BY id DESC LIMIT ?", (count,))
+                self.record_write("sms_outbox", None, "body", "kind", "recipients_json", "status",
+                                  related={"outbox": sorted(row["id"] for row in records)})
                 return self.redirect("/sms", "sms-archived", count=count)
         groups = [(row["id"], f'{row["name"]} · {row["count"]}세대') for row in svc.modum_groups(self.conn)]
-        eligible = [row for row in svc.search_households(self.conn) if row["sms_ok"] and row["mobile"].strip()]
+        eligible = [row for row in svc.search_households(self.conn) if svc.sms_eligible(row)]
         controls = (
             field("대상", select_box, "audience", (("selected", "선택 축원"), ("modum", "모듬")),
                                     audience, autofocus=True, data_sms_audience=True)
@@ -914,12 +1112,14 @@ class Page:
             values = {"date": day.isoformat(), "category": "기타"}
             path = url("/schedule/new", month=month)
         if self.fields is not None:
+            previous = values.copy() if schedule_id else {}
             changes = bulk_fields(self.fields, "date start_time category title content")
             values.update(changes)
             saved = self.attempt(lambda: svc.save_schedule(self.conn, schedule_id, **changes))
             if saved is not None:
-                saved_on = svc.get_schedule(self.conn, saved)["date"]
-                return self.redirect("/schedule", "schedule-saved", month=saved_on[:7])
+                result = svc.get_schedule(self.conn, saved)
+                self.record_update("schedule", saved, previous, result)
+                return self.redirect("/schedule", "schedule-saved", month=result["date"][:7])
         controls = (
             field("날짜", input_box, "date", values.get("date"), type="date", required=True, autofocus=True)
             + field("시간", input_box, "start_time", values.get("start_time"), type="time")
@@ -938,6 +1138,7 @@ class Page:
 
     def schedule_delete(self, schedule_id):
         day = svc.delete_schedule(self.conn, schedule_id)
+        self.record_write("schedule", schedule_id, "deleted")
         return self.redirect("/schedule", "schedule-deleted", month=day[:7])
 
     def events(self):
@@ -985,6 +1186,7 @@ class Page:
             saved = self.attempt(lambda: svc.save_event(self.conn, event_id, **changes))
             if saved is not None:
                 event = svc.get_event(self.conn, saved)
+                self.record_update("event", saved, existing, event, EVENT_AUDIT_VALUES)
                 return self.redirect("/events", "event-saved", year=event["year"], category=event["category"])
         controls = (
             field("행사명", input_box, "name", values.get("name"), required=True, autofocus=True, maxlength=100)
@@ -1040,6 +1242,16 @@ class Page:
 
             registration_id = self.attempt(register)
             if registration_id is not None:
+                people = svc.participants(self.conn, registration_id)
+                payments = svc.payments(self.conn, registration_id)
+                self.record_write("registration", registration_id, "applicant", "pledged", "reg_no", "slot_id",
+                                  "participants", "payment", related={
+                                      "household": household_id, "event": event_id,
+                                      "member": [row["member_id"] for row in people if row["member_id"] is not None],
+                                      "spirit": [row["spirit_id"] for row in people if row["spirit_id"] is not None],
+                                      "payment": [row["id"] for row in payments],
+                                      "ledger": [row["ledger_id"] for row in payments],
+                                  })
                 return self.redirect(f"/intake/{registration_id}", "registered")
         query = data.get("q", "")
         term = field("성명", input_box, "q", query, autofocus=not household, data_search=True,
@@ -1130,12 +1342,16 @@ class Page:
         base = f"/intake/{registration_id}"
         if self.fields is not None and action == "pay":
             fields = bulk_fields(self.fields, "paid_on method memo worker")
-            self.attempt(lambda: svc.add_payment(self.conn, registration_id, self.fields.get("amount"), **fields))
-            if not self.error:
+            paid = self.attempt(lambda: svc.add_payment(self.conn, registration_id, self.fields.get("amount"), **fields))
+            if paid is not None:
+                payment = self.conn.execute("SELECT ledger_id FROM payment WHERE id = ?", (paid,)).fetchone()
+                self.record_write("payment", paid, "amount", "paid_on", "method", "memo",
+                                  related={"registration": registration_id, "ledger": payment["ledger_id"]})
                 return self.redirect(base, "paid")
         if self.fields is not None and action == "slot":
             self.attempt(lambda: svc.change_lamp_slot(self.conn, registration_id, self.fields.get("slot_id")))
             if not self.error:
+                self.record_write("registration", registration_id, "slot_id")
                 return self.redirect(base, "slot-changed")
         people = svc.participants(self.conn, registration_id)
         participant_names = ", ".join(f'{row["name"]} ({row["kind"]})' for row in people)
@@ -1230,14 +1446,18 @@ class Page:
             "worker": "종무실",
             **existing,
         }
+        if existing.get("payer_defaulted"):
+            values["payer_name"] = ""
         if self.fields is not None and not self.error:
             changes = bulk_fields(self.fields, "tx_date direction account_id amount memo payer_name household_id worker method")
             values.update(changes)
             if ledger_id:
                 self.attempt(lambda: svc.update_ledger(self.conn, ledger_id, **changes))
+                saved = ledger_id
             else:
-                self.attempt(lambda: svc.add_ledger(self.conn, **changes))
+                saved = self.attempt(lambda: svc.add_ledger(self.conn, **changes))
             if not self.error:
+                self.record_update("ledger", saved, existing, svc.get_ledger(self.conn, saved), LEDGER_AUDIT_VALUES)
                 return ledger_redirect(return_to, "ledger-saved")
         title = "수입지출 수정" if ledger_id else "수입지출 입력"
         if existing and (existing["status"] != "미결산" or svc.receipt_uses_ledger(self.conn, ledger_id)):
@@ -1278,6 +1498,7 @@ class Page:
             mutation, notice = svc.delete_ledger, "ledger-deleted"
         self.attempt(lambda: mutation(self.conn, ledger_id))
         if not self.error:
+            self.record_update("ledger", ledger_id, row, svc.get_ledger(self.conn, ledger_id), LEDGER_AUDIT_VALUES)
             return ledger_redirect(return_to, notice)
         body = panel("거래 내역", metrics((("거래일", row["tx_date"]), ("금액", money(row["amount"])),
                                           ("상태", row["status"]))))
@@ -1289,6 +1510,8 @@ class Page:
         if self.fields is not None:
             self.attempt(lambda: svc.close_day(self.conn, day, self.fields.get("worker") or "종무실"))
             if not self.error:
+                closed = svc.get_close(self.conn, day)
+                self.record_write("daily_close", closed["id"], "status", "closed_on", "income", "expense", "net", "count")
                 return self.redirect("/ledger/close", "closed", date=day)
         controls = (
             field("날짜", input_box, "date", day, type="date", required=True, autofocus=True)
@@ -1464,11 +1687,18 @@ def ledger_table(rows, return_to, *, actions=True):
 
 
 ROUTES = (
+    (r"/login", "login", "GET POST"),
+    (r"/logout", "logout", "POST"),
+    (r"/account/password", "account_password", "GET POST"),
+    (r"/admin/users", "admin_users", "GET POST"),
+    (r"/admin/users/([0-9]{1,18})", "admin_user", "GET POST"),
+    (r"/admin/audit", "admin_audit", "GET"),
     (r"/", "home", "GET"),
     (r"/chukwon", "chukwon", "GET"),
     (r"/chukwon/new", "household_new", "GET POST"),
     (r"/chukwon/([0-9]{1,18})", "household", "GET POST"),
     (r"/chukwon/([0-9]{1,18})/delete", "remove_household", "POST"),
+    (r"/chukwon/([0-9]{1,18})/flags/confirm", "confirm_household_flags", "POST"),
     (r"/chukwon/([0-9]{1,18})/history", "household_history", "GET"),
     (r"/chukwon/([0-9]{1,18})/member/new", "member_editor", "GET POST"),
     (r"/chukwon/([0-9]{1,18})/member/([0-9]{1,18})", "member_editor", "GET POST"),
@@ -1536,33 +1766,32 @@ class Handler(BaseHTTPRequestHandler):
         if not self.valid_host():
             self.send_text(HTTPStatus.FORBIDDEN, "로컬 주소에서 접속해 주세요.")
             return
-        fields = None
+        if self.command == "POST" and not self.same_origin():
+            self.send_text(HTTPStatus.FORBIDDEN, "이 화면에서 양식을 열어 다시 시도해 주세요.")
+            return
         try:
             parsed = urlsplit(self.path)
             query = parse_form(parsed.query)
-            if self.command == "POST":
-                if not self.same_origin():
-                    self.send_text(HTTPStatus.FORBIDDEN, "이 화면에서 양식을 열어 다시 시도해 주세요.")
-                    return
-                if self.headers.get_content_type() != "application/x-www-form-urlencoded":
-                    self.send_text(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "양식 형식을 확인해 주세요.")
-                    return
-                length = int(self.headers.get("Content-Length", "0"))
-                if not 0 <= length <= 131_072:
-                    self.send_text(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "입력한 자료가 너무 큽니다.")
-                    return
-                fields = parse_form(self.rfile.read(length).decode("utf-8"))
-        except (ValueError, UnicodeError):
+        except ValueError:
             self.send_text(HTTPStatus.BAD_REQUEST, "요청 형식을 확인해 주세요.")
             return
         if self.command == "GET" and parsed.path in STATIC_FILES:
             filename, content_type = STATIC_FILES[parsed.path]
             self.respond(HTTPStatus.OK, (STATIC_ROOT / filename).read_bytes(), content_type)
             return
+        token = self.read_session_token()
+        fields, form_error = None, None
+        if self.command == "POST" and (parsed.path == "/login" or auth.TOKEN.fullmatch(token)):
+            fields, form_error = self.post_fields()
         with closing(db.connect(self.server.db_path)) as conn:
             page = Page(conn, parsed.path, query, fields)
+            page.session_token = token
             try:
-                status, body = self.route(page)
+                # Hold the write lock from permission checking through the business write and audit.
+                scope = (db.atomic(conn) if self.command == "POST" and parsed.path != "/login" and auth.TOKEN.fullmatch(token)
+                         else nullcontext())
+                with scope:
+                    status, body = self.authorized_route(page, form_error)
             except svc.NotFound as exc:
                 page.error = str(exc)
                 status, body = page.content("자료를 찾을 수 없습니다", "", back="/", status=404)
@@ -1575,9 +1804,32 @@ class Handler(BaseHTTPRequestHandler):
                 page.error = "다른 기록을 저장 중입니다. 잠시 후 다시 시도해 주세요."
                 status, body = page.content("저장 대기", "", back="/", status=503)
         if status == HTTPStatus.SEE_OTHER:
-            self.respond(status, b"", "text/html; charset=utf-8", location=body)
+            self.respond(status, b"", "text/html; charset=utf-8", location=body, cookie=page.set_cookie)
         else:
-            self.respond(status, body.encode(), "text/html; charset=utf-8")
+            self.respond(status, body.encode(), "text/html; charset=utf-8", cookie=page.set_cookie)
+
+    def read_session_token(self):
+        cookies = SimpleCookie()
+        try:
+            cookies.load(self.headers.get("Cookie", ""))
+        except CookieError:
+            return ""
+        session = cookies.get(auth.COOKIE_NAME)
+        return session.value if session else ""
+
+    def post_fields(self):
+        if self.headers.get_content_type() != "application/x-www-form-urlencoded":
+            return None, (415, "양식 형식을 확인해 주세요.")
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 <= length <= 131_072:
+                return None, (413, "입력한 자료가 너무 큽니다.")
+            data = self.rfile.read(length)
+            if len(data) != length:
+                raise ValueError("incomplete form")
+            return parse_form(data.decode("utf-8")), None
+        except ValueError:
+            return None, (400, "요청 형식을 확인해 주세요.")
 
     def valid_host(self):
         port = self.server.server_port
@@ -1592,22 +1844,51 @@ class Handler(BaseHTTPRequestHandler):
             origin is None or origin == f'http://{self.headers["Host"]}'
         )
 
-    def route(self, page):
+    def authorized_route(self, page, form_error):
+        name, args, methods = self.find_route(page.path)
+        if name != "login":
+            page.user = auth.session_user(page.conn, page.session_token)
+            if not page.user:
+                if self.command == "GET":
+                    return page.redirect("/login", next=auth.local_next(self.path))
+                page.error = "로그인이 필요합니다."
+                return page.content("로그인", "", status=401)
+            role = page.user["role"]
+            if methods and self.command not in methods and any(
+                role in auth.ROLE_POLICY.get((name, method), ()) for method in methods
+            ):
+                page.error = "이 화면에서 사용할 수 없는 요청입니다."
+                return page.content("요청 방법 확인", "", back="/", status=405)
+            if role not in auth.ROLE_POLICY.get((name, self.command), ()):
+                auth.audit(page.conn, page.user, "access.denied", name or "unknown", None,
+                           {"route": name or "unknown", "method": self.command,
+                            "ids": [value for value in args if isinstance(value, int)]})
+                page.error = auth.DENIED_ERROR
+                return page.content("접근 제한", "", back="/", status=403)
+        if form_error:
+            error, page.error = form_error
+            return page.content("요청 확인", "", status=error)
+        status, body = self.route(page, name, args)
+        if self.command == "POST" and status == HTTPStatus.SEE_OTHER and name in (*auth.CLERK_POST, *auth.ADMIN_POST):
+            entity, entity_id, detail = page.write_record
+            auth.audit(page.conn, page.user, name, entity, entity_id, {"route": name, **detail})
+        return status, body
+
+    def find_route(self, path):
         for pattern, name, methods in ROUTES:
-            match = pattern.fullmatch(page.path)
+            match = pattern.fullmatch(path)
             if match:
-                if self.command not in methods:
-                    page.error = "이 화면에서 사용할 수 없는 요청입니다."
-                    return page.content("요청 방법 확인", "", back="/", status=405)
                 args = [int(value) if value.isascii() and value.isdigit() else value for value in match.groups()]
-                return getattr(page, name)(*args)
-        page.error = "요청한 화면의 주소를 확인해 주세요."
-        return page.content("화면을 찾을 수 없습니다", "", back="/", status=404)
+                return name, args, methods
+        return None, (), ()
+
+    def route(self, page, name, args):
+        return getattr(page, name)(*args)
 
     def send_text(self, status, text):
         self.respond(status, text.encode(), "text/plain; charset=utf-8")
 
-    def respond(self, status, body, content_type, *, location=None):
+    def respond(self, status, body, content_type, *, location=None, cookie=None):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -1617,6 +1898,8 @@ class Handler(BaseHTTPRequestHandler):
                          "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
         if location is not None:
             self.send_header("Location", location)
+        if cookie is not None:
+            self.send_header("Set-Cookie", cookie)
         self.end_headers()
         self.wfile.write(body)
 

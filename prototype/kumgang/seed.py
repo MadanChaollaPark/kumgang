@@ -129,7 +129,7 @@ def seed(conn, today=None):
             svc.add_ledger(
                 conn, tx_date=day, direction="수입", account_id=account_ids["시주금"],
                 amount=10_000 * rng.randint(2, 12), memo="법당 시주", household_id=household_id,
-                worker="가상 종무원", method="현금",
+                payer_name=svc.get_household(conn, household_id)["head_name"], worker="가상 종무원", method="현금",
             )
             svc.add_ledger(
                 conn, tx_date=day, direction="지출",

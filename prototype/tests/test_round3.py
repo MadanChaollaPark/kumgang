@@ -4,9 +4,14 @@ from collections import Counter, defaultdict
 from contextlib import closing, redirect_stderr
 from html.parser import HTMLParser
 from io import StringIO
+import re
 from urllib.parse import urlencode
 
 from test_web import BufferedHTTPConnection, BufferedRequest, WebFixture, db, svc, web
+
+
+def donor_review(html):
+    return re.search(r'name="donor_review" value="([0-9a-f]{64})"', html)[1]
 
 
 class FormHTML(HTMLParser):
@@ -15,8 +20,11 @@ class FormHTML(HTMLParser):
         self.controls = []
         self.ids = Counter()
         self.labels = defaultdict(list)
+        self.elements = defaultdict(list)
         self.label_id = None
         self.label_text = []
+        self.element_text = []
+        self.element = None
         self.feed(html)
 
     def handle_starttag(self, tag, attrs):
@@ -28,15 +36,25 @@ class FormHTML(HTMLParser):
         if tag == "label":
             self.label_id = attrs.get("for")
             self.label_text = []
+        role = {"button": "button", "h1": "heading", "h2": "heading", "th": "columnheader", "td": "cell"}.get(tag)
+        role = attrs.get("role", role)
+        if role:
+            self.element = (tag, role)
+            self.element_text = []
 
     def handle_data(self, data):
         if self.label_id is not None:
             self.label_text.append(data)
+        if self.element is not None:
+            self.element_text.append(data)
 
     def handle_endtag(self, tag):
         if tag == "label" and self.label_id is not None:
             self.labels[self.label_id].append(" ".join("".join(self.label_text).split()))
             self.label_id = None
+        if self.element and self.element[0] == tag:
+            self.elements[self.element[1]].append(" ".join("".join(self.element_text).split()))
+            self.element = None
 
 
 class RoundThreeHTTP(WebFixture):
@@ -115,14 +133,24 @@ class RoundThreeHTTP(WebFixture):
             unpaid = next(row for row in svc.registrations(conn, event_id=event["id"]) if row["outstanding"] > 0)
         fixture = {"event": event["id"], "registration": unpaid["id"], "day": "2026-11-20"}
         rendered = {}
-        for path, label in REQUIRED_LABELS:
+        for path, label, role in REQUIRED_LABELS:
             path, label = path.format(**fixture), label.format(**fixture)
             with self.subTest(path=path, label=label):
                 if path not in rendered:
-                    status, _, body = self.request(path)
-                    self.assertEqual(status, 200)
+                    if path == "/ledger/new#denied":
+                        status, _, body = self.request("/ledger/new", {}, headers=self.as_user("viewer"))
+                        self.assertEqual(status, 403)
+                    elif path.endswith("#viewer"):
+                        status, _, body = self.request(path.removesuffix("#viewer"), headers=self.as_user("viewer"))
+                        self.assertEqual(status, 200)
+                    else:
+                        status, _, body = self.request(path, anonymous=path == "/login")
+                        self.assertEqual(status, 200)
                     rendered[path] = FormHTML(body)
                 page = rendered[path]
+                if role:
+                    self.assertIn(label, page.elements[role])
+                    continue
                 controls = [control for control in page.controls if page.labels[control.get("id")] == [label]]
                 self.assertEqual(len(controls), 1)
 
@@ -208,6 +236,7 @@ class RoundThreeHTTP(WebFixture):
         with self.connection() as conn:
             self.assertEqual(svc.receipts(conn, 1), [])
         fields["donor_confirmed"] = "1"
+        fields["donor_review"] = donor_review(body)
         issued = self.submit(path, fields, "receipt-issued")
         self.get(issued, "100,000원")
         self.submit(issued.split("?")[0].removesuffix("/print") + "/void", {"reason": "가상 정정"}, "receipt-voided")
@@ -232,7 +261,7 @@ class RoundThreeHTTP(WebFixture):
         ledger_id = self.add_donation(household_id, tx_date=day)
         self.submit("/ledger/close", {"date": day}, "closed")
         status, headers, body = self.request(f"{household_path}/delete", {})
-        self.assertEqual(status, 200)
+        self.assertEqual(status, 422)
         self.assertNotIn("Location", headers)
         self.assertIn("수입·지출 또는 납부 기록이 있는 축원은 삭제할 수 없습니다.", body)
         self.assertIn('role="alert"', body)
@@ -284,7 +313,9 @@ class RoundThreeHTTP(WebFixture):
                 ("POST", "/chukwon/new", body, 303),
             ):
                 with closing(BufferedHTTPConnection(self.server, web.Handler)) as client:
-                    client.request(method, path, payload, {"Content-Type": "application/x-www-form-urlencoded"})
+                    client.request(method, path, payload, {
+                        "Content-Type": "application/x-www-form-urlencoded", **self.as_user("admin")
+                    })
                     response = client.getresponse()
                     self.assertEqual(response.status, expected)
                     response.read()

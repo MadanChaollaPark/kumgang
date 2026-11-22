@@ -2,9 +2,11 @@
 
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+import secrets
 import sqlite3
 
 KST = timezone(timedelta(hours=9), "KST")
+SCHEMA_VERSION = 4
 
 RECEIPT_ITEM = """
     CREATE TABLE IF NOT EXISTS receipt_item (
@@ -36,10 +38,11 @@ def today():
     return now().date()
 
 
-def connect(path):
-    conn = sqlite3.connect(path, isolation_level=None)
+def connect(path, *, uri=False):
+    conn = sqlite3.connect(path, isolation_level=None, uri=uri)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA recursive_triggers = ON")
     return conn
 
 
@@ -63,6 +66,7 @@ def atomic(conn):
 
 
 def init(conn):
+    check_schema_version(conn)
     conn.executescript(f"""
     CREATE TABLE IF NOT EXISTS household (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -231,6 +235,50 @@ def init(conn):
     );
     {SMS_OUTBOX};
     CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS setting (key TEXT PRIMARY KEY, value BLOB NOT NULL);
+    CREATE TABLE IF NOT EXISTS app_user (
+        id INTEGER PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE,
+        display_name TEXT NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('관리자', '종무원', '조회')),
+        pw_hash TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS session (
+        token_hash TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES app_user(id),
+        created_at TEXT NOT NULL,
+        last_seen TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS session_user ON session(user_id);
+    CREATE TABLE IF NOT EXISTS login_attempt (
+        username TEXT NOT NULL,
+        at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS login_attempt_user ON login_attempt(username, at);
+    CREATE TABLE IF NOT EXISTS audit_log (
+        id INTEGER PRIMARY KEY,
+        at TEXT NOT NULL,
+        actor_id INTEGER REFERENCES app_user(id),
+        actor_name TEXT NOT NULL,
+        actor_role TEXT NOT NULL,
+        action TEXT NOT NULL,
+        entity TEXT NOT NULL,
+        entity_id INTEGER,
+        detail_json TEXT NOT NULL,
+        prev_hash TEXT NOT NULL,
+        hash TEXT NOT NULL
+    );
+    CREATE TRIGGER IF NOT EXISTS audit_log_no_update BEFORE UPDATE ON audit_log
+    BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS audit_log_no_delete BEFORE DELETE ON audit_log
+    BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS audit_log_no_replace BEFORE INSERT ON audit_log
+    WHEN EXISTS(SELECT 1 FROM audit_log WHERE id = NEW.id)
+    BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;
 
     CREATE INDEX IF NOT EXISTS member_household ON member(household_id, ord);
     CREATE INDEX IF NOT EXISTS spirit_household ON spirit(household_id, ord);
@@ -240,6 +288,19 @@ def init(conn):
     CREATE INDEX IF NOT EXISTS ledger_household ON ledger(household_id);
     """)
     with atomic(conn):
+        if "flags_review" not in column_names(conn, "household"):
+            conn.execute("""
+                ALTER TABLE household ADD COLUMN flags_review INTEGER NOT NULL DEFAULT 0
+                CHECK (flags_review IN (0, 1))
+            """)
+            conn.execute("UPDATE household SET flags_review = 1 WHERE sms_ok = 1 OR addr_unknown = 1")
+        if "payer_defaulted" not in column_names(conn, "ledger"):
+            conn.execute("""
+                ALTER TABLE ledger ADD COLUMN payer_defaulted INTEGER NOT NULL DEFAULT 0
+                CHECK (payer_defaulted IN (0, 1))
+            """)
+        if not conn.execute("SELECT 1 FROM setting WHERE key = 'donor_review_secret'").fetchone():
+            conn.execute("INSERT INTO setting VALUES ('donor_review_secret', ?)", (secrets.token_bytes(32),))
         if "receipt_eligible" not in column_names(conn, "account"):
             conn.execute("""
                 ALTER TABLE account ADD COLUMN receipt_eligible INTEGER NOT NULL DEFAULT 0
@@ -272,6 +333,14 @@ def init(conn):
                 SELECT id, created_at, recipients_json, body, kind FROM sms_outbox_previous
             """)
             conn.execute("DROP TABLE sms_outbox_previous")
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+
+def check_schema_version(conn):
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version > SCHEMA_VERSION:
+        raise ValueError("이 자료 파일은 더 최신 버전에서 만들어졌습니다.")
+    return version
 
 
 def set_default_receipt_accounts(conn):

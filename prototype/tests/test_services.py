@@ -32,6 +32,7 @@ class ServiceTests(unittest.TestCase):
             "direction": direction, "amount": amount, "tx_date": self.day,
             "account_id": self.account("시주금" if direction == "수입" else "공과금"),
             "household_id": self.household_id,
+            "payer_name": "문연우",
         }
         return svc.add_ledger(self.conn, **{**default, **changes})
 

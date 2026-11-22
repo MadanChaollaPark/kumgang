@@ -1,83 +1,88 @@
-# Round 3 PLAN — BUILDER work package (≈45–70 min)
+# Round 4 PLAN — BUILDER work package (≈45–70 min core; stretch after)
 
-Written 2026-11-22 09:50 KST by the orchestrator (re-checked 09:52 after the driver restart; cutoff 2026-11-24 03:50:17 KST, packaging mode from 02:50:17). Inputs: STATE/REVIEW.md (Round 2: FAIL, regressions found), driver gate (unit_api exit 0; walkthrough exit 1 at `get_by_label("성별", exact=True)`), PARITY_MATRIX.md (K01–K26: 21 IN-PROGRESS, 5 TODO, 0 VERIFIED), current map (same 26 IDs).
+Written 2026-11-22 21:20 KST by the orchestrator. Next-round cutoff 2026-11-24 03:50:17 KST; packaging mode from 02:50:17. Inputs: STATE/REVIEW.md (Round 3 FAIL, agreement on attempt 2, regressions FOUND), driver gate (unit_api exit 0 with 65 tests + 4 evidence checks; walkthrough exit 0, A–E passed 20:55:50–54 KST), map K01–K26 (revision 09:40, unchanged), PARITY_MATRIX.md (21 IN-PROGRESS, 5 TODO, 0 VERIFIED). The orchestrator already applied the reviewers' matrix updates (pending notes replaced; F2/F3/F5 open items added to K04 K07 K15 K19 K25) and rewrote STATE/CHECKLIST.md (findings F1–F8).
 
-Goal for this round: turn the driver gate green (both suites exit 0), fix the reproduced data-integrity findings R1–R3, R5–R7, and add browser walkthroughs B–E so K04–K06, K15/K16, K19, K22/K23 and K12 get original screenshots.
+Reviewers are Kiro Opus 5.5 and Codex Sol, both at high reasoning effort, by owner decision 2026-11-21; do not revert
+
+Goal: fix the Round 3 regression and receipt-review defect, then deliver DoD 3 (sign-in, salted hashes, sessions, server-enforced roles, protected audit) without breaking any existing test or walkthrough.
 
 ## Ground rules
-- Work only in /workspace/kumgang. Do not edit driver.py, LOOP_LOG.md, GOAL.md or STATE/ALL_DONE. No git commit/tag/push. No network except package installs. Fictional data only.
-- Your sandbox cannot bind TCP or launch Chromium. The driver runs `bash walkthroughs/run.sh` after your build and that environment can (it reached two saves in Round 2). So every Playwright selector must be checked against the real rendered HTML with an in-process handler test (step A1c). Do not claim walkthroughs passed; report "written, selectors checked in-process, not run".
-- Both reviewers (Kiro Opus 5.5, Codex Sol) and the driver rerun both suites; any failure makes the round FAIL.
-- Keep `bash prototype/run_tests.sh` exit 0 after every step. Run it after each lettered step.
-- Do NOT start sign-in/roles/audit (DoD 3) this round. A partial auth layer would break every HTTP test and walkthrough. It is the first item for Round 4.
+- Work only in /workspace/kumgang. Do not edit driver.py, LOOP_LOG.md, GOAL.md, STATE/CHECKLIST.md or STATE/ALL_DONE. No git commit/tag/push. No network except public package installs. Fictional data only. Never commit a password: bootstrap passwords come from the environment or are generated at runtime.
+- F1 (driver gate) is owner-only. Do not touch driver.py.
+- Your sandbox cannot bind TCP or launch Chromium; the driver can (Round 3 A–E passed there). Every new or changed Playwright selector must be in `REQUIRED_LABELS` and checked by `test_walkthrough_labels_exist_in_rendered_pages` against in-process HTML. A walkthrough failure in the driver run fails the round, so this check is mandatory.
+- Do not delete or weaken existing tests. If an assertion must change (A1), say why in BUILD_REPORT.
+- Run `bash prototype/run_tests.sh` after each lettered step; keep exit 0.
 
-## A. Regressions and reproduced defects (do first, in order)
+## A. Regression and defect fixes (first, ≈15 min)
 
-### A1 · Label association for selects (R5; K04–K06; deliverable 3)
-Cause: `field()` (prototype/kumgang/web.py:77) wraps the control inside `<label>`. For a `<select>` the accessible name becomes "성별 미지정", so `exact=True` never matches. Same for 복위.
-- a. Give every control rendered by `field()` an explicit id and render `<label for="…">텍스트</label>` (or `aria-labelledby` to a span with an id) so the accessible name equals the label text exactly. Ids must be unique per page.
-- b. Check every page the walkthroughs touch: /chukwon/new, member/new, spirit/new, /intake, /intake/N/pay, /ledger/new, /ledger/close, /receipts/new, /print.
-- c. New test `prototype/tests/test_round3.py::test_form_controls_have_exact_label_association`. Render those pages via the existing `RoundTwoHTTP`/`WebFixture` in-process handler, parse with `html.parser`, and assert that each input/select/textarea (except hidden/submit) has an id referenced by exactly one `<label for>` whose stripped text equals the expected Korean label. Include 성별 and 복위.
-- Acceptance: `bash prototype/run_tests.sh` exit 0, with the new test listed in the output.
+### A1 · Refused deletion returns 422 again (F2; K04 K07 K15)
+- `Page.remove_household` (web.py:~401) must re-render the household page with HTTP 422 (not 200) for every RuleError, including the active unpaid registration guard and the financial-record guard.
+- Change the services.py:194 message so it does not offer a missing feature: "수입·지출 또는 납부 기록이 있는 축원은 삭제할 수 없습니다. 기록을 정리하거나 관리자에게 문의해 주세요." (no 보관 처리 wording unless an archive action actually exists).
+- Tests: update `test_closed_household_donation_blocks_delete_and_keeps_attribution` to expect 422 (restores the `85c7824` behaviour). Add `test_round4.py::test_delete_household_with_unpaid_registration_returns_422` (direct POST → 422, Korean alert in body, household, registration and slot still present).
 
-### A2 · Checkbox defaults (R1; K04, K12, K19, K25)
-`attributes()` (web.py:56) emits `checked="0"`. Make `check()` pass `bool(checked)` and make `attributes()` treat `False`/`0`/`None` as absent for boolean attributes (`checked`, `selected`, `required`, `disabled`, `autofocus`).
-- Tests: `test_new_household_checkboxes_default_unchecked` (GET /chukwon/new has no `checked` on addr_unknown and sms_ok); `test_household_saved_without_consent_is_not_sms_eligible` (POST the rendered defaults with a fictional mobile → stored flags 0 and the household absent from the SMS eligible list and outbox); `test_explicit_consent_and_edit_toggle` (opt in → 1 and eligible; edit and uncheck → 0).
-- Acceptance: tests pass. A known address stays available to label and receipt defaults.
+### A2 · Bind receipt donor review to what was shown (F3; K19 K20)
+- When `/receipts/new` renders the mismatch checkbox, also render `hidden("donor_review", token)` where `token = hmac.new(secret, f"{household_id}|{year}|{sorted ledger ids}|{donor_name}|{session user id}", sha256).hexdigest()`. `secret`: 32 random bytes stored once in a `setting` table at `db.init` (not in code).
+- `issue_receipt` accepts confirmation only when `donor_confirmed == "1"` and `donor_review` equals the recomputed token for the submitted household, year, ledger ids and donor name (`hmac.compare_digest`). Otherwise raise the existing Korean RuleError listing the rows, and re-render with a fresh token. Changing selection or donor therefore requires a new review.
+- Payer provenance: add `ledger.payer_defaulted INTEGER NOT NULL DEFAULT 0` (additive migration). services.py:~649 sets it to 1 when `payer_name` was blank and the head name was filled in. `receipt_donor_mismatches` treats `payer_defaulted = 1` rows as needing review, shown as "입금자 미입력(대주 기본값)". Seeded rows keep 0, so scenario D stays unchanged.
+- Tests (test_round4.py): `test_receipt_direct_post_with_bare_confirmation_is_rejected`, `test_receipt_confirmation_invalid_after_selection_change`, `test_receipt_confirmation_invalid_after_donor_change`, `test_receipt_blank_payer_requires_review`, `test_receipt_reviewed_mismatch_issues_and_voids` (valid token → 303, then void and reissue still work).
 
-### A3 · Receipt eligibility and donor check (R2; K15, K19, K20)
-- Add `account.receipt_eligible INTEGER NOT NULL DEFAULT 0` as an additive migration in db.py. Seed or migrate it to 1 for 보시금 › 시주금/불전금 and 행사 동참금 › 불사. Tag this in the README and WORKFLOW_GUIDE as **Inferred**, needing confirmation of the legal donation types with the temple and 투투컴퓨터.
-- Use one shared predicate in `eligible_donations()` and `issue_receipt()` (services.py:~819/848): income, not deleted, eligible account, same household and year, not already on an active receipt.
-- Donor check: if any selected row has a `payer_name` that is not blank and differs from the donor name, reject with a Korean RuleError naming the rows. Accept only when the form also posts `donor_confirmed=1`, and show a review checkbox "납부자와 기부자가 다름을 확인했습니다" on /receipts/new in that case.
-- Tests: event-fee row (기도 30,000원) is absent from the list and rejected on a direct POST; mismatched payer is rejected without confirmation and accepted with it; valid issue → void with reason → reissue still works.
+## B. Sign-in, roles, sessions and audit (DoD 3; main item, ≈35–45 min)
+New module `prototype/kumgang/auth.py`. Standard library only.
 
-### A4 · Keep closed ledger attribution (R3; K04, K07, K22–K24)
-In `delete_household()` (services.py:188), raise a RuleError ("수입·지출 또는 납부 기록이 있는 축원은 삭제할 수 없습니다. 보관 처리를 사용해 주세요.") when any ledger or payment row references the household. Add a minimal "보관" (archive) flag only if it fits in 10 minutes; otherwise block deletion only.
-- Test: close a date with a linked 시주 row, attempt the delete → error shown, HTTP 200 form with a Korean message (not 303), row keeps household_id and status 결산, and /chukwon/N/history still lists it.
+B1 · Schema (db.py, additive): `app_user(id, username UNIQUE, display_name, role CHECK IN ('관리자','종무원','조회'), pw_hash, active, created_at, updated_at)`, `session(token_hash PRIMARY KEY, user_id, created_at, last_seen, expires_at)`, `audit_log(id, at, actor_id, actor_name, actor_role, action, entity, entity_id, detail_json, prev_hash, hash)`. Add triggers `BEFORE UPDATE ON audit_log` and `BEFORE DELETE ON audit_log` → `RAISE(ABORT, 'audit_log is append-only')`. `hash = sha256(prev_hash + canonical row JSON)`. Add `auth.verify_audit_chain(conn)` that returns the first broken id or None.
 
-### A5 · Keep 복위 in memorial outputs (R6; K05, K06, K08)
-- `print/spirit-chukwon` must print each 영가's selected 복위 (fallback to the head only when 복위 is unset), consistent with 위패.
-- `delete_member()` (services.py:248): if the member is a 복위 for any 영가, refuse with a Korean message asking the operator to reassign 복위 first.
-- Tests: a non-head sponsor appears on both 위패 and 영가축원문; deleting that member is refused and both outputs are unchanged; after reassignment, deletion succeeds.
+B2 · Passwords: `hashlib.scrypt(n=2**14, r=8, p=1, dklen=32)` with a 16-byte `secrets.token_bytes` salt, stored as `scrypt$16384$8$1$<salt b64>$<hash b64>`. Verify with `hmac.compare_digest`. Minimum 10 characters, Korean error "비밀번호는 10자 이상이어야 합니다.".
 
-### A6 · Sanitized request log (R7; DoD 5)
-Override `Handler.log_request`/`log_message` to log method, path without the query string, and status. Never log the query or the body.
-- Test: capture stderr while GET `/chukwon?q=가상검색이름&phone=010-0000-1234` runs through the handler; assert neither value appears and the path `/chukwon` does.
+B3 · Sessions: token `secrets.token_urlsafe(32)`; the DB stores only its sha256. Cookie `kg_session=<token>; HttpOnly; SameSite=Strict; Path=/` (no `Secure`, loopback HTTP only; document this). Idle timeout 30 min, absolute 12 h. Issue a new token on every login. `POST /logout` deletes the row. Changing a user's role, password or active flag deletes all of that user's sessions. 5 failed logins for one username in 10 minutes block that username for 10 minutes. Show the same Korean message for an unknown user, a wrong password or a blocked account: "아이디 또는 비밀번호가 맞지 않습니다.".
 
-## B. Walkthroughs A–E (deliverable 3; K04–K06, K15/K16, K22/K23, K19, K12)
-Restructure walkthroughs/run_walkthroughs.py. Each scenario gets its own fresh `local_app()` and page, and runs even if an earlier one fails. Log one line per scenario: `통과 | X | files` or `실패 | X | error`. Exit 0 only if all pass. Exit 77 only if the server or Chromium is unavailable. Any failure exits 1. Use exact labels from A1, ids and roles only. No `wait_for_timeout`. Set `page.set_default_timeout(10000)`.
-- **A (fix):** existing flow plus: the 주소불명 and 문자 수신 동의 checkboxes are unchecked on load; the 영가 is saved with 성별=여 and 복위=가상별가람; `#spirits` shows the 복위. Screenshots: `a_household.png`, `a_family.png`, `a_spirit.png`.
-- **B 인등 접수:** /intake → choose a seeded household and 대웅전 인등 (100,000원). Pick a free 등 위치, pay 30,000원 → registration shows 미수 70,000원 (`b_intake.png`). Then add a later payment of 70,000원 from the registration page → 미수 0, and /ledger for today lists both payments (`b_paid.png`).
-- **C 일일 결산:** /ledger/new: add one fictional income (시주금 50,000원) and one expense (사무용품비 12,000원). Check that /ledger totals for today include both. Close the date via /ledger/close (confirm step) → rows show 결산, and editing a closed row is refused with a Korean message (`c_ledger.png`, `c_closed.png`).
-- **D 기부금영수증:** for a seeded household with a 시주금 row: /receipts/new, select the eligible row (assert no 기도/인등 fee rows listed), issue, open the preview, then assert 직인 placeholder, the Korean amount and the masked donor ID. Check the issued row appears in /receipts history (`d_receipt_preview.png`, `d_receipt_history.png`).
-- **E 전체신도 인쇄:** /print → 전체 target, 축원문 form → preview shows ≥2 households with head and family names. Return to the hub and assert the target/form are preserved (`e_print_hub.png`, `e_chukwon_preview.png`).
-- Seed the fixtures through the UI or the documented `--reset` seed. Do not insert directly into the DB.
-- Selector check (required, since you cannot run Chrome): add `test_walkthrough_labels_exist_in_rendered_pages` to test_round3.py. It imports a list of `(path, label)` pairs from a small constant in run_walkthroughs.py (e.g. `REQUIRED_LABELS`) and asserts each label resolves exactly through A1's association on the in-process page.
-- Write `walkthroughs/REPORT.md`: scenario → steps → assertions → screenshots → covered K IDs, plus a "last run" line that the driver run will confirm. Mark it "not run by builder".
-- Acceptance: `python3 -m py_compile walkthroughs/run_walkthroughs.py` and `bash -n walkthroughs/run.sh` exit 0. `bash walkthroughs/run.sh` in the sandbox exits 77 with a SKIP line, never 1 from your side. The driver run must exit 0 and produce the 11 PNGs above.
+B4 · Enforcement in `Handler.dispatch` (web.py:1535), after the host/origin checks and before `route()`:
+- Public: `/login` (GET, POST) and the static files only.
+- Anonymous GET → 303 to `/login?next=<path>`. `next` must start with `/` and not `//`; otherwise use `/`. Anonymous POST → 401 Korean page "로그인이 필요합니다.", with no DB change.
+- Role policy is a single table keyed by route name and method, `ROLE_POLICY` in auth.py, with deny as the default for unknown routes. 조회: GET on all business pages, no POST. 종무원: 조회 rights plus POST on household_new/household/member_editor/spirit_editor/intake/registration/ledger_editor/receipt_new/modum/sms/schedule_editor/schedule_delete. 관리자 only: remove_household, member_action, remove_spirit, ledger_action, ledger_close, receipt_void, event_editor POST, and all `/admin/*`. A denied request returns 403 "이 작업을 할 권한이 없습니다." and writes an audit row `access.denied`.
+- Show the user's name, role and a 로그아웃 button in the page header.
 
-## C. Bookkeeping (10 min, last)
-- Update PARITY_MATRIX.md rows K04, K05, K06, K12, K15, K16, K19, K22, K23: add the new test names and the screenshot paths the driver will produce. Keep status IN-PROGRESS; the reviewer upgrades rows after seeing screenshots. Keep all other open items.
-- Update prototype/README.md: receipt-eligible accounts (Inferred), the 복위 deletion rule, household deletion blocked by financial records, log policy.
-- Write STATE/BUILD_REPORT.md: each step with the exact command, exit code and test counts. List what was not run.
+B5 · Admin pages (관리자): `/admin/users` lists users and has a create form (아이디, 이름, 역할, 비밀번호). `/admin/users/<id>` changes 역할 and 사용 여부 and resets the password. Changing your own role or deactivating yourself is refused when you are the last active 관리자. `/admin/audit` lists the newest 200 rows with filters for 작업 and 날짜 and shows the chain check result. Every user can change their own password at `/account/password` (current password required).
 
-## Stretch (only if A–C are done with ≥15 min left; low risk, docs only)
-- docs/MIGRATION_NOTE.md (deliverable 4): observed field list from the WORKFLOW_GUIDE data-model section, mapped to prototype tables. Cover the historical DBF/report filename candidates in work/archive_txt/BINARIES.md (candidates only). State that no authorized 3.0 export or schema was available, and include the 2004 report that a backup alone was insufficient (map K01).
-- docs/QUESTIONS_FOR_TEMPLE_ADMIN.md (deliverable 5): questions grouped by K-ID from every "Needs confirmation" item in the matrix and guide (receipt-eligible types, legal form, 복위 grouping, renumbering, 49재 rules, lunar/age rules, reconciliation).
+B6 · Audit writes, in the same connection and transaction as the change, for: login success, login failure (username only), logout, user create, role change, deactivation, password reset or change, access.denied, and every successful POST on a business route. `detail_json` holds the route name, entity ids and changed field names. For ledger edit, receipt issue/void, event save and role change, it also holds before/after values. Never store passwords, tokens, the 주민번호 (masked only) or the request body. The request log stays as Round 3 A6 (no query strings or bodies).
+
+B7 · Bootstrap and one-command run: `python3 prototype/run.py [--reset]` creates the first 관리자 `admin` when no users exist. The password comes from the `KUMGANG_ADMIN_PASSWORD` env var; if that is unset, generate one with `secrets.token_urlsafe(12)` and print it once to the terminal as "최초 관리자 비밀번호: …". It must not appear in the request log or the DB in plain text. Add `python3 prototype/run.py --add-user NAME --role 종무원`, which reads the password from `KUMGANG_NEW_PASSWORD` or getpass. Update prototype/README.md.
+
+B8 · Test fixture: `WebFixture.setUp` (tests/test_web.py:69) creates `admin`/`clerk`/`viewer` with random passwords generated per test via auth.py, logs in as admin through `POST /login`, and stores the cookie. `request()` sends it automatically. Add `as_user(name)` and `anonymous=True` options. Existing tests must pass unchanged apart from A1.
+
+B9 · Tests in `prototype/tests/test_round4.py`:
+`test_password_hash_is_salted_scrypt_and_verifies`, `test_every_route_requires_login` (iterate `web.ROUTES` with sample ids: GET → 303 /login, POST → 401 and row counts unchanged), `test_login_failure_is_generic_and_audited_without_password`, `test_login_lockout_after_five_failures`, `test_session_cookie_flags_and_rotation_on_login`, `test_logout_and_idle_expiry_invalidate_session`, `test_viewer_direct_post_denied_403_and_audited`, `test_clerk_denied_admin_actions` (void, close, household delete, event save → 403, no change), `test_clerk_allowed_intake_and_ledger_write`, `test_role_change_invalidates_sessions_and_applies`, `test_last_admin_cannot_demote_self`, `test_audit_records_actor_time_action_and_ledger_before_after`, `test_audit_log_is_append_only_and_chain_detects_tamper` (UPDATE/DELETE raise; chain check finds a row altered after dropping the triggers on a copy), `test_audit_page_admin_only`, `test_login_next_rejects_external_target`, `test_bootstrap_password_from_env_not_logged`.
+
+B10 · Walkthroughs: `local_app()` sets `KUMGANG_ADMIN_PASSWORD` to a runtime `secrets.token_urlsafe(16)` and creates `viewer` the same way. Add `login(page, user, pw)` (labels 아이디, 비밀번호, button 로그인) and call it at the start of A–E. Add scenario **F · 권한·감사**: login screen (`f_login.png`) → 조회 user opens /ledger/new and submits → 403 Korean message (`f_denied.png`) → admin opens /admin/audit and sees `access.denied` and the login rows (`f_audit.png`). Add all new labels to `REQUIRED_LABELS`.
+
+## C. Data reliability fix (≈10 min)
+C1 · Old consent and address flags (F5; K04 K25): add `household.flags_review INTEGER NOT NULL DEFAULT 0`. Use the migration that adds the column, so it runs only once: on that run, set `flags_review = 1` for existing rows where `sms_ok = 1 OR addr_unknown = 1`. A fresh `--reset` seed sets 0. SMS eligibility and label output exclude households with `flags_review = 1`. The household page shows "이전 버전에서 저장된 수신 동의·주소불명 값을 확인해 주세요" with a 확인 button (종무원+, audited) that clears the flag. Add a /chukwon filter `검토 필요`.
+- Tests: `test_round2_db_flags_marked_for_review_on_upgrade` (build a DB with the pre-column schema, set the flags, run `db.init`, assert flags_review=1 and excluded from outbox), `test_flag_review_confirm_clears_and_restores_eligibility`, `test_fresh_seed_has_no_flags_review`.
+
+## D. Bookkeeping (≈10 min, last)
+- D1 (F6): `walkthroughs/run.sh` uses `${KUMGANG_PYTHON:-}`, then `/workspace/venv/bin/python` if executable, then `python3`. Exit 77 with a SKIP line if Playwright is missing. `bash -n` must pass.
+- D2: Rewrite walkthroughs/REPORT.md with the Round 3 driver result (A–E 통과 20:55:50–54 KST, exit 0, `STATE/logs/iter03_walkthrough_tests.txt`) and add scenario F as "written, selectors checked in-process, not run by builder".
+- D3 (F7): fix the archive paragraph in work/index_gaps.md (ARCHIVE_DONE 2339; 2,329 snapshots; 2,003 conversions) and rerun `python3 work/make_index.py`. Check that sources/INDEX.md §6 no longer says "still in progress".
+- D4: PARITY_MATRIX.md: add the new test names to K04 K07 K15 K19 K20 K25. Add a DoD 3 note to K01 (local sign-in) and the f_*.png paths (pending driver). Keep every row IN-PROGRESS or TODO.
+- D5: STATE/BUILD_REPORT.md: each step with the exact command, exit code and test count, what was not run, and why any assertion changed.
+
+## Stretch (only if A–D are done)
+1. Coverage (DoD 6): `/workspace/venv/bin/pip install coverage` (public install). Then `python -m coverage run -m unittest discover -s prototype/tests && python -m coverage report --include='prototype/kumgang/*'`. Record per-module % in BUILD_REPORT, and propose a target (e.g. ≥80% services.py and auth.py).
+2. DoD 4 start: `python3 prototype/run.py --backup PATH` / `--restore PATH` using `sqlite3.Connection.backup`, with an integrity check and refusal to restore over a newer schema. Test it with a round trip.
+
+## Deferred (keep in checklist; not this round)
+CSV/XLSX import/export with dry run and rollback (DoD 4); 10k-member benchmark (DoD 7); K11 K17 K18 K21 K26; print/report variants (K08 K12 K13 K24); donor statement (K20); WORKFLOW_GUIDE W3; admin and user guides; ZIP and clean install (D7, packaging mode).
 
 ## Acceptance commands (run from /workspace/kumgang; record exit codes)
 ```bash
-bash prototype/run_tests.sh; echo EXIT=$?                       # must be 0; test_round3 tests listed
+bash prototype/run_tests.sh; echo EXIT=$?                     # 0; test_round4 tests listed; ≥65 + new tests
 python3 -m py_compile prototype/kumgang/*.py prototype/tests/*.py walkthroughs/run_walkthroughs.py; echo EXIT=$?
-node --check prototype/kumgang/static/app.js; bash -n walkthroughs/run.sh; git diff --check; echo EXIT=$?
-bash walkthroughs/run.sh; echo EXIT=$?                          # sandbox: 77 SKIP expected; driver: must be 0
-grep -rn "checked=\"0\"" prototype/kumgang && echo BAD || echo OK
+node --check prototype/kumgang/static/app.js; bash -n walkthroughs/run.sh; echo EXIT=$?
+git diff --check -- prototype walkthroughs docs PARITY_MATRIX.md STATE/BUILD_REPORT.md work sources/INDEX.md; echo EXIT=$?
+bash walkthroughs/run.sh; echo EXIT=$?                        # sandbox: 77 SKIP; driver: must be 0 for A–F
+grep -rnE "KUMGANG_ADMIN_PASSWORD=|password *= *['\"][^'\"]+['\"]" prototype walkthroughs | grep -v test_ ; echo "secret-scan rc=$?"   # expect no hits
+grep -n "still in progress" sources/INDEX.md; echo "rc=$? (expect 1)"
+grep -c "보관 처리" prototype/kumgang/services.py               # expect 0
 ```
 
 ## Evidence to capture (driver run)
-walkthroughs/screenshots/{a_household,a_family,a_spirit,b_intake,b_paid,c_ledger,c_closed,d_receipt_preview,d_receipt_history,e_print_hub,e_chukwon_preview}.png, plus walkthroughs/output.log and walkthroughs/REPORT.md.
-
-## Next (Round 4+, keep in checklist)
-DoD 3 auth: pbkdf2/scrypt salted hashes, HttpOnly SameSite=Strict session, 관리자/종무원/조회 roles enforced server-side, append-only audit table, denied direct-request tests, walkthrough login step. DoD 4: backup/restore and CSV/XLSX import/export with dry run and rollback. DoD 7: 10k-member benchmark. K11, K17, K18, K21, K26. Guides, ZIP and clean-install check in packaging mode (from 2026-11-24 02:50:17 KST; next-round cutoff 2026-11-24 03:50:17 KST).
-
-Reviewers are Kiro Opus 5.5 and Codex Sol, both at high reasoning effort, by owner decision 2026-11-21; do not revert
+walkthroughs/screenshots/{a_household,a_family,a_spirit,b_intake,b_paid,c_ledger,c_closed,d_receipt_preview,d_receipt_history,e_print_hub,e_chukwon_preview,f_login,f_denied,f_audit}.png, walkthroughs/output.log, walkthroughs/REPORT.md. f_denied.png must show the Korean 403 message for the 조회 user. f_audit.png must show actor, time and action columns with `access.denied` and the login rows.

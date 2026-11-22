@@ -293,7 +293,7 @@ Total: 12 videos, 1236 s (20.6 min). Linked from board kumgang. Channel also hos
 - **incruit_2818202** — 인크루트 company profile: 투투컴퓨터 연혁 (1989-04 금강장사 개발, 1999-03 조계종 총무원 가람지기 개발, 종단관리프로그램 2002-2005), 설립 1994-11-01 — https://www.incruit.com/company/2818202/ — 33319 bytes
 - **chungoose_6074978327** — 사업자 정보 607-49-78327 (계속사업자, 고용보험 2명, 2000-07-01) — https://biz.chungoose.kr/6074978327 — 11676 bytes
 
-## 4. Wayback Machine (web.archive.org) — 3538 unique URL captures, 3462 with status 200; 2329 raw snapshots downloaded so far to sources/archive/snap/
+## 4. Wayback Machine (web.archive.org) — 3538 unique URL captures, 3462 with status 200; 2329 raw snapshots in sources/archive/snap/
 
 Captures by year: 2000:1, 2001:2, 2002:438, 2003:216, 2004:253, 2005:26, 2006:2, 2007:88, 2011:26, 2013:286, 2014:9, 2015:62, 2016:657, 2017:34, 2018:37, 2019:55, 2020:48, 2021:184, 2022:47, 2023:328, 2024:369, 2025:294
 
@@ -600,4 +600,4 @@ Old 금강장사 feature screenshots/illustrations (2002–2016 sites): images/p
 - **Receipt issuance and donation history.** None of the 12 tutorial titles is a dedicated 기부금영수증, 동참기도조회 or 시주내역 walkthrough. Tutorial 01 shows 기부금발급내역 and 동참/시주 조회 entry points, tutorial 10 shows the latter label, and tutorial 12 has a 시주금 ledger example. The product page and update posts support the described features. Exact issue/correction workflows, required fields and valid forms in 3.0 still need confirmation.
 - **Accounting.** Tutorials 10–12 show daily settlement, recording income and expenses, and ledger filters for day/month/year/custom ranges. The separate 회계관리 submenus, monthly/yearly closing reports, itemized 계표, cash movement and budgeting appear in official descriptions or updates without a dedicated demonstration in the 12 videos.
 - **Printing and SMS.** Tutorials 03–08 show several print options or previews, including selected household forms, deceased-member tablets and lantern tags, birthday letters and schedules. Tutorial 03 also demonstrates SMS/MMS composition, templates and a send confirmation. These sources give partial workflow evidence. Exact printer offsets, stock-specific profiles, live delivery results and post-send history remain unverified. Prototype messaging is a local outbox.
-- **Archives.** The pre-existing Wayback fetch was still in progress at the round audit. Section 4 counts files on disk when this index was regenerated. A local text conversion pass covers the snapshots present at that pass, and further captures can be incorporated later.
+- **Archives.** The Wayback fetch finished with `ARCHIVE_DONE 2339` in `work/archive.log`. The resulting directory contains 2,329 raw snapshots. The local conversion pass produced 2,003 text files in `work/archive_txt/`.

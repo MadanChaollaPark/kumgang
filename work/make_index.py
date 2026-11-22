@@ -32,7 +32,7 @@ for l in open(f"{S}/external/urls.txt").readlines()+(open(f"{S}/external/urls2.t
 cdx=[l.split() for l in open(f"{S}/archive/cdx.txt")] if os.path.exists(f"{S}/archive/cdx.txt") else []
 ok=[r for r in cdx if len(r)>=4 and r[3]=="200"]
 snap=glob.glob(f"{S}/archive/snap/*")
-L.append(f"\n## 4. Wayback Machine (web.archive.org) — {len(cdx)} unique URL captures, {len(ok)} with status 200; {len(snap)} raw snapshots downloaded so far to sources/archive/snap/\n")
+L.append(f"\n## 4. Wayback Machine (web.archive.org) — {len(cdx)} unique URL captures, {len(ok)} with status 200; {len(snap)} raw snapshots in sources/archive/snap/\n")
 yrs=collections.Counter(r[0][:4] for r in ok); L.append("Captures by year: "+", ".join(f"{y}:{c}" for y,c in sorted(yrs.items()))+"\n")
 L.append("Archived binaries (old official patches/installers, for doc/template extraction only):\n")
 for r in ok:

@@ -99,6 +99,7 @@ kbd {
   font-size: .87rem;
 }
 .topline > span { color: var(--forest); font-weight: 650; }
+.session-controls { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px 12px; }
 main { max-width: 1550px; margin-inline: auto; padding: 27px clamp(18px, 3vw, 54px) 60px; }
 .page-head, .panel-head, .record-line, .selection, .slot-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 15px; }
 .page-head, .panel-head { justify-content: space-between; }

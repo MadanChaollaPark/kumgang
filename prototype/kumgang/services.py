@@ -3,6 +3,7 @@
 import calendar
 from datetime import date
 from functools import wraps
+import hmac
 import json
 import re
 
@@ -185,13 +186,19 @@ def update_household(conn, household_id, **fields):
 
 
 @writes
+def confirm_household_flags(conn, household_id):
+    get_household(conn, household_id)
+    conn.execute("UPDATE household SET flags_review = 0 WHERE id = ?", (household_id,))
+
+
+@writes
 def delete_household(conn, household_id):
     get_household(conn, household_id)
     if conn.execute("""
         SELECT EXISTS(SELECT 1 FROM ledger WHERE household_id = ?)
             OR EXISTS(SELECT 1 FROM payment WHERE household_id = ?)
     """, (household_id, household_id)).fetchone()[0]:
-        raise RuleError("수입·지출 또는 납부 기록이 있는 축원은 삭제할 수 없습니다. 보관 처리를 사용해 주세요.")
+        raise RuleError("수입·지출 또는 납부 기록이 있는 축원은 삭제할 수 없습니다. 기록을 정리하거나 관리자에게 문의해 주세요.")
     if conn.execute("""
         SELECT 1 FROM registration WHERE household_id = ? AND status = '접수'
     """, (household_id,)).fetchone():
@@ -320,7 +327,7 @@ def digits(value):
     return re.sub(r"[^0-9]", "", value)
 
 
-def search_households(conn, query="", field="성명", partial=False, kind=""):
+def search_households(conn, query="", field="성명", partial=False, kind="", *, review_only=False):
     choice(field, "검색 기준", SEARCH_FIELDS)
     choice(kind, "검색 대상", ("", *HOUSEHOLD_KINDS))
     query = clean(query, "검색어")
@@ -331,8 +338,9 @@ def search_households(conn, query="", field="성명", partial=False, kind=""):
     rows = conn.execute("""
         SELECT h.*, m.name AS head_name
         FROM household h LEFT JOIN member m ON m.id = h.head_member_id
-        WHERE ? = '' OR h.kind = ? ORDER BY h.chukwon_no, h.id
-    """, (kind, kind)).fetchall()
+        WHERE (? = '' OR h.kind = ?) AND (NOT ? OR h.flags_review = 1)
+        ORDER BY h.chukwon_no, h.id
+    """, (kind, kind, review_only)).fetchall()
     if not query:
         return rows
 
@@ -648,19 +656,22 @@ def ledger_values(conn, fields):
     amount = number(fields.get("amount"), "금액", 1, MAX_MONEY)
     household_id = number(fields.get("household_id"), "축원", 1, 999_999_999_999_999_999, optional=True)
     payer_name = clean(fields.get("payer_name"), "입금자명", limit=60)
+    payer_defaulted = 0
     if household_id is not None:
         household = get_household(conn, household_id)
-        payer_name = payer_name or household["head_name"] or ""
+        if not payer_name:
+            payer_name = household["head_name"] or ""
+            payer_defaulted = int(bool(payer_name))
     return (tx_date, direction, account_id, amount, clean(fields.get("memo"), "내역", limit=2000),
             payer_name, household_id, clean(fields.get("worker", "종무실"), "작업자", required=True, limit=60),
-            choice(fields.get("method", "현금"), "구분", METHODS))
+            choice(fields.get("method", "현금"), "구분", METHODS), payer_defaulted)
 
 
 @writes
 def add_ledger(conn, **fields):
     return conn.execute("""
         INSERT INTO ledger (tx_date, direction, account_id, amount, memo, payer_name,
-            household_id, worker, method) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            household_id, worker, method, payer_defaulted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, ledger_values(conn, fields)).lastrowid
 
 
@@ -695,8 +706,11 @@ def ensure_payment_fits(conn, payment, amount, *, credit=0):
 def update_ledger(conn, ledger_id, **fields):
     previous = get_ledger(conn, ledger_id)
     ensure_editable(conn, previous)
-    values = ledger_values(conn, {**dict(previous), **fields})
-    tx_date, direction, account_id, amount, memo, payer_name, household_id, _, method = values
+    changes = {**dict(previous), **fields}
+    if previous["payer_defaulted"] and "payer_name" not in fields:
+        changes["payer_name"] = ""
+    values = ledger_values(conn, changes)
+    tx_date, direction, account_id, amount, memo, payer_name, household_id, _, method, _ = values
     payment = linked_payment(conn, ledger_id)
     if payment:
         if (direction, account_id, household_id, payer_name) != (
@@ -709,7 +723,7 @@ def update_ledger(conn, ledger_id, **fields):
         """, (tx_date, amount, method, memo, payment["id"]))
     conn.execute("""
         UPDATE ledger SET tx_date = ?, direction = ?, account_id = ?, amount = ?, memo = ?,
-            payer_name = ?, household_id = ?, worker = ?, method = ? WHERE id = ?
+            payer_name = ?, household_id = ?, worker = ?, method = ?, payer_defaulted = ? WHERE id = ?
     """, (*values, ledger_id))
 
 
@@ -812,7 +826,8 @@ def close_day(conn, close_date, worker="종무실"):
 
 @writes
 def issue_receipt(conn, household_id, year, ledger_ids, *, issued_on=None,
-                  donor_name=None, donor_birth=None, donor_addr=None, donor_confirmed=False):
+                  donor_name=None, donor_birth=None, donor_addr=None, donor_confirmed=False,
+                  donor_review="", user_id=None):
     household = get_household(conn, household_id)
     year = number(year, "기부 연도", 1900, 9999)
     issued_on = date_value(issued_on or db.today(), "발급일")
@@ -836,12 +851,18 @@ def issue_receipt(conn, household_id, year, ledger_ids, *, issued_on=None,
             raise RuleError(error)
         selected.append(row)
     mismatches = receipt_donor_mismatches(selected, donor_name)
-    if mismatches and not donor_confirmed:
+    if (mismatches or donor_confirmed or donor_review) and not (
+        donor_confirmed and re.fullmatch(r"[0-9a-f]{64}", donor_review)
+        and hmac.compare_digest(donor_review, receipt_review_token(conn, household_id, year,
+                                                                 requested, donor_name, user_id))
+    ):
         details = ", ".join(
-            f'{row["tx_date"]} {row["account_name"]} (거래 {row["id"]}번, {row["payer_name"]})'
-            for row in mismatches
+            f'{row["tx_date"]} {row["account_name"]} (거래 {row["id"]}번, {receipt_payer_label(row)})'
+            for row in mismatches or selected
         )
-        raise RuleError(f"납부자와 기부자가 다른 내역을 확인해 주세요. {details}")
+        message = ("납부자와 기부자가 다른 내역을 확인해 주세요." if mismatches
+                   else "선택한 기부 내역과 기부자 정보를 다시 확인해 주세요.")
+        raise RuleError(f"{message} {details}")
     items = [(row["id"], row["amount"], row["tx_date"], row["account_name"]) for row in selected]
     sequence = conn.execute("""
         SELECT COALESCE(MAX(CAST(SUBSTR(receipt_no, 6) AS INTEGER)), 0) + 1
@@ -879,7 +900,19 @@ def receipt_eligibility_error(row):
 
 
 def receipt_donor_mismatches(rows, donor_name):
-    return [row for row in rows if row["payer_name"].strip() not in ("", donor_name.strip())]
+    return [row for row in rows if row["payer_defaulted"]
+            or row["payer_name"].strip() not in ("", donor_name.strip())]
+
+
+def receipt_payer_label(row):
+    return "입금자 미입력(대주 기본값)" if row["payer_defaulted"] else row["payer_name"]
+
+
+def receipt_review_token(conn, household_id, year, ledger_ids, donor_name, user_id):
+    secret = conn.execute("SELECT value FROM setting WHERE key = 'donor_review_secret'").fetchone()[0]
+    selection = ",".join(str(value) for value in sorted(ledger_ids))
+    payload = f"{household_id}|{year}|{selection}|{donor_name.strip()}|{user_id}"
+    return hmac.new(secret, payload.encode(), "sha256").hexdigest()
 
 
 def receipts(conn, household_id=None):
@@ -1037,6 +1070,10 @@ def birthdays(conn, *, start="", end="", min_age="", max_age="", kind="", year=N
     """, {"start": start, "end": end, "min_age": min_age, "max_age": max_age, "kind": kind, "year": year}).fetchall()
 
 
+def sms_eligible(row):
+    return row["sms_ok"] and not row["flags_review"] and bool(row["mobile"].strip())
+
+
 def sms_recipients(conn, household_ids=(), modum_id=""):
     if modum_id:
         household_ids = sorted(modum_household_ids(conn, modum_id))
@@ -1045,7 +1082,7 @@ def sms_recipients(conn, household_ids=(), modum_id=""):
     households = selected_households(conn, household_ids)
     return [
         {"name": row["head_name"], "number": row["mobile"], "chukwon_no": row["chukwon_no"]}
-        for row in households if row["sms_ok"] and row["mobile"].strip()
+        for row in households if sms_eligible(row)
     ]
 
 

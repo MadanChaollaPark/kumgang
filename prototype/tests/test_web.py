@@ -6,6 +6,7 @@ from datetime import date
 from http.client import HTTPConnection
 from io import BytesIO
 from pathlib import Path
+import secrets
 import sys
 from tempfile import TemporaryDirectory
 from threading import Barrier, Thread
@@ -16,7 +17,7 @@ import unittest
 PROTOTYPE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROTOTYPE))
 
-from kumgang import db, seed, services as svc, web
+from kumgang import auth, db, seed, services as svc, web
 
 
 class QuietHandler(web.Handler):
@@ -69,9 +70,13 @@ class WebFixture(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(TemporaryDirectory(prefix="http-test-", dir=PROTOTYPE / "data"))
         self.db_path = Path(directory) / "http.db"
+        self.passwords = {name: secrets.token_urlsafe(16) for name in ("admin", "clerk", "viewer")}
+        self.user_ids = {}
         with closing(db.connect(self.db_path)) as conn:
             db.init(conn)
             seed.seed(conn, today=date(2026, 11, 20))
+            for (name, password), role in zip(self.passwords.items(), auth.ROLES):
+                self.user_ids[name] = auth.create_user(conn, name, f"가상 {role}", role, password)
         self.buffered = self.in_process
         if not self.buffered:
             try:
@@ -89,13 +94,28 @@ class WebFixture(unittest.TestCase):
             thread.start()
             self.addCleanup(thread.join, 3)
             self.addCleanup(self.server.shutdown)
+        self.cookies = {}
+        self.cookies["admin"] = self.login_as("admin")
 
     @classmethod
     def setUpClass(cls):
         (PROTOTYPE / "data").mkdir(exist_ok=True)
 
-    def request(self, path, fields=None, headers=None):
-        headers = headers or {}
+    def login_as(self, name):
+        status, headers, body = self.request("/login", {"username": name, "password": self.passwords[name]},
+                                             anonymous=True)
+        self.assertEqual(status, 303, body)
+        return headers["Set-Cookie"].split(";", 1)[0]
+
+    def as_user(self, name):
+        if name not in self.cookies:
+            self.cookies[name] = self.login_as(name)
+        return {"Cookie": self.cookies[name]}
+
+    def request(self, path, fields=None, headers=None, *, anonymous=False):
+        headers = dict(headers or {})
+        if not anonymous:
+            headers.setdefault("Cookie", self.cookies["admin"])
         if self.buffered:
             client = BufferedHTTPConnection(self.server)
         else:

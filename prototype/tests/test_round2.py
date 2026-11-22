@@ -20,12 +20,17 @@ class RoundTwoHTTP(WebFixture):
         with self.connection() as conn:
             account = conn.execute("SELECT id FROM account WHERE name = '시주금' AND level = '목'").fetchone()[0]
             return services.add_ledger(conn, tx_date="2026-04-16", direction="수입", account_id=account,
-                                       amount=amount, household_id=1, memo="시제품 확인용 시주")
+                                       amount=amount, household_id=1, memo="시제품 확인용 시주", payer_name="김하늘")
 
     def issue(self, ledger_id, **donor):
+        fields = {"household": 1, "year": 2026, "ledger_ids": [ledger_id], **donor}
+        if donor.get("donor_confirmed"):
+            status, _, body = self.request("/receipts/new", fields)
+            self.assertEqual(status, 422)
+            from test_round3 import donor_review
+            fields["donor_review"] = donor_review(body)
         with patch.object(db, "today", return_value=date(2026, 11, 20)):
-            return self.submit("/receipts/new", {"household": 1, "year": 2026, "ledger_ids": [ledger_id], **donor},
-                               "receipt-issued")
+            return self.submit("/receipts/new", fields, "receipt-issued")
 
     def test_round_two_get_routes_and_titles(self):
         event, _, _ = self.intake_data()
