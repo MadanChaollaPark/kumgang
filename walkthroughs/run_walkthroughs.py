@@ -17,6 +17,8 @@ WALKTHROUGHS = Path(__file__).resolve().parent
 ROOT = WALKTHROUGHS.parent
 SCREENSHOTS = WALKTHROUGHS / "screenshots"
 KST = timezone(timedelta(hours=9))
+IMPORT_NAME = "가상 가져오기대주"
+IMPORT_MOBILE = "010-0000-7240"
 
 REQUIRED_LABELS = tuple(
     (path, label, None) for path, labels in (
@@ -43,6 +45,17 @@ REQUIRED_LABELS = tuple(
     ("/admin/audit", "작업", "columnheader"),
     ("/admin/audit", "ledger_editor", "cell"), ("/admin/audit", "access.denied", "cell"),
     ("/admin/audit", "login.success", "cell"),
+    ("/admin/import", "가져올 파일 (CSV 또는 XLSX)", None),
+    ("/admin/import", "검토 시작", "button"),
+    ("/admin/import#ambiguous", "자료 가져오기 검토", "heading"),
+    ("/admin/import#ambiguous", "검토 필요", "cell"),
+    ("/admin/import#ambiguous", "2행 처리", None),
+    ("/admin/import#ambiguous", "새 세대", "option"),
+    ("/admin/import#ambiguous", "선택 검토", "button"),
+    ("/admin/import#review", "확정", "button"),
+    ("/admin/import#result", "가져오기 대조 결과", "heading"),
+    ("/admin/import#result", "축원 세대", "cell"), ("/admin/import#result", "가족", "cell"),
+    ("/admin/import#result", "신도 Excel 내보내기", "link"),
 )
 
 
@@ -82,7 +95,7 @@ def ready_url(server, startup_log):
 
 @contextmanager
 def local_app():
-    with TemporaryDirectory(prefix=".round4-", dir=WALKTHROUGHS) as temp:
+    with TemporaryDirectory(prefix=".round5-", dir=WALKTHROUGHS) as temp:
         temp = Path(temp)
         startup_log = temp / "server.log"
         database = str(temp / "walkthrough.db")
@@ -339,6 +352,40 @@ def permissions_audit(page, expect, admin_password, viewer_password):
     page.screenshot(path=SCREENSHOTS / "f_audit.png", full_page=True)
 
 
+def import_export(page, expect):
+    sys.path.insert(0, str(ROOT / "prototype"))
+    from kumgang import transfer
+
+    for _ in range(2):
+        response = page.request.post("/chukwon/new", form={
+            "head_name": IMPORT_NAME, "kind": "신도", "mobile": IMPORT_MOBILE,
+        }, max_redirects=0)
+        assert response.status == 303, f"가상 중복 세대 준비 응답 {response.status}"
+    payload = transfer.write_csv((("대주", "휴대전화"), (IMPORT_NAME, IMPORT_MOBILE)))
+    page.goto("/admin/import")
+    page.get_by_label("가져올 파일 (CSV 또는 XLSX)", exact=True).set_input_files(
+        {"name": "fictional.csv", "mimeType": "text/csv", "buffer": payload})
+    page.get_by_role("button", name="검토 시작", exact=True).click()
+    expect(page.get_by_role("heading", name="자료 가져오기 검토", exact=True)).to_be_visible()
+    expect(page.get_by_role("cell", name="검토 필요", exact=True)).to_have_count(1)
+    page.screenshot(path=SCREENSHOTS / "g_dryrun.png", full_page=True)
+    page.get_by_label("2행 처리", exact=True).select_option(label="새 세대")
+    page.get_by_role("button", name="선택 검토", exact=True).click()
+    page.get_by_role("button", name="확정", exact=True).click()
+    expect(page.get_by_role("heading", name="가져오기 대조 결과", exact=True)).to_be_visible()
+    for label in ("축원 세대", "가족"):
+        row = page.get_by_role("row").filter(has=page.get_by_role("cell", name=label, exact=True))
+        _, before, expected, actual = row.get_by_role("cell").all_text_contents()
+        assert int(before) + 1 == int(expected) == int(actual), (label, before, expected, actual)
+    page.screenshot(path=SCREENSHOTS / "g_reconciled.png", full_page=True)
+    with page.expect_download() as downloaded:
+        page.get_by_role("link", name="신도 Excel 내보내기", exact=True).click()
+    assert downloaded.value.suggested_filename == "members.xlsx"
+    header, *rows = transfer.read_xlsx(downloaded.value.path().read_bytes())
+    new_households = {row[header.index("축원번호")] for row in rows if row[header.index("대주")] == IMPORT_NAME}
+    assert len(new_households) == 3, new_households
+
+
 SCENARIOS = (
     ("A. 축원·가족·영가", new_household, ("a_household.png", "a_family.png", "a_spirit.png")),
     ("B. 인등 접수·분납", lamp_intake, ("b_intake.png", "b_paid.png")),
@@ -346,6 +393,7 @@ SCENARIOS = (
     ("D. 기부금영수증", donation_receipt, ("d_receipt_preview.png", "d_receipt_history.png")),
     ("E. 전체신도 인쇄", print_households, ("e_print_hub.png", "e_chukwon_preview.png")),
     ("F. 권한·감사", permissions_audit, ("f_login.png", "f_denied.png", "f_audit.png")),
+    ("G. 가져오기·내보내기", import_export, ("g_dryrun.png", "g_reconciled.png")),
 )
 
 

@@ -135,6 +135,7 @@ class RoundFourHTTP(WebFixture):
             if name == "login":
                 continue
             sample = pattern.pattern.replace("([0-9]{1,18})", "1")
+            sample = sample.replace(r"\.", ".")
             sample = re.sub(r"\(([^|]+)\|[^)]+\)", r"\1", sample)
             self.assertTrue(pattern.fullmatch(sample))
             for method in methods:
@@ -149,7 +150,7 @@ class RoundFourHTTP(WebFixture):
         with self.connection() as conn:
             self.assertEqual(conn.serialize(), before)
         self.assertEqual(self.request("/static/app.css", anonymous=True)[0], 200)
-        self.assertEqual(self.request("/not-an-app-route")[0], 403)
+        self.assertEqual(self.request("/not-an-app-route")[0], 404)
 
     def test_login_failure_is_generic_and_audited_without_password(self):
         password = self.passwords["viewer"]
@@ -165,7 +166,7 @@ class RoundFourHTTP(WebFixture):
         with self.connection() as conn:
             failures = conn.execute("SELECT * FROM audit_log WHERE action = 'login.failure' ORDER BY id").fetchall()
             self.assertEqual([json.loads(row["detail_json"]) for row in failures],
-                             [{"username": "admin"}, {"username": "가상미등록계정"}])
+                             [{"username": "admin"}, {"username": "(미등록 아이디)"}])
             self.assertTrue(all(row["actor_id"] is None for row in failures))
             self.assertNotIn(password.encode(), conn.serialize())
 
@@ -460,8 +461,10 @@ class RoundFourHTTP(WebFixture):
         self.assertNotIn(f'action="{confirm}"', self.request("/chukwon/1", headers=viewer)[2])
         self.assertEqual(self.request(confirm, {}, headers=viewer)[0], 403)
         clerk = self.as_user("clerk")
-        self.assertIn(f'action="{confirm}"', self.request("/chukwon/1", headers=clerk)[2])
-        status, headers, _ = self.request(confirm, {}, headers=clerk)
+        reviewed = self.request("/chukwon/1", headers=clerk)[2]
+        self.assertIn(f'action="{confirm}"', reviewed)
+        token = re.search(r'name="review_token" value="([0-9a-f]{64})"', reviewed)[1]
+        status, headers, _ = self.request(confirm, {"review_token": token}, headers=clerk)
         self.assertEqual(status, 303)
         self.get(headers["Location"], "수신 동의와 주소불명 값을 확인했습니다.")
         self.assertNotIn("김하늘", self.get("/chukwon?flags_review=1", "검토 필요"))
@@ -486,7 +489,10 @@ class RoundFourHTTP(WebFixture):
         self.assertNotIn("이전 버전에서 저장된", self.get("/chukwon/4", "축원문"))
 
     def maintenance(self, action, file):
-        return subprocess.run([sys.executable, str(PROTOTYPE / "run.py"), "--db", str(self.db_path), action, str(file)],
+        command = [sys.executable, str(PROTOTYPE / "run.py"), "--db", str(self.db_path), action, str(file)]
+        if action == "--restore":
+            command += ["--actor", "admin"]
+        return subprocess.run(command, env={**os.environ, "KUMGANG_ACTOR_PASSWORD": self.passwords["admin"]},
                               capture_output=True, text=True, timeout=10)
 
     def test_local_backup_and_restore_round_trip(self):
@@ -508,7 +514,7 @@ class RoundFourHTTP(WebFixture):
         with self.connection() as conn:
             self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             self.assertIsNone(auth.verify_audit_chain(conn))
-            self.assertTrue(conn.execute("SELECT 1 FROM audit_log WHERE action = 'database.restore'").fetchone())
+            self.assertTrue(conn.execute("SELECT 1 FROM audit_log WHERE action = 'maintenance.restore'").fetchone())
 
     def test_restore_refuses_newer_schema_and_corrupt_backup_without_overwriting(self):
         current = self.db_path.read_bytes()

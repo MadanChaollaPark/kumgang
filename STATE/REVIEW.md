@@ -1,4 +1,4 @@
-# iter04 review
+# iter05 review
 
 ## Verdict: FAIL
 
@@ -10,207 +10,234 @@ Reviewer verdict: FAIL (agreement on attempt 2). Driver verdict: FAIL (agreement
 
 ## Kiro Opus 5.5 evidence (FAIL)
 
-Now an independent test run in a scratch copy, plus checks of the peer's key regression claims.
-# Round 4 review (Kiro Opus 5.5, reconciliation attempt 2)
+Now a direct probe of the replay and restore-missing-column behaviors in scratch.
 
 
 
 
 
-Both required suites passed this round, in the driver's run and in my own scratch run. I still reproduced three regressions in Round 4 code. Two of them break behavior that worked at `d56ceb6`, so the round fails. `kumgang-deliverables.zip` is absent, and no matrix row is VERIFIED.
 
-**Review procedure.** No t3code review skill is installed: `~/.codex/skills` is empty and a filesystem search found nothing. I used the supplied independent procedure instead. I worked from a copy of the project under `/tmp`, used fictional data only, and deleted the copy afterwards. I made no tracked edits; the 40 modified entries in `git status` were already there before the review. I did not read any same-round reviewer logs.
+# Round 5 review, reconciliation attempt 2 (Kiro Opus 5.5)
 
-**Owner decision.** The 2026-11-21 reviewer assignment is intact at `GOAL.md:49` and `STATE/PLAN.md:5`.
+## Summary
 
-## Reconciliation with the peer review
+The verdict is FAIL. Both required suites passed in the driver run and in my own run. I reproduced two Round 5 backup and recovery regressions against Round 4 code, and two import paths that silently change existing records. The release ZIP is older than the current browser evidence. No matrix row qualifies as VERIFIED.
 
-I agree with the peer's FAIL verdict and with its regression findings. I reproduced the payer change, the read lock and the failed reset myself.
+I rechecked the peer review's findings myself. I agree with its verdict. I reproduced findings 1–6 and 8 by running them or reading the code. I lowered one severity, explained under finding 3.
 
-I disagree on TESTS. Both commands named in the Definition of Done exited 0 on the actual tree, for the driver and for me. The peer's release-layout failure is real, and I reproduced a version of it. It is a defect in how the suites will run from the package, which does not exist yet. It is not a failure of a required suite this round, so I record it as a must-fix.
+**Review skill:** no t3code review skill is installed locally. There is nothing under `~/.kiro/skills` and a filesystem search found nothing. I used the independent review procedure from the brief instead.
+
+**Owner decision:** the reviewer assignment (Kiro Opus 5.5 and Codex Sol, high effort, owner decision 2026-11-21) is intact. I did not edit `GOAL.md`, `STATE/PLAN.md`, `driver.py`, `STATE/REVIEW.md` or `STATE/ALL_DONE`.
+
+**Disclosure: my walkthrough run overwrote evidence files.**
+- I expected my `bash walkthroughs/run.sh` to be blocked by the sandbox, as it was for the builder. This time TCP binding was allowed, so A–G ran for real and wrote over the screenshots in the worktree.
+- 14 of the 16 PNGs came out byte-identical in size to the driver's 07:31 capture. `c_closed.png` and `f_audit.png` differ slightly, likely because they show timestamps. I could not restore the driver's exact bytes for those two, because they were never committed.
+- My run also appended lines to `walkthroughs/output.log`. I removed exactly the appended lines, so the log ends at the driver's G line (07:31:35) again.
+- The next plan should refresh the captures in a driver run before packaging.
+
+## Tests
+
+| Command | Runner | Exit | Result |
+| --- | --- | --- | --- |
+| `bash prototype/run_tests.sh` | Driver (`STATE/logs/iter05_unit_api_tests.txt`) | 0 | 130 tests OK |
+| `bash walkthroughs/run.sh` | Driver (`STATE/logs/iter05_walkthrough_tests.txt`) | 0 | A–G passed, 07:31:25–35 KST; no SKIP, failure or timeout |
+| `bash prototype/run_tests.sh` | Me, independently | 0 | 130 tests OK in 28.7 s |
+| `bash walkthroughs/run.sh` | Me, independently | 0 | A–G passed, 09:10:42–53 KST (see disclosure above) |
+| Round 4 code (`git archive ebbcaa8`): `run.py --reset`, then `--backup` | Me, in scratch | 0 | Round 4 backs up its own database |
+| Round 5 `run.py --backup` on that same Round 4 database | Me, in scratch | **1** | `백업에 필요한 테이블이 없습니다. import_match, import_member_match` |
+| Round 5 `--restore <valid backup> --actor admin` to a missing database file | Me, in scratch | **1** | Restore refused and no destination file created; the Round 4 code allowed this |
+| Probe: import a CSV, edit the household mobile, then dry-run and commit the same bytes | Me, in scratch | 0 | Dry run reported `수정: 1`, and commit wrote the file's old mobile back over the later correction |
+| Probe: restore a backup after `ALTER TABLE schedule DROP COLUMN title` | Me, in scratch | 0 | `restore_database` accepted it and replaced the destination |
+
+I deleted all scratch files.
 
 ## Findings, in severity order
 
-1. **P1 regression (K22, K19, DoD 4): editing only the memo changes the stored payer.**
-   - **Code:** `services.py` `update_ledger` blanks `payer_name` when `payer_defaulted` is set. The form at `web.py:1449` also sends a blank payer for defaulted rows. `ledger_values` (`services.py:658`) then fills the payer from the household head's *current* name.
-   - **Repro:** I added an income row with a blank payer, which defaulted to `김하늘`. I renamed the head member, then edited only the memo. The payer became `가상새이름`.
-   - **Baseline:** At `d56ceb6` the column did not exist and the payer was preserved.
-   - **Impact:** Ledger provenance changes silently, and that history feeds 기부금영수증 issuance.
+1. **P1 regression · K01 · The Round 5 backup command fails on an unchanged Round 4 database.**
+   - Cause: `maintenance.py:27-33`. `validate_snapshot` now requires every table in the current schema (`db.REQUIRED_TABLES`, `db.py:308`). That set includes the two import tables added in Round 5, and the check runs on the snapshot before any migration.
+   - Impact: the documented upgrade path is to back up first. Using the new launcher, that step now fails (reproduced above).
+   - A related effect: `restore_database` validates before `db.init(copy)`, so a schema-4 backup can no longer be restored directly. `ADMIN_GUIDE.md:28` now tells operators to upgrade a copy first. That documents the change but does not fix it.
+   - Fix: check required tables against the snapshot's own schema version, and add a test that uses a real schema-4 fixture.
 
-2. **P1 regression (K01, K07, DoD 3 and 7): every signed-in read now needs the write lock.**
-   - **Code:** `auth.py:154` `session_user` runs `UPDATE session … RETURNING` inside `db.atomic`, which issues `BEGIN IMMEDIATE`.
-   - **Repro:** While a second connection held `BEGIN IMMEDIATE`, the session lookup raised `database is locked`. A plain read on the same connection returned 25 households.
-   - **Impact:** Search and print pages become unavailable during any routine write. Before Round 4 there was no session lookup, and these reads succeeded.
+2. **P1 regression · K01 · Recovery to a missing database is refused.**
+   - Cause: `maintenance.py:67` requires the current database file to exist. Admin authentication then reads that file (`restore_over_current`, lines 89–91).
+   - Impact: Round 4 restored to a fresh destination. Round 5 exits 1 when the database file has been lost. Requiring an admin on restore was a deliberate Round 4 fix (`test_restore_requires_admin_actor`), but it left no authenticated way to recover from total loss.
+   - Fix: authenticate against the admin account stored in the backup, or require an explicit offline recovery step. Test it starting from an empty destination.
 
-3. **P1 regression (K01, DoD 4): a failed `--reset` destroys the database and leaves no account.**
-   - **Code:** `run.py:17–46` deletes the file (`path.unlink()`) before checking the administrator password.
-   - **Repro:** I ran a reset with `KUMGANG_ADMIN_PASSWORD=x`. It raised `비밀번호는 10자 이상이어야 합니다.` Afterwards the schedule table had 0 rows (5 before) and there were 0 users.
-   - **Impact:** An operator mistake leaves an empty database with no administrator.
+3. **P1 · K01, K04 · Re-importing the same file undoes later corrections.**
+   - Cause: `transfer.py:506-525`. When a file's digest has been seen before, the stored mapping picks the target household, but the row's values are compared against current data. Any later edit therefore shows as `수정`, and confirming writes the old values back.
+   - Reproduced above: the mobile number went from `010-0000-2222` back to `010-0000-1111`.
+   - This contradicts `MIGRATION_NOTE.md:37`, which says previously applied rows show `변경 없음`. `test_import_commit_reconciles_counts_and_is_idempotent` only re-imports when nothing changed in between.
+   - Severity: I rate this P1, while the peer review ranked finding 3 (backup) higher. It is a defect in a new feature rather than a regression, but it destroys data.
 
-4. **P1 (K19, DoD 2 and 4): the receipt confirmation is not tied to amounts or payer values.**
-   - **Code:** `receipt_review_token` (`services.py:911`) signs the household, year, ledger IDs, donor name and user, but not amounts or payers. The `db.py:297` migration sets `payer_defaulted = 0` on legacy rows, so a legacy row whose payer was filled in automatically is treated as reviewed.
-   - **Evidence:** I confirmed this by reading the code. The peer's two-step repro (a 25,000원 donation reviewed, the row edited, a 51,000원 receipt issued) is consistent with that code.
+4. **P1 · K01, K04, K05 · An import can overwrite unrelated households.**
+   - Cause: `transfer.py:523-524` matches a household on `chukwon_no` alone. A file exported from another workspace whose numbers overlap is classified as an ordinary `수정` and renames records in place.
+   - The audit record does not identify which records changed. `transfer.py:640-645` stores counts and the file hash only, while `household_numbers` is computed and then shown in the UI without being audited.
+   - I confirmed this from the code. The peer review reproduced it end to end.
 
-5. **P1 (K01, DoD 3): an upgraded database keeps its old file mode.**
-   - **Code:** `run.py:31` applies `0600` only when it creates a new file. No code sets the mode on an existing database, which now holds password hashes and the receipt-review secret.
-   - **Evidence:** A search for `chmod` matches only the snapshot paths in `maintenance.py:45` and `:71`.
+5. **P1 · K01, K02, K03 · Restore accepts structurally incomplete backups.**
+   - Cause: `validate_snapshot` checks only that tables exist, not their columns. My probe with `schedule.title` dropped was accepted. The peer review found that the calendar then crashes (`web.py:1125`).
+   - `test_restore_refuses_snapshot_missing_table_without_touching_destination` only covers a missing table.
 
-6. **P1 (K01, DoD 4): restore accepts a backup with missing tables.**
-   - **Code:** `maintenance.py` validation checks SQLite integrity, the seed marker, foreign keys and the audit chain. It does not check for a required table set, so `db.init` recreates missing tables empty.
-   - **Evidence:** Confirmed by code inspection. The peer's missing-`schedule` repro matches.
+6. **P1 · Deliverable 7 · The ZIP is stale.**
+   - `kumgang-deliverables.zip` was built at 07:28:07, before the 07:31 driver run.
+   - It has 14 screenshots and no G captures. Its archived `a_household.png` and `c_closed.png` differ by hash from the current files.
+   - `walkthroughs/REPORT.md:13,19` still says the G captures are "드라이버 캡처 대기" (waiting for the driver).
 
-7. **P1 (DoD 6, deliverable 7): `run_tests.sh` depends on research material that the release must exclude.**
-   - **Repro:** My first scratch copy excluded `work/`. `bash prototype/run_tests.sh` exited 1 with 12 `test_notes_cover_each_tutorial` failures, and the unit/API tests never started.
-   - **Peer:** The peer separately showed that excluding the vendor frames under `docs/evidence/` fails `check_evidence.py:54`.
-   - **Impact:** The packaged suites cannot pass as currently written.
+7. **P2 · K05 · The member export cannot always be re-imported.**
+   - Cause: `transfer.py:383` limits relationships to the `RELATIONS` list. `services.py:239` accepts any relationship text up to 40 characters.
+   - Impact: a family member saved with a valid relationship such as `외손녀` is exported, then rejected by its own CSV dry run.
 
-8. **P1, owner-only, not reproduced by me (`driver.py:111`, `:286`, `:391`).** The peer reports that the tie-break can accept completion despite a regression and with no package. I did not run that fixture. The owner should check it.
+8. **P2 · DoD 6, owner-only · The completion gate has gaps.**
+   - On a persistent split, `driver.py:293-294` selects the Opus review without checking whether the other review reported a regression.
+   - The completion path has no check that the package is present and current.
+   - Only the owner may change the driver. Recorded for the owner.
 
-9. **P3 (deliverable 3): the report is out of date.** `walkthroughs/REPORT.md:16` still says Round 4 driver validation is pending, but the driver log shows A–F passed.
-
-## Test evidence
-
-| Command | Who ran it | Exit | Result |
-|---|---|---:|---|
-| `bash prototype/run_tests.sh` | Driver (`STATE/logs/iter04_unit_api_tests.txt`) | 0 | 97 tests OK |
-| `bash walkthroughs/run.sh` | Driver (`STATE/logs/iter04_walkthrough_tests.txt`) | 0 | A–F passed, 21:39:27–35 KST |
-| `bash prototype/run_tests.sh` | Me, full scratch copy | 0 | 4 evidence checks OK, 97 tests OK |
-| `bash walkthroughs/run.sh` | Me, scratch copy | 0 | A–F passed, 23:01:57–02:05 KST. Browser runs worked in my sandbox. |
-| `bash prototype/run_tests.sh` | Me, scratch copy without `work/` | 1 | 12 evidence failures (finding 7) |
-| Python probes for the payer, lock and reset paths | Me | 0 | Findings 1–3 reproduced |
-| `ls kumgang-deliverables.zip` | Me | 2 | Archive absent |
-
-**Screenshots.** I opened `f_denied.png` and `d_receipt_preview.png`. `f_denied.png` shows 조회 user `viewer` on the 접근 제한 page with "이 작업을 할 권한이 없습니다." `d_receipt_preview.png` shows receipt 2026-0001 for 김하늘: 시주금 80,000원, the masked 주민등록번호 `******-*******`, the amount in words 금 팔만원정, and the (직인) placeholder. Both use original layouts and fictional data.
-
-## Workflow matrix check
-
-- The matrix has exactly one row for each of K01–K26: 21 IN-PROGRESS, 5 TODO (K11, K17, K18, K21, K26) and 0 VERIFIED.
-- Scenarios A–F cover only the scripted paths. They leave open the variants, correction paths and **Manual** automations recorded in each row. I agree with the peer's per-ID gap table.
-- No row qualifies for promotion this round.
+**Security:** I found no new problems in the Round 5 diff. SQL is parameterized. Import cells are escaped and spreadsheet formulas are neutralized (`test_export_neutralizes_formula_cells`). Import and export are role-gated (`test_import_and_export_role_gates`). The SMS module has no network clients.
 
 ## Definition of Done grades
 
-| Item | Grade | Evidence |
-|---|---|---|
-| 1. Full workflow parity | Unmet | No VERIFIED rows, 5 TODO workflows, variants open |
-| 2. Eliminate copy-paste | Partial | Intake-to-ledger and group handoffs work. Payer provenance regressed (findings 1 and 4). Import reconciliation is absent. |
-| 3. Access and audit | Partial | scrypt passwords, hashed sessions, server-side roles and audit chain all tested, and F shows the denied path. Findings 2 and 5 remain. |
-| 4. Data reliability | Partial | Rollback, slot locking and backup round trip pass. Findings 1, 3 and 6 remain. CSV/Excel import and export and failed-import recovery are absent. |
-| 5. Operator experience and release | Partial | Korean UI, keyboard flow and receipt preview are in place. Accounting forms, admin and user guides, the ZIP and a clean install are missing. |
-| 6. Verification and security | Unmet | Suites pass on the tree only (finding 7). The package has not been reviewed. Coverage is trace-only, and `maintenance.py` is at 18% per the peer. |
-| 7. Scale | Unmet | No 10,000-member benchmark |
+| # | Item | Grade | Evidence |
+| --- | --- | --- | --- |
+| 1 | Full workflow parity | Unmet | K01–K26 each appear exactly once in the matrix: 21 IN-PROGRESS, 5 TODO (K11, K17, K18, K21, K26), 0 VERIFIED. |
+| 2 | Eliminate copy-paste | Partial | B links payment to ledger, D links a 시주 line to the receipt, G imports with ambiguity review. Most rows marked **Manual** are still open, and import identity matching is unsafe (findings 3–4). |
+| 3 | Access and audit | Partial | Scrypt password hashes, sessions, server-enforced roles and the audit hash chain pass their tests, and F shows sign-in, denial and the audit log. Import audit entries do not identify the records they changed. |
+| 4 | Data reliability | Fail | Findings 1–5 and 7. Operational-record import and confirmed legacy formats are still open. |
+| 5 | Operator experience and release | Partial | Korean UI with Alt shortcuts (visible in the G screenshots), receipt preview and history, guides and one-command setup are present. Print variants, the donor statement, accounting forms and a current ZIP are missing. |
+| 6 | Verification and security | Partial | Both suites pass. There is no maintained risk-based coverage target, and the release gate is open. |
+| 7 | Scale | Met (per peer measurement; I did not re-run it) | `docs/BENCHMARK.md` documents 10,000 fictional members. Search p95 is about 83 ms and intake p95 about 7 ms (300 ms limit each), the monthly report about 242 ms (1,000 ms limit) and XLSX export about 574 ms (5,000 ms limit). |
+
+## Walkthrough evidence
+
+There are no VERIFIED rows to confirm. I opened both G screenshots:
+- `g_dryrun.png` shows one fictional row in `검토 필요` with a choice selector.
+- `g_reconciled.png` shows households going from 27 to 28 and family records from 67 to 68, expected equal to actual, with the changed number 000028.
+
+Scenario G is real evidence for K01, K04 and K05 import. It is not evidence for K23 ledger export, because the G download is the member workbook.
 
 ## Proposed matrix and checklist updates
 
-- **Matrix header:** record the Round 4 driver run and my reviewer run (both exit 0). Keep every status unchanged.
-- **K22 and K19:** add the payer-drift regression and the receipt confirmation's missing amount and payer values as open items.
-- **K01 and K07:** add the session write lock, the failed-reset data loss, the incomplete-snapshot restore and the upgrade file mode as open items. Move F scenario evidence from "pending" to "captured Round 4".
-- **Checklist (P15):** mark backup/restore IN-PROGRESS with these defects.
-- **Checklist (D6/D7):** record that the suites depend on files the release must exclude.
-- **Checklist (WT-f):** refresh `walkthroughs/REPORT.md`.
+- Cite the Round 5 driver run (2026-11-23 07:31:25–35 KST, exit 0) for the A–G screenshots.
+- Mark G as captured under K01, K04 and K05. Remove G as ledger-export evidence from K23.
+- Attach findings 1, 2 and 5 to K01 (K02 and K03 for finding 5), findings 3 and 4 to K01, K04 and K05, and finding 7 to K05.
+- Keep every row's status as it is. None can be promoted.
+- Checklist:
+  - The six Round 4 findings are fixed in the scope of their named tests.
+  - Restore (G8) stays partial because of findings 1, 2 and 5.
+  - Mark the package (D7) stale.
+  - Mark Scale (DoD 7) met.
+  - The driver gap (G12) stays open for the owner.
 
 ## Codex Sol evidence (FAIL)
 
-# Round 4 review · reconciliation attempt 2
+# Round 5 independent review · Reconciliation attempt 2
 
 
 
 
 
-The required suites passed in the driver run. An independent comparison against the Round 3 baseline found that an ordinary ledger edit can silently change the stored payer after a household’s 대주 changes. I reproduced the change through the Round 4 HTTP handler as well. The regression forces the round verdict.
 
-The local `t3code` review skill was unavailable. I used the independent procedure, reviewed the Round 4 diff and prior-round review, and checked the current workflow map against the local public-source notes. I used scratch copies and fictional databases. The worktree status was identical before and after the review. The reviewer assignment remains as recorded by the owner in both files. [GOAL.md](/workspace/kumgang/GOAL.md:49) · [STATE/PLAN.md](/workspace/kumgang/STATE/PLAN.md:5)
+
+Both required suites passed. I independently reproduced a backup and restore regression against Round 4. I also found that a CSV import can overwrite the head of an existing household without showing the operator whose record will change. The release ZIP passed clean initialization and unit/API testing, but predates the Round 5 browser run and omits both scenario G screenshots.
+
+The local `t3code` review skill was unavailable. I used the independent procedure, reviewed the Round 5 diff and surrounding code against `ebbcaa8`, and used scratch copies for testing. I made no tracked edits. The owner’s reviewer assignment is present in both governing files. [GOAL.md](/workspace/kumgang/GOAL.md:49) · [STATE/PLAN.md](/workspace/kumgang/STATE/PLAN.md:5)
 
 ## Findings
 
-1. **High · K22/K19 · A memo edit silently reassigns the stored payer.** Create a 시주 entry with the payer field blank, change the linked household’s 대주, then edit only the memo. The Round 3 baseline retained `가상기존대주`. Round 4 replaced it with `가상변경대주`. The HTTP form cleared the displayed payer and returned 303 after saving the new attribution. The ledger report and later donor reconciliation now use a name the operator never chose for that transaction. Preserve the recorded value and its defaulted provenance on unrelated edits. [Ledger update](/workspace/kumgang/prototype/kumgang/services.py:706) · [Ledger edit form](/workspace/kumgang/prototype/kumgang/web.py:1449)
-2. **High · DoD 6 and deliverable 7 · The owner-only completion gate still permits an unresolved regression or missing package.** On a persistent disagreement the driver selects the Opus result, then grades that selected verdict against the driver suites and matrix. A regression reported by the other valid reviewer can remain in the merged findings without forcing failure. The gate also has no ZIP or clean-install check. The current matrix still blocks completion. [Review selection and merge](/workspace/kumgang/driver.py:286) · [Completion gate](/workspace/kumgang/driver.py:111)
-3. **Medium · K19/K20 · Receipt confirmation survives a change to the reviewed transaction.** I opened a mismatch review for 25,000원, used the normal ledger edit to change that same row to 26,000원, then submitted the original confirmation. The handler returned 303 and stored a 26,000원 receipt. The confirmation authenticates the selected IDs, household, year, donor name and operator. It needs to bind the reviewed transaction values as well. Earlier rows also lack reliable payer-default provenance after upgrade. [Issue check](/workspace/kumgang/prototype/kumgang/services.py:853) · [Confirmation payload](/workspace/kumgang/prototype/kumgang/services.py:911) · [Migration](/workspace/kumgang/prototype/kumgang/db.py:297)
-4. **Medium · K04/K12/K25 · A stale review can authorize changed contact data.** I opened a flagged household as a clerk, changed its mobile number through another session, then submitted the original 확인 form. Both writes returned 303, and the replacement number became eligible for the outbox. The confirmation carries no snapshot of the reviewed fields. Bind it to the saved consent, address and contact values shown to the operator. [Confirmation form](/workspace/kumgang/prototype/kumgang/web.py:530) · [Confirmation handler](/workspace/kumgang/prototype/kumgang/web.py:562)
-5. **Medium · K01 and DoD 3 · An upgraded database can retain group or other read access after credentials are added.** A fictional Round 3 SQLite file with mode `0644` upgraded to schema 4 and gained a password hash while retaining mode `0644`. The `0600` creation path applies only to new files. Harden or reject overly permissive existing files before adding credential and audit data. [Database preparation](/workspace/kumgang/prototype/run.py:17)
-6. **Medium · K01 and DoD 3–4 · Restore discards later audit history and records no operator.** I backed up a fictional database, recorded an administrative account creation, then restored the backup. The later event disappeared, the restore row had a null actor, and the chain verifier reported success. The application-level triggers protect rows from ordinary updates and deletes, while full-file replacement can also replace the chain. Preserve a protected pre-restore audit record and chain head, and identify the restoring operator. [Restore implementation](/workspace/kumgang/prototype/kumgang/maintenance.py:49) · [Audit verification](/workspace/kumgang/prototype/kumgang/auth.py:255)
-7. **Low · DoD 3/5 · Failed sign-in persists the attempted identifier verbatim.** A fictional string entered in the 아이디 field was retained in the failure audit row after HTTP 401. An operator who enters a password in the wrong field can leave it in both the audit trail and the login-attempt table. Minimize retained login input while preserving rate limiting. [Sign-in handling](/workspace/kumgang/prototype/kumgang/auth.py:171)
-8. **Low · DoD 5 and deliverable 3 · Error and evidence reporting need correction.** An authenticated request for a nonexistent screen now returns 403 and appends `access.denied`. The baseline returned a Korean 404. The walkthrough report still awaits Round 4 capture and attributes the current A–E images to Round 3. The migration note also lists all backup recovery as pending even though prototype SQLite backup and restore now have passing tests. [Route dispatch](/workspace/kumgang/prototype/kumgang/web.py:1847) · [Walkthrough report](/workspace/kumgang/walkthroughs/REPORT.md:12) · [Migration note](/workspace/kumgang/docs/MIGRATION_NOTE.md:27)
+1. **High · K01 · Round 5 cannot back up or restore an intact Round 4 database.** I created a fictional schema 4 database with the Round 4 code and ran its backup and restore commands successfully. On copies of the same database and backup, Round 5 `--backup` and `--restore … --actor admin` both exited 1 because `import_match` and `import_member_match` were missing. The restore code checks for every schema 5 table before running the migration. This blocks a pre-upgrade backup with the current launcher and recovery of a valid schema 4 snapshot onto a schema 4 destination. The rejected database retained its 65 fictional members. The missing-table test covers a damaged current snapshot. A valid prior-version fixture is also needed. [Snapshot validation](/workspace/kumgang/prototype/kumgang/maintenance.py:27) · [Restore order](/workspace/kumgang/prototype/kumgang/maintenance.py:77) · [Current test](/workspace/kumgang/prototype/tests/test_round5.py:218)
+
+2. **High · K01/K04/K05 · An import can overwrite an unrelated household on a number collision.** Through the production HTTP handler, I uploaded a fictional CSV whose `000001` belonged to a different household. The preview offered `확정` and classified the row as `수정` without displaying the existing head or offering a match choice. Confirming returned HTTP 200, replaced the current head’s name in place, and left the existing ledger entry linked to that household. The importer treats a supplied 축원번호 as sufficient identity, and its review renders the incoming head and target number only. The audit records the file digest and counts, which did not identify the renamed household or the changed fields. [Number matching](/workspace/kumgang/prototype/kumgang/transfer.py:519) · [Review screen](/workspace/kumgang/prototype/kumgang/web.py:1641) · [Import audit](/workspace/kumgang/prototype/kumgang/transfer.py:645)
+
+3. **Medium · K05 · A valid family relationship can block reimport of the app’s own export.** I saved a fictional family member with `외손녀`, a value accepted by the normal family editor and service. I exported the member list as CSV and XLSX and uploaded both files through the admin import route. Each showed `관계 값을 확인해 주세요.` and withheld confirmation. The application accepts free-text relationships while the importer enforces a fixed vocabulary. One supported family record can therefore block a full-file migration. [Family save](/workspace/kumgang/prototype/kumgang/services.py:227) · [Import validation](/workspace/kumgang/prototype/kumgang/transfer.py:381)
+
+4. **Medium · DoD 5/6 and deliverables 3/7 · The ZIP and walkthrough report are stale.** The 49-entry archive has a valid CRC and manifest. Its matrix references `g_dryrun.png` and `g_reconciled.png`, both absent from the ZIP. All 14 packaged A–F images and `output.log` differ from the current files. The packager permits G to be absent, and the release evidence checks validate listed files without requiring the matrix’s screenshot targets. The current report still calls G pending. I opened all 16 workspace PNGs. The timestamps visible in C and F are around 09:10 KST, while the designated driver log records 07:31 KST. The images show the expected outcomes, but the exact captures need to be archived with the log from their run. [Packaging rules](/workspace/kumgang/tools/package.sh:30) · [Release checks](/workspace/kumgang/prototype/tests/check_evidence.py:98) · [Walkthrough report](/workspace/kumgang/walkthroughs/REPORT.md:17) · [Driver log](/workspace/kumgang/STATE/logs/iter05_walkthrough_tests.txt)
 
 ## Independent verification
 
-| Runner and command | Exit | Result |
+| Command or check | Exit | Result |
 | --- | ---: | --- |
-| Reviewer · `PYTHONDONTWRITEBYTECODE=1 nice -n 10 bash prototype/run_tests.sh` | 0 | Four evidence checks and 97 unit/API tests passed. The fixtures used the production HTTP handler through in-process byte streams after the sandbox denied TCP. |
-| Reviewer · `PYTHONDONTWRITEBYTECODE=1 timeout 600 bash walkthroughs/run.sh` | 77 | The sandbox denied local socket creation before Chromium. The runner reported A–F unavailable. A separate `KUMGANG_PYTHON=/usr/bin/python3 bash walkthroughs/run.sh` check returned 77 with the missing Playwright explanation. |
-| Driver · `bash prototype/run_tests.sh` | 0 | Four evidence checks and 97 unit/API tests passed. [Driver unit/API log](/workspace/kumgang/STATE/logs/iter04_unit_api_tests.txt) |
-| Driver · `bash walkthroughs/run.sh` | 0 | A–F passed at 21:39:27–35 KST on 2026-11-22, with no driver skips, failures or timeouts. This is the browser run used for the verdict. [Driver walkthrough log](/workspace/kumgang/STATE/logs/iter04_walkthrough_tests.txt) |
-| Reviewer · `PYTHONDONTWRITEBYTECODE=1 nice -n 10 python3 -m trace --count --missing --summary --coverdir coverage --ignore-dir /usr/lib:/usr/local/lib:/workspace/venv --module unittest discover -s prototype/tests -p 'test_*.py'` | 0 | 97 passed. Measured lines were services 94%, web 95%, auth 91%, DB 98%, seed 100%, maintenance 18% and launcher 36%. This measurement covers the unit/API process. |
-| Reviewer · scratch Python diagnostics against `d56ceb6` and Round 4 | 0 | Recorded the payer regression, stale receipt and household confirmations, legacy file mode, audit loss on restore, login input retention and missing-route response. |
-| Reviewer · `node --check prototype/kumgang/static/app.js`, `bash -n walkthroughs/run.sh`, scoped `git diff --check` | 0 each | Syntax and whitespace checks passed for the reviewed app, evidence and walkthrough paths. |
+| `bash prototype/run_tests.sh` in the source scratch copy | 0 | 4 evidence checks and 130 unit/API tests passed. HTTP tests used the production handler with in-process byte streams. The first scratch invocation exited 1 because I omitted the `work/notes` reference. It passed after I restored that reference in the scratch copy. |
+| `bash walkthroughs/run.sh` in the source scratch copy | 77 | Local TCP binding was denied before browser startup. All seven scenarios reported the environment skip. |
+| Driver `bash prototype/run_tests.sh` and `bash walkthroughs/run.sh` | 0 and 0 | The driver ran both suites. Its unit/API log records 130 tests passed. Its Chromium log records A–G passing at 07:31:25–35 KST, with zero failures or skips. [Unit/API log](/workspace/kumgang/STATE/logs/iter05_unit_api_tests.txt) · [Browser log](/workspace/kumgang/STATE/logs/iter05_walkthrough_tests.txt) |
+| `unzip -tq kumgang-deliverables.zip`, then extraction into a fresh directory | 0 | All 49 entries passed CRC. I independently recomputed every manifest hash, including the packaged screenshots. |
+| Clean extraction `python3 prototype/run.py --reset --check --port 0` with a generated admin password, then `bash prototype/run_tests.sh` | 0 and 0 | First-run database initialization passed. The extracted artifact passed 3 release evidence checks and 130 unit/API tests. Packaged Chromium execution remains unverified. |
+| `nice -n 10 python3 -m trace --count --missing --summary --coverdir trace --ignore-dir /usr/lib:/usr/local/lib:/workspace/venv --module unittest discover -s prototype/tests -p 'test_*.py'` | 0 | 130 passed. Measured statement coverage was auth 91%, database 93%, maintenance 88%, services 94%, transfer 90%, web 95%, launcher 36%. The trace excludes CLI subprocess execution. |
+| `nice -n 10 python3 prototype/bench/bench.py --members 10000 --seed 20261122 --db <new-scratch-db>` | 0 | Seeded 10,000 members, 3,999 households, 1,339 영가, 2,007 registrations, 2,002 payments and 6,790 ledger records. Search p95 was 67.72 ms against 300 ms. Intake p95 was 5.93 ms against 300 ms. Monthly reporting took 171.31 ms against 1,000 ms and XLSX export took 448.32 ms against 5,000 ms. Linux x86_64, 8 CPUs, Python 3.13.5, SQLite 3.46.1. [Benchmark method](/workspace/kumgang/docs/BENCHMARK.md) |
+| Credential-pattern scans of committed application paths, current source and ZIP, plus scoped `git diff --check` | 1 / no matches, ZIP scan clean, diff 0 | No matching credentials or private keys. ZIP inspection found no vendor media or source tree, dependency caches, backups, or live databases. The unscoped diff check found trailing whitespace on the existing driver-owned loop log change. [LOOP_LOG.md](/workspace/kumgang/LOOP_LOG.md:81) |
 
-The suite exercised anonymous and role-denied direct requests, permitted clerk writes, role-change session invalidation, audit rollback, cross-origin write rejection and stored HTML escaping. I also reviewed bound SQL parameters and checked that fictional search text with an apostrophe or HTML markup was rendered escaped. The repository scan found no common credential patterns in the reviewed app and docs. The app uses its own HTML/CSS and fictional seed data, and the SMS workflow writes only to the local outbox. Vendor-derived reference stills are under `docs/evidence/`. The ZIP was unavailable for inspection. [HTTP tests](/workspace/kumgang/prototype/tests/test_round4.py) · [Seed data](/workspace/kumgang/prototype/kumgang/seed.py) · [Evidence index](/workspace/kumgang/docs/EVIDENCE_INDEX.md:3)
+The code review and passing tests covered salted scrypt hashes, hashed expiring sessions, role-change invalidation, direct-request denial, append-only audit checks, parameter-bound application queries, escaped upload/HTML output, local Host and Origin checks, and spreadsheet formula handling. I used fictional fixtures and local sources throughout. [Authorization tests](/workspace/kumgang/prototype/tests/test_round4.py:290) · [Transfer security tests](/workspace/kumgang/prototype/tests/test_round5.py:554)
 
-## Walkthrough and parity evidence
+## Workflow and matrix evidence
 
-I read the A–F scripts and opened all 14 original linked captures. The scripts use the normal application forms and verify outcomes after submission.
+The current map and matrix match one-for-one across K01–K26. The matrix has **21 IN-PROGRESS, 5 TODO, and zero VERIFIED**. I checked all 17 workflows explicitly marked for manual automation in the map, plus the linked search, print and outbox handoffs. The implementation and evidence below warrant keeping every row at its current status. [Workflow map](/workspace/vendor-hunt/workflow-maps/KUMGANG_WORKFLOWS.md) · [Public source notes](/workspace/vendor-hunt/workflow-maps/PUBLIC_SOURCES_KUMGANG.md) · [PARITY_MATRIX.md](/workspace/kumgang/PARITY_MATRIX.md)
 
-| Scenario | Evidence confirmed |
+| ID | Exercised scope and remaining evidence |
 | --- | --- |
-| A · K04–K06, K25 | Keyboard focus, Tab and Enter, unchecked address/consent defaults, a saved household and spouse, and a saved 영가 with 성별 `여` and its named 복위. [Household](/workspace/kumgang/walkthroughs/screenshots/a_household.png) · [Family](/workspace/kumgang/walkthroughs/screenshots/a_family.png) · [영가](/workspace/kumgang/walkthroughs/screenshots/a_spirit.png) |
-| B · K15–K16 | Position 2, an initial 30,000원 and outstanding 70,000원, followed by zero outstanding and both payments in the 인등 account. [Intake](/workspace/kumgang/walkthroughs/screenshots/b_intake.png) · [Posted payments](/workspace/kumgang/walkthroughs/screenshots/b_paid.png) |
-| C · K22–K24 | 130,000원 income, 57,000원 expense and 73,000원 net, followed by daily close and an asserted 422 on reopening a closed entry for edit. [Ledger](/workspace/kumgang/walkthroughs/screenshots/c_ledger.png) · [Daily close](/workspace/kumgang/walkthroughs/screenshots/c_closed.png) |
-| D · K19–K20 | Excluded prayer and 인등 fees, issued the 80,000원 시주 receipt, and verified the masked identifier, 직인 placeholder, Korean amount and history row. Evidence reaches HTML preview and history. [Receipt](/workspace/kumgang/walkthroughs/screenshots/d_receipt_preview.png) · [History](/workspace/kumgang/walkthroughs/screenshots/d_receipt_history.png) |
-| E · K12 | Full-household 축원문 preview with head and family contents and retained scope and form on return. [Print setup](/workspace/kumgang/walkthroughs/screenshots/e_print_hub.png) · [Preview](/workspace/kumgang/walkthroughs/screenshots/e_chukwon_preview.png) |
-| F · K01, K22 | Real browser login, a viewer’s ledger save denied with 403, and an administrator’s audit view showing the denied action and both sign-ins. [Login](/workspace/kumgang/walkthroughs/screenshots/f_login.png) · [Denial](/workspace/kumgang/walkthroughs/screenshots/f_denied.png) · [Audit](/workspace/kumgang/walkthroughs/screenshots/f_audit.png) |
+| K01 | F exercises sign-in, a denied direct write and the audit view. G exercises member import and XLSX download. Prior-schema recovery, exit backup, offline support preparation and linked operational migration remain open. |
+| K02 | Dashboard schedule and solar birthday count have tests. Lunar/solar and 일진 views, month/year/decade/오늘 navigation, expiry intervals and birthday/expiry outbox handoffs need browser coverage. |
+| K03 | Schedule add/edit/delete is tested. Linked event reminder drafts, correction without re-entry and ritual schedule print remain open. |
+| K04 | A saves a household and proves unchecked consent defaults. HTTP covers stale flag confirmation and deletion guards. Address lookup/paperwork reuse, workplace and region fields, archive/restore, and browser correction remain open. G does not exercise the number collision. |
+| K05 | A saves a linked spouse. G adds a household with a head. Family contact/date defaults, 불명, notes, continued entry, counts and safe CSV/XLSX reimport remain open. |
+| K06 | A saves an 영가 with the selected 복위 and gender. Sponsor carry-forward, calendar and title variants, count, date validation and browser correction remain open. |
+| K07 | Search, history links and reads during a write lock have HTTP coverage. Workplace/family-note filters, 분가, 상담메모 and browser search-to-history evidence remain open. |
+| K08 | HTTP tests cover linked memorial data and selected previews. Standalone household/person views, 영가코드, scope/sort presets, three tablet sizes and 복위별 위패, A/B 천혼문, 양면등표 sizes and orientations, 영가축원 variants and roster/mail forms remain open. |
+| K09 | Batch grouping and selected print/outbox handoffs have tests. Recurring saved queries, membership filters, group naming/counts, flag clearing, confirmed batch deletion and Excel output remain open. |
+| K10 | Birthday filtering and selected letters have HTTP coverage. Household/address and annual/calendar variants, three sort orders, editable templates, saved runs and an outbox handoff remain open. |
+| K11 | TODO. Implement linked birth-data prefill and missing-field review, year/lifetime selection, saved reading and print preview. Calculation and text rules need confirmation. |
+| K12 | E exercises full-household 축원문 preview and retained selection. Query and range/sort handoff, prayer text, living-only/combined forms, lantern and memorial variants, mail/letter/roster/dues forms, and outbox selection remain open. |
+| K13 | Household links supply context for selected print and intake paths. Individual output variants, shared participant settings, vertical numbers, 화주 and a household outbox handoff remain open. |
+| K14 | HTTP covers event creation and slot resizing. Recurring categories, term/alert/link-number defaults, ordinary versus individual lamp modes, prior-year draft, counts and reference-safe renumbering remain open. |
+| K15 | B exercises 인등 at position 2, two payments and automatic posting to the ledger. 연등/영가 cases, sponsor and automatic head handling, recurring installments, bank/payment matching and print/outbox handoffs remain open. |
+| K16 | B exercises payment history and arrears. Dedicated intake and recurring-year views, linked position navigation, paid/unpaid/part-paid roster and reception/member ranges, five sort modes and de-duplicated mail output remain open. |
+| K17 | TODO. Renew from prior expiry and test regenerated dues, date boundaries, edit/zero/cancel and audit history. |
+| K18 | TODO. Test linked 생전예수재 and 생전위패 records, lunar leap month, correction and distinct output. |
+| K19 | D issues from an eligible 시주 and checks the masked identifier, amount and seal placeholder. HTTP covers stale review and mismatched payer. Donor identity reconciliation, per-item/selected-total/all-total modes, reusable donation details, local print verification and source-confirmed forms remain open. |
+| K20 | D opens issued history. HTTP covers void and reissue. Donor statement totals, sort variants and a browser correction history remain open. |
+| K21 | TODO. The historical family-linked receipt needs donation-classification prefill and a two-copy local print test. |
+| K22 | C records income and expense. B proves payment-to-ledger posting. HTTP covers the corrected memo-only payer path. Combined operator view and an approved matched payment/invoice draft remain open. |
+| K23 | C exercises date-wide close and blocked editing. HTTP covers filtered CSV/XLSX ledger exports. G downloads a member workbook. Filtered ledger browser download, selected date/close/cancel actions, sorting and the pre-close reconciliation queue remain open. |
+| K24 | C exercises daily close. Month/year close, account maintenance and reversals, posted name/number search, balance and payment-date choices, signer presets, 계표, 결의서, 총계정원장, cash flow and budget remain open. |
+| K25 | HTTP checks eligibility and local-only outbox storage, and A checks the consent default. Source-list handoffs, permitted special targets, recipient review, templates, callback/byte count, MMS preparation and a saved outbox capture remain open. |
+| K26 | TODO. Generate a saved 49재 draft from the linked death date, with boundary checks, confirmation, correction and print evidence. The archived workflow is observed. Its 3.0 equivalent needs confirmation. |
 
-The map and matrix match exactly, one row per ID in order. All 64 named tests cited by the matrix resolve, and the linked PNGs exist. There are 21 IN-PROGRESS rows, five TODO rows and zero VERIFIED rows. All 17 explicit manual markers match across the two files. Below are the implementation and evidence gaps I checked against the map. [Workflow map](/workspace/vendor-hunt/workflow-maps/KUMGANG_WORKFLOWS.md) · [Public-source notes](/workspace/vendor-hunt/workflow-maps/PUBLIC_SOURCES_KUMGANG.md) · [Parity matrix](/workspace/kumgang/PARITY_MATRIX.md)
-
-| IDs | Remaining scope |
-| --- | --- |
-| K01–K03 | K01 needs offline support preparation, exit lifecycle and reconciled import. K02 needs lunar/solar/일진 navigation, date and expiry ranges and outbox handoffs. K03 needs a linked event reminder and schedule output. |
-| K04–K07 | K04 needs address selection, paperwork prefill, workplace/region and archive/restore. K05 needs reusable family defaults, notes, 불명, continuation, counts and personal output. K06 needs sponsor reuse, date/calendar/title rules and counts. K07 needs additional searches, 분가 and 상담메모. |
-| K08–K10 | K08 needs household/person views, 영가코드 and reusable print settings, including all tablet sizes, 복위 grouping, A/B 천혼문, lantern and 영가축원 variants, and mailing/roster outputs. K09 needs saved queries, membership filters, rename/count/clear, Excel and confirmed batch deletion. K10 needs age/range/calendar/address conditions, sorting, reusable templates and selected-recipient outbox handoff. |
-| K11–K13 | K11 needs stored birth-data prefill, missing-data review, saved annual/lifetime readings and output. K12 needs search-to-output selection, range/sort/text, prayer, lantern, memorial, mail, roster and dues variants, and SMS. K13 needs shared participant settings, individual forms, vertical numbering, 화주 and a local messaging handoff. |
-| K14–K16 | K14 needs prior-year drafts, recurring event, fee/term and numbering controls, and safe renumbering. K15 needs matching incoming payments, participant/sponsor rules, 연등/영가 location, recurring installments and print/outbox paths. K16 needs yearly/status views, position lookup, all dues statuses, ranges and sort modes, and de-duplicated mailing. |
-| K17–K18 | K17 needs expiry-based renewal, new dues, edit/zero/cancel and audit history. K18 needs both patron records, lunar leap-month handling and respective outputs. |
-| K19–K21 | K19 needs exact reconciliation, verified donor fields, per-item/selected/all-total forms, reusable details and controlled print/seal handling. K20 needs sorting, donor statement totals and correction evidence. K21 needs the linked historical 2.0 preparation and two-copy output. |
-| K22–K24 | K22 needs a matched payment or invoice draft and counterparty handling. K23 needs reconciliation before confirmation, sorting, batch correction/close and Excel. K24 needs month/year closing, 계표, 결의서, 총계정원장, account/balance/signer controls, cash flow, budget and reusable presets. |
-| K25–K26 | K25 needs all originating-list and confirmed special-target handoffs, recipient review, templates, callback, byte count and local SMS/MMS preparation. K26 needs a linked death-date draft, confirmation, correction and print. Video 03 shows the 49재 print option and fields, while the archive is evidence for automatic generation. The calculation rules remain open. [EV-024–026](/workspace/kumgang/docs/EVIDENCE_INDEX.md:32) |
+The browser scripts exercise production workflows. A saves and reopens linked family and 영가 data. B verifies the 70,000원 arrears and then zero balance before capturing the two ledger postings. C verifies changed totals and a Korean 422 after close. D issues and previews the receipt, then checks history. E checks two households in preview and returns with the selection intact. F verifies viewer denial and the audit entry. G shows one ambiguous row, creates one household and head, reconciles both counts, and reads the downloaded workbook back. [Browser assertions](/workspace/kumgang/walkthroughs/run_walkthroughs.py:128) · [A](/workspace/kumgang/walkthroughs/screenshots/a_spirit.png) · [B](/workspace/kumgang/walkthroughs/screenshots/b_intake.png) · [C](/workspace/kumgang/walkthroughs/screenshots/c_closed.png) · [D](/workspace/kumgang/walkthroughs/screenshots/d_receipt_preview.png) · [E](/workspace/kumgang/walkthroughs/screenshots/e_chukwon_preview.png) · [F](/workspace/kumgang/walkthroughs/screenshots/f_audit.png) · [G review](/workspace/kumgang/walkthroughs/screenshots/g_dryrun.png) · [G reconciliation](/workspace/kumgang/walkthroughs/screenshots/g_reconciled.png)
 
 ## Definition of Done grades
 
 | Item | Grade | Evidence |
 | --- | --- | --- |
-| 1 · Full workflow parity | IN-PROGRESS | A–F cover the named paths above. Five workflows are TODO, and every row has open variants or evidence. |
-| 2 · Eliminate copy-paste | IN-PROGRESS | Intake posts linked payments to the ledger, and group selections reach print/outbox paths. The 17 marked handoffs remain open in whole or in part. Stale approvals leave consequential changes insufficiently checked. |
-| 3 · Access and audit | PARTIAL | Salted scrypt, hashed expiring sessions, role denial and invalidation, and atomic business/audit writes passed. Upgrade file modes, login-input retention and restore accountability remain open. |
-| 4 · Data reliability | FAIL | Local SQLite backup/restore and corrupt/newer-schema rejection pass, along with transaction rollback and concurrent slot/receipt tests. The payer regression and stale confirmations affect integrity. CSV/XLSX member and operations round trips, dry run, reconciliation and failed-import rollback are absent. Vendor legacy formats remain unconfirmed. |
-| 5 · Operator experience and release | PARTIAL | Korean UI, selected keyboard paths, original HTML previews and receipt history are present. Mapped outputs, broader keyboard evidence, an installer or one-command deploy, guides and clean installation remain open. |
-| 6 · Verification and security | PARTIAL | Both required suites passed via the evidence above. There is a proposed 80% line target for services/auth and a reviewer measurement. An adopted risk-based target, coverage of maintenance/launcher subprocesses, package scan and completion-gate correction remain open. |
-| 7 · Scale | TODO | No reproducible 10,000-member linked seed, environment, thresholds or measurements for search, write/intake and reporting/export. |
+| 1. Full workflow parity | **PARTIAL** | Complete 26-ID matrix inventory and seven passing scripted slices. Five workflows remain TODO and the remaining 21 have open paths or variants. |
+| 2. Eliminate copy-paste | **FAIL** | Linked intake-to-ledger posting, selected print context and G’s ambiguous-name review work. The explicit-number import bypasses meaningful identity review, and the mapped manual handoffs above remain open. |
+| 3. Access and audit | **PARTIAL** | Sign-in, role enforcement, session revocation, direct denial, current-schema restore actor and audit chain passed. Bulk import audit cannot identify the records and fields modified in the reproduced overwrite. |
+| 4. Data reliability | **FAIL** | Current-schema backup/restore, signed dry run, rollback and count reconciliation passed. Valid prior-schema recovery regressed, a number collision can overwrite a linked household, and a normal family value can block reimport. Operational CSV/XLSX import and vendor format validation remain open. The migration note records the unavailable authorized export and schema. [Migration note](/workspace/kumgang/docs/MIGRATION_NOTE.md) |
+| 5. Operator experience and release | **PARTIAL** | Korean UI, keyboard checks in A, local logs, original previews, receipt history, and admin/operator guides are present. The ZIP’s clean initialization passed. Complete print outputs, further keyboard evidence, accounting forms and a current packaged browser run remain open. [Admin guide](/workspace/kumgang/docs/ADMIN_GUIDE.md) · [User guide](/workspace/kumgang/docs/USER_GUIDE.md) |
+| 6. Verification and security | **PARTIAL** | Both driver suites passed, with independent source/package unit checks and measured coverage. The risk-based coverage target is still unadopted. Release checks did not catch missing G files and the packaged browser run remains unverified. |
+| 7. Scale | **PASS** | Independent 10,000-member run met all four published thresholds using the documented production-handler benchmark. |
 
-Deliverable 1’s guide has Korean labels, public locators and evidence tags. W3 remains open for a consistent operator, inputs, saved result, output and correction account across K01–K26. Deliverable 2 is runnable and incomplete at the workflow level. Deliverable 3 has fresh original captures and logs and needs its report updated. Deliverables 4–6 exist at document scope. The migration note states the limits of the available export/schema evidence, the questions cover all 26 IDs, and the index maps 134 claims. Deliverable 7, `kumgang-deliverables.zip`, is absent. The current evidence suite requires local notes and vendor-derived stills, so clean-package verification needs a release-safe evidence check that retains the public locators. [Workflow guide](/workspace/kumgang/docs/WORKFLOW_GUIDE.md) · [Migration note](/workspace/kumgang/docs/MIGRATION_NOTE.md) · [Administrator questions](/workspace/kumgang/docs/QUESTIONS_FOR_TEMPLE_ADMIN.md) · [Evidence tests](/workspace/kumgang/prototype/tests/check_evidence.py:62)
+The workflow guide and evidence index contain Korean labels, evidence tags, and 134 indexed claims. The administrator/vendor questions cover all 26 IDs. Guide coverage remains incomplete for an operator’s role, saved result, correction and print path on every mapped workflow. [Workflow guide](/workspace/kumgang/docs/WORKFLOW_GUIDE.md) · [Evidence index](/workspace/kumgang/docs/EVIDENCE_INDEX.md) · [Administrator questions](/workspace/kumgang/docs/QUESTIONS_FOR_TEMPLE_ADMIN.md)
 
 ## Proposed matrix and checklist updates
 
-- Cite the driver’s Round 4 A–F run in the matrix header and affected rows. Replace pending F capture notes in K01/K22, describe B’s final image as the posted ledger, and keep all current row statuses. Add the payer regression to K22/K19, same-ID review invalidation and legacy provenance to K19/K20, stale confirmation to K04/K12/K25, and file mode plus audit continuity to K01.
-- Mark F2 verified for both deletion refusal cases, including HTTP 422 and retained references. Mark F7 verified using `ARCHIVE_DONE 2339`, 2,329 snapshots and 2,003 text conversions. Keep F1 owner-only and open. Mark F3–F5 in progress, specifying the controls that pass and the gaps above. [Checklist](/workspace/kumgang/STATE/CHECKLIST.md:9) · [Source index](/workspace/kumgang/sources/INDEX.md:603)
-- Refresh P13 and WT-a–e with the Round 4 results. Mark WT-g and WT-h verified for their scripted scope. Split F6 between runner portability, verified, and report provenance, open under WT-f. Split P15 between verified basic backup/restore, open audit continuity, and TODO operational import/export. Keep W3, D7, D8 and P16 open. [Checklist](/workspace/kumgang/STATE/CHECKLIST.md:52)
+- Cite the Round 5 driver run in the matrix and refresh A–F provenance after matching the archived PNGs to their run. Record G as captured for the member-import slice of K01/K04/K05. Under K23, retain the passing HTTP ledger-export tests and require its own browser download evidence.
+- Record passing regression tests for G1–G4, G6, G7 and G9 within their tested scope. Split G5 between verified stale-review handling and the unresolved provenance of records already migrated in Round 4. Split G8 between verified current-schema safeguards and the new schema 4 compatibility regression. Record G10 as verified for the clean-extraction test entry point. Keep G11 open for current walkthrough provenance and G12 with the owner.
+- Update P13, WT-a–e, WT-g and WT-i with the Round 5 driver results for their scripted scope. Mark P16 verified with the independent benchmark. Keep P15a/P15b, WT-f, W3 and D7 open. Record D8 guides as present and exercised for startup, with coverage of remaining routines still open. [Checklist](/workspace/kumgang/STATE/CHECKLIST.md)
 
 ## Must-fix
 
-- K22/K19, DoD 4: keep the stored payer on unrelated ledger edits. Add a test that edits only the memo after the head is renamed or reassigned.
-- K01/K07, DoD 3 and 7: make session lookup work during a concurrent write, for example a read-only check with best-effort throttled `last_seen` updates. Keep expiry and revocation checks, and add a lock-contention test for household search.
-- K01, DoD 4: validate reset inputs before deleting the file, or reset into a temporary file and swap it in. Add a test that a failed reset preserves the data.
-- K19–K21, DoD 2 and 4: tie the receipt confirmation to each row's amount and payer and to the donor details. Mark migrated legacy payers as needing review. Add a test where two operators edit the same row, a real pre-upgrade fixture, and browser evidence of the review.
-- K01, DoD 3 and 4: reject snapshots with missing tables before the destination is touched. Force `0600` on upgraded databases. Record the actor for CLI maintenance commands.
-- DoD 6, deliverable 7: separate the research-evidence checks from the shipped test entry point so both suites pass from a clean extraction of the ZIP. Then build the ZIP, admin guide and user guide, and record the install, both suites, coverage and a secrets scan.
-- Owner only, `driver.py`: check that the tie-break cannot accept completion with a reported regression or no package.
-- K11, K17, K18, K21, K26 and all open variants and **Manual** items, DoD 1–2: each needs named end-to-end tests and an original fictional-data screenshot before VERIFIED.
-- DoD 4: CSV/Excel round trips with dry run, ambiguous-match review, count reconciliation and rollback of a failed import.
-- DoD 7: a reproducible benchmark with 10,000 fictional members, recording the environment, thresholds and timings for search, intake and export.
-- Deliverable 3: refresh `walkthroughs/REPORT.md` with the Round 4 results.
-- **K22/K19 and DoD 4.** Preserve the original payer and its provenance on unrelated ledger edits. Add service and HTTP regressions that change the 대주, save a memo edit and assert that ledger and receipt candidate attribution remain stable.
-- **K19/K20, K04/K12/K25 and DoD 2–4.** Bind consequential confirmations to the reviewed values. Add two-operator HTTP and browser cases for same-ID ledger edits and changed household consent/contact data, asserting rejection and no receipt or outbox eligibility until re-review. Cover unresolved legacy payer provenance.
-- **K01 and DoD 3–4.** Protect pre-existing database files before credential migration, minimize failed-login input retention, and preserve audit continuity and operator attribution on restore. Test a `0644` legacy fixture, a misentered fictional identifier and restore after a later audited change.
-- **Owner only, DoD 6 and deliverable 7.** Preserve the reviewer assignments and tie-break while enforcing failure for an established regression or failed required check. Require verified package evidence before completion. Test disagreement with a reproduced regression, driver skip/timeout and a missing or invalid ZIP.
-- **K01 and DoD 4.** Implement CSV and XLSX member and operational round trips with fictional fixtures for dry run, ambiguous-match resolution, count and totals reconciliation, repeat imports and rollback.
-- **DoD 1–2.** Implement K11, K17, K18, K21 and K26. Close the open variants and all 17 manual handoffs, starting with K15 payment matching, K19 donor reconciliation and K23 pre-close reconciliation. Require a named normal-entry test, a correction-path assertion and an original outcome screenshot for each completed row.
-- **DoD 5–6 and deliverables 1, 3 and 7.** Finish W3, correct the walkthrough and migration reports, restore the missing-screen 404 with an HTTP test, and ship the installer or one-command deploy, admin and user guides, and ZIP. Verify both suites from a clean extraction using release-safe evidence checks. Scan the ZIP for vendor media, caches, secrets, backups and databases, and capture the remaining print and report outcomes.
-- **DoD 6–7.** Adopt and measure a risk-based coverage target that includes maintenance and launcher paths. Publish a reproducible benchmark for at least 10,000 fictional members with linked records, with environment, thresholds and measured results for search, intake or write, and reporting or export.
+- **K01 (regression):** Back up and restore databases from earlier schema versions using the current launcher. Add a real schema-4 fixture test for backup, restore and upgrade.
+- **K01 (regression):** Provide an authenticated recovery path when the database is missing or unusable. Test it from an empty destination, including login afterwards and continuity of the audit chain.
+- **K01, K04:** Make re-importing a file a no-op when the destination has been corrected since. Add a test that imports, edits the record, and imports the same file again.
+- **K01, K04, K05:** Refuse household-number collisions or require an explicit identity match. Show proposed field changes before confirmation, and record the affected record IDs and fields in the `import.commit` audit entry. Add a cross-workspace collision test.
+- **K01, K02, K03:** Check required columns and constraints before replacing the database on restore. Add a missing-column refusal test that confirms the destination is untouched.
+- **K05:** Accept every relationship the app can save when importing, or validate both paths the same way. Add a CSV and XLSX round-trip test with `외손녀`.
+- **Deliverable 7, DoD 5–6:** Refresh the driver captures and `walkthroughs/REPORT.md`. Rebuild `kumgang-deliverables.zip` after the final driver run with all 16 screenshots. Verify the manifest and hashes from a clean extraction and run both suites there.
+- **Owner only (DoD 6):** Make the driver refuse completion when either valid review reports a regression, or when the package is missing or stale.
+- **K11, K17, K18, K21, K26 and all IN-PROGRESS rows:** Build the open variants, correction paths and outputs listed in each row. Each needs a named passing test and an original fictional-data screenshot before it can be VERIFIED. This includes the donor-level statement (K20) and period accounting forms (K24).
+- **DoD 2 and 4:** Automate the remaining **Manual** handoffs with confirmation steps. Add CSV and XLSX import and export for operational records with reconciliation and rollback tests.
+- **DoD 5–6, deliverable 1:** Add per-ID actor, input, saved-state, output and correction notes to `docs/WORKFLOW_GUIDE.md`. Add keyboard and print-output checks, and adopt a measured risk-based coverage target.
+- **K01 / DoD 4:** Make snapshot validation schema-aware and verify migration before replacement. Add a Round 4 fixture that passes pre-upgrade backup and authorized restore, alongside current-version missing-table, corrupt, newer-schema, audit continuity and rollback tests.
+- **K01/K04/K05 / DoD 2–4:** Surface household and family identifier conflicts before commit. Show current and incoming records, require an explicit mapping decision, and audit affected record IDs and changed fields. Add CSV and XLSX HTTP tests using independent fictional registers with colliding keys and existing ledger links.
+- **K05 / DoD 4:** Align import with valid family editor values. Test export/reimport of a fixture with `외손녀` and other supported free-text relationships in both formats, including migration into a separate fictional database.
+- **DoD 5/6 / deliverables 3 and 7:** Bind all A–G screenshots and the walkthrough log/report to one successful run. Rebuild the ZIP with both G captures, require matrix screenshot targets at packaging time, and verify hashes, clean initialization, unit/API tests and browser execution from the final extracted artifact.
+- **K02–K26 / DoD 1–2 and 5:** Implement the remaining mapped paths and manual handoffs listed above. Prioritize K15 payment matching, K19/K20 donor reconciliation and statement output, K23 closing reconciliation, K24 accounting outputs, and the five TODO workflows. For each ID, require a named end-to-end scenario covering saved state, correction and applicable output, with original fictional-data captures.
+- **DoD 4/6 and deliverables 1/4:** Exercise operational CSV/XLSX import with reconciled linked counts, totals and rollback. Keep vendor formats marked unconfirmed until an authorized sample exists. Complete the per-ID workflow guide and adopt measured coverage targets for maintenance, import, authorization and launcher failure paths.

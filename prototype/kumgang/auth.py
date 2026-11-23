@@ -50,16 +50,22 @@ ROLE_POLICY = {
     ("admin_users", "GET"): (ADMIN,), ("admin_users", "POST"): (ADMIN,),
     ("admin_user", "GET"): (ADMIN,), ("admin_user", "POST"): (ADMIN,),
     ("admin_audit", "GET"): (ADMIN,),
+    ("admin_import", "GET"): (ADMIN,), ("admin_import", "POST"): (ADMIN,),
+    ("member_export", "GET"): (ADMIN, CLERK), ("ledger_export", "GET"): (ADMIN, CLERK),
     ("account_password", "GET"): ROLES, ("account_password", "POST"): ROLES,
     ("logout", "POST"): ROLES,
 }
 
 
-def password_hash(password):
+def validate_password(password):
     if len(password) < 10:
         raise RuleError("비밀번호는 10자 이상이어야 합니다.")
     if len(password) > 1024:
         raise RuleError("비밀번호는 1,024자 이하이어야 합니다.")
+
+
+def password_hash(password):
+    validate_password(password)
     salt = secrets.token_bytes(16)
     digest = hashlib.scrypt(password.encode(), salt=salt, **SCRYPT)
     return f"{HASH_PREFIX}${b64encode(salt).decode()}${b64encode(digest).decode()}"
@@ -151,45 +157,52 @@ def token_hash(token):
     return hashlib.sha256(token.encode()).hexdigest() if TOKEN.fullmatch(token) else ""
 
 
-def session_user(conn, token):
+def session_user(conn, token, *, refresh=True):
     hashed = token_hash(token)
     if not hashed:
         return None
     now = db.now()
-    with db.atomic(conn):
-        row = conn.execute("""
-            UPDATE session SET last_seen = MAX(last_seen, ?)
-            WHERE token_hash = ? AND last_seen > ? AND expires_at > ?
-              AND user_id IN (SELECT id FROM app_user WHERE active = 1)
-            RETURNING user_id
-        """, (now.isoformat(), hashed, (now - IDLE_LIMIT).isoformat(), now.isoformat())).fetchone()
-        if row:
-            return get_user(conn, row["user_id"])
-    return None
+    row = conn.execute("""
+        SELECT u.*, s.last_seen FROM session s JOIN app_user u ON u.id = s.user_id
+        WHERE s.token_hash = ? AND s.last_seen > ? AND s.expires_at > ? AND u.active = 1
+    """, (hashed, (now - IDLE_LIMIT).isoformat(), now.isoformat())).fetchone()
+    cutoff = (now - timedelta(seconds=60)).isoformat()
+    if refresh and row and row["last_seen"] < cutoff:
+        previous_timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        conn.execute("PRAGMA busy_timeout = 25")
+        try:
+            conn.execute("UPDATE session SET last_seen = ? WHERE token_hash = ? AND last_seen < ?",
+                         (now.isoformat(), hashed, cutoff))
+        except sqlite3.OperationalError as exc:
+            if (exc.sqlite_errorcode & 0xff) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
+        finally:
+            conn.execute(f"PRAGMA busy_timeout = {previous_timeout}")
+    return row
 
 
 def sign_in(conn, username, password, prior_token=""):
     username = username.strip()
-    if not USERNAME.fullmatch(username):
-        username = ""
     with db.atomic(conn):
         now = db.now()
         stamp = now.isoformat()
+        user = (conn.execute("SELECT * FROM app_user WHERE username = ?", (username,)).fetchone()
+                if USERNAME.fullmatch(username) else None)
+        attempt_key = user["username"] if user else db.login_attempt_key(conn, username)
         attempts = [datetime.fromisoformat(row["at"]) for row in conn.execute("""
             SELECT at FROM login_attempt WHERE username = ? ORDER BY at DESC LIMIT 5
-        """, (username,))]
+        """, (attempt_key,))]
         blocked = (len(attempts) == 5 and attempts[0] - attempts[-1] < LOGIN_WINDOW
                    and now - attempts[0] < LOGIN_WINDOW)
-        user = conn.execute("SELECT * FROM app_user WHERE username = ?", (username,)).fetchone()
         stored = user["pw_hash"] if user else f"{HASH_PREFIX}$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
         valid = verify_password(password, stored)
         if blocked or user is None or not user["active"] or not valid:
             if not blocked:
                 conn.execute("DELETE FROM login_attempt WHERE at <= ?", ((now - 2 * LOGIN_WINDOW).isoformat(),))
-                conn.execute("INSERT INTO login_attempt VALUES (?, ?)", (username, stamp))
-            audit(conn, None, "login.failure", "app_user", None, {"username": username})
+                conn.execute("INSERT INTO login_attempt VALUES (?, ?)", (attempt_key, stamp))
+            audit(conn, None, "login.failure", "app_user", None, {"username": user["username"] if user else "(미등록 아이디)"})
             return ""
-        conn.execute("DELETE FROM login_attempt WHERE username = ?", (username,))
+        conn.execute("DELETE FROM login_attempt WHERE username = ?", (attempt_key,))
         conn.execute("DELETE FROM session WHERE token_hash = ? OR last_seen <= ? OR expires_at <= ?",
                      (token_hash(prior_token), (now - IDLE_LIMIT).isoformat(), stamp))
         token = secrets.token_urlsafe(32)
@@ -230,26 +243,31 @@ def audit_digest(previous, row):
 
 
 def audit(conn, actor, action, entity, entity_id, detail):
-    with db.atomic(conn):
-        tail = conn.execute("SELECT id, hash FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
-        previous = tail["hash"] if tail else ""
-        row = {
-            "id": tail["id"] + 1 if tail else 1,
-            "at": db.now().isoformat(),
-            "actor_id": actor["id"] if actor else None,
-            "actor_name": actor["display_name"] if actor else "",
-            "actor_role": actor["role"] if actor else "",
-            "action": action,
-            "entity": entity,
-            "entity_id": entity_id,
-            "detail_json": canonical_json(detail),
-        }
+    row = {
+        "at": db.now().isoformat(),
+        "actor_id": actor["id"] if actor else None,
+        "actor_name": actor["display_name"] if actor else "",
+        "actor_role": actor["role"] if actor else "",
+        "action": action,
+        "entity": entity,
+        "entity_id": entity_id,
+        "detail_json": canonical_json(detail),
+    }
+    # SQLite serializes the append and tail lookup in a single write statement.
+    conn.create_function("kg_audit_digest", 2, lambda previous, number: audit_digest(previous, {**row, "id": number}))
+    try:
         conn.execute("""
             INSERT INTO audit_log (id, at, actor_id, actor_name, actor_role, action, entity, entity_id,
                 detail_json, prev_hash, hash)
-            VALUES (:id, :at, :actor_id, :actor_name, :actor_role, :action, :entity, :entity_id,
-                :detail_json, :prev_hash, :hash)
-        """, {**row, "prev_hash": previous, "hash": audit_digest(previous, row)})
+            SELECT next_id, :at, :actor_id, :actor_name, :actor_role, :action, :entity, :entity_id,
+                   :detail_json, previous, kg_audit_digest(previous, next_id)
+            FROM (
+                SELECT COALESCE(tail.id + 1, 1) AS next_id, COALESCE(tail.hash, '') AS previous
+                FROM (SELECT 1) LEFT JOIN (SELECT id, hash FROM audit_log ORDER BY id DESC LIMIT 1) tail ON 1
+            )
+        """, row)
+    finally:
+        conn.create_function("kg_audit_digest", 2, None)
 
 
 def verify_audit_chain(conn):

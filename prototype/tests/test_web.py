@@ -113,6 +113,11 @@ class WebFixture(unittest.TestCase):
         return {"Cookie": self.cookies[name]}
 
     def request(self, path, fields=None, headers=None, *, anonymous=False):
+        body = None if fields is None else urlencode(fields, doseq=True).encode()
+        status, response, content = self.request_bytes(path, body, headers, anonymous=anonymous)
+        return status, response, content.decode()
+
+    def request_bytes(self, path, body=None, headers=None, *, anonymous=False):
         headers = dict(headers or {})
         if not anonymous:
             headers.setdefault("Cookie", self.cookies["admin"])
@@ -121,13 +126,20 @@ class WebFixture(unittest.TestCase):
         else:
             client = HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
         with closing(client):
-            if fields is None:
+            if body is None:
                 client.request("GET", path, headers=headers)
             else:
-                body = urlencode(fields, doseq=True).encode()
                 client.request("POST", path, body, {"Content-Type": "application/x-www-form-urlencoded", **headers})
             result = client.getresponse()
-            return result.status, dict(result.getheaders()), result.read().decode()
+            return result.status, dict(result.getheaders()), result.read()
+
+    def upload(self, filename, data, headers=None):
+        boundary = secrets.token_hex(24)
+        body = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+                f'Content-Type: application/octet-stream\r\n\r\n').encode() + data + f'\r\n--{boundary}--\r\n'.encode()
+        status, response, content = self.request_bytes(
+            "/admin/import", body, {"Content-Type": f"multipart/form-data; boundary={boundary}", **(headers or {})})
+        return status, response, content.decode()
 
     def get(self, path, label):
         status, _, body = self.request(path)

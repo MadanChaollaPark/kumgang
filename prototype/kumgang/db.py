@@ -2,11 +2,16 @@
 
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+import hmac
+import json
+import os
+import re
 import secrets
 import sqlite3
 
 KST = timezone(timedelta(hours=9), "KST")
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
+DB_SIDECARS = ("-wal", "-shm", "-journal")
 
 RECEIPT_ITEM = """
     CREATE TABLE IF NOT EXISTS receipt_item (
@@ -65,9 +70,7 @@ def atomic(conn):
         raise
 
 
-def init(conn):
-    check_schema_version(conn)
-    conn.executescript(f"""
+SCHEMA = f"""
     CREATE TABLE IF NOT EXISTS household (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         chukwon_no TEXT NOT NULL UNIQUE,
@@ -280,13 +283,34 @@ def init(conn):
     WHEN EXISTS(SELECT 1 FROM audit_log WHERE id = NEW.id)
     BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;
 
+    CREATE TABLE IF NOT EXISTS import_match (
+        file_sha256 TEXT NOT NULL,
+        group_key TEXT NOT NULL,
+        household_id INTEGER REFERENCES household(id) ON DELETE CASCADE,
+        PRIMARY KEY (file_sha256, group_key)
+    );
+    CREATE INDEX IF NOT EXISTS import_match_household ON import_match(household_id);
+    CREATE TABLE IF NOT EXISTS import_member_match (
+        file_sha256 TEXT NOT NULL,
+        row_number INTEGER NOT NULL,
+        member_id INTEGER NOT NULL REFERENCES member(id) ON DELETE CASCADE,
+        PRIMARY KEY (file_sha256, row_number)
+    );
+    CREATE INDEX IF NOT EXISTS import_match_member ON import_member_match(member_id);
+
     CREATE INDEX IF NOT EXISTS member_household ON member(household_id, ord);
     CREATE INDEX IF NOT EXISTS spirit_household ON spirit(household_id, ord);
     CREATE INDEX IF NOT EXISTS registration_household ON registration(household_id);
     CREATE INDEX IF NOT EXISTS payment_registration ON payment(registration_id);
     CREATE INDEX IF NOT EXISTS ledger_date ON ledger(tx_date, status);
     CREATE INDEX IF NOT EXISTS ledger_household ON ledger(household_id);
-    """)
+    """
+REQUIRED_TABLES = frozenset(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", SCHEMA))
+
+
+def init(conn):
+    version = check_schema_version(conn)
+    conn.executescript(SCHEMA)
     with atomic(conn):
         if "flags_review" not in column_names(conn, "household"):
             conn.execute("""
@@ -294,13 +318,30 @@ def init(conn):
                 CHECK (flags_review IN (0, 1))
             """)
             conn.execute("UPDATE household SET flags_review = 1 WHERE sms_ok = 1 OR addr_unknown = 1")
-        if "payer_defaulted" not in column_names(conn, "ledger"):
+        ledger_columns = column_names(conn, "ledger")
+        if version < 5 or "payer_defaulted" not in ledger_columns:
+            had_provenance = "payer_defaulted" in ledger_columns
+            if had_provenance:
+                conn.execute("ALTER TABLE ledger RENAME COLUMN payer_defaulted TO payer_defaulted_previous")
             conn.execute("""
                 ALTER TABLE ledger ADD COLUMN payer_defaulted INTEGER NOT NULL DEFAULT 0
-                CHECK (payer_defaulted IN (0, 1))
+                CHECK (payer_defaulted IN (0, 1, 2))
             """)
-        if not conn.execute("SELECT 1 FROM setting WHERE key = 'donor_review_secret'").fetchone():
-            conn.execute("INSERT INTO setting VALUES ('donor_review_secret', ?)", (secrets.token_bytes(32),))
+            if had_provenance:
+                conn.execute("UPDATE ledger SET payer_defaulted = payer_defaulted_previous")
+                conn.execute("ALTER TABLE ledger DROP COLUMN payer_defaulted_previous")
+            else:
+                conn.execute("UPDATE ledger SET payer_defaulted = 2 WHERE household_id IS NOT NULL")
+        for key in ("donor_review_secret", "login_attempt_secret"):
+            if not conn.execute("SELECT 1 FROM setting WHERE key = ?", (key,)).fetchone():
+                conn.execute("INSERT INTO setting VALUES (?, ?)", (key, secrets.token_bytes(32)))
+        if version < 5:
+            unknown = [row[0] for row in conn.execute("""
+                SELECT DISTINCT a.username FROM login_attempt a
+                WHERE NOT EXISTS (SELECT 1 FROM app_user u WHERE u.username = a.username)
+            """)]
+            conn.executemany("UPDATE login_attempt SET username = ? WHERE username = ?",
+                             [(login_attempt_key(conn, value), value) for value in unknown])
         if "receipt_eligible" not in column_names(conn, "account"):
             conn.execute("""
                 ALTER TABLE account ADD COLUMN receipt_eligible INTEGER NOT NULL DEFAULT 0
@@ -360,3 +401,27 @@ def set_default_receipt_accounts(conn):
 
 def column_names(conn, table):
     return {row["name"] for row in conn.execute("SELECT name FROM pragma_table_info(?)", (table,))}
+
+
+def private_database_files(path):
+    """Apply owner-only access before opening existing local SQLite files."""
+    try:
+        for name in (path, *(path.with_name(path.name + suffix) for suffix in DB_SIDECARS)):
+            try:
+                os.chmod(name, 0o600)
+            except FileNotFoundError:
+                if name == path:
+                    raise
+    except OSError as exc:
+        raise ValueError("자료 파일의 접근 권한을 변경할 수 없습니다.") from exc
+
+
+def signed_review(conn, purpose, values):
+    secret = conn.execute("SELECT value FROM setting WHERE key = 'donor_review_secret'").fetchone()[0]
+    payload = json.dumps([purpose, values], ensure_ascii=False, separators=(",", ":"))
+    return hmac.new(secret, payload.encode(), "sha256").hexdigest()
+
+
+def login_attempt_key(conn, identifier):
+    secret = conn.execute("SELECT value FROM setting WHERE key = 'login_attempt_secret'").fetchone()[0]
+    return ":" + hmac.new(secret, identifier.encode(), "sha256").hexdigest()

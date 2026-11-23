@@ -1,5 +1,6 @@
 """회귀 수정과 브라우저 시나리오에 쓰는 HTML을 검증한다."""
 
+from base64 import urlsafe_b64encode
 from collections import Counter, defaultdict
 from contextlib import closing, redirect_stderr
 from html.parser import HTMLParser
@@ -36,7 +37,8 @@ class FormHTML(HTMLParser):
         if tag == "label":
             self.label_id = attrs.get("for")
             self.label_text = []
-        role = {"button": "button", "h1": "heading", "h2": "heading", "th": "columnheader", "td": "cell"}.get(tag)
+        role = {"a": "link", "button": "button", "h1": "heading", "h2": "heading",
+                "th": "columnheader", "td": "cell", "option": "option"}.get(tag)
         role = attrs.get("role", role)
         if role:
             self.element = (tag, role)
@@ -108,6 +110,7 @@ class RoundThreeHTTP(WebFixture):
             f"/ledger/close?date={day}": dict(date="날짜", worker="작업자"),
             "/receipts/new?household=1&year=2026": dict(
                 household="축원", year="기부 연도", donor_name="기부자 성명", donor_addr="기부자 주소",
+                donor_birth="기부자 식별번호 (뒷자리 가림)",
                 **{f'choice-ledger_ids-{donation["id"]}': f'{day} 시주금 선택'}),
             "/print": dict(scope="대상", kind="양식", modum="모듬", event="행사", numbers="축원번호"),
         }
@@ -126,13 +129,26 @@ class RoundThreeHTTP(WebFixture):
                 self.assertEqual(actual, expected)
 
     def test_walkthrough_labels_exist_in_rendered_pages(self):
-        from walkthroughs.run_walkthroughs import REQUIRED_LABELS
+        from kumgang import transfer
+        from walkthroughs.run_walkthroughs import IMPORT_MOBILE, IMPORT_NAME, REQUIRED_LABELS
 
         event, _, _ = self.intake_data()
         with self.connection() as conn:
             unpaid = next(row for row in svc.registrations(conn, event_id=event["id"]) if row["outstanding"] > 0)
+            for _ in range(2):
+                svc.create_household(conn, IMPORT_NAME, mobile=IMPORT_MOBILE)
         fixture = {"event": event["id"], "registration": unpaid["id"], "day": "2026-11-20"}
-        rendered = {}
+        payload = transfer.write_csv((("대주", "휴대전화"), (IMPORT_NAME, IMPORT_MOBILE)))
+        status, _, ambiguous = self.upload("fictional.csv", payload)
+        self.assertEqual(status, 200)
+        choices = {"extension": ".csv", "payload": urlsafe_b64encode(payload).decode(), "choice_2": "new"}
+        status, _, review = self.request("/admin/import", {"stage": "review", **choices})
+        self.assertEqual(status, 200)
+        token = re.search(r'name="review_token" value="([0-9a-f]{64})"', review)[1]
+        status, _, result = self.request("/admin/import", {"stage": "commit", "review_token": token, **choices})
+        self.assertEqual(status, 200)
+        rendered = {f"/admin/import#{stage}": FormHTML(html) for stage, html in
+                    (("ambiguous", ambiguous), ("review", review), ("result", result))}
         for path, label, role in REQUIRED_LABELS:
             path, label = path.format(**fixture), label.format(**fixture)
             with self.subTest(path=path, label=label):

@@ -1,83 +1,94 @@
-# Round 4 · 빌더 보고
+# Round 5 build report
 
-근거 검사 4개와 단위·HTTP 테스트 97개를 통과했다. 축원 삭제 거부, 영수증 납부자 확인, 로컬 로그인·권한·감사, 이전 버전의 동의·주소불명 검토를 구현했다. 추가 작업으로 로컬 SQLite 백업·복원과 실행 줄 커버리지 측정을 마쳤다. 브라우저 실행은 이 환경의 TCP 바인딩 제한으로 A–F 모두 SKIP, 종료 77이었다.
+Builder implemented the Round 5 regressions, integrity fixes, release evidence mode, and local transfer workflow. Reviewer assignments and driver-owned files were left with their owners. The parity matrix has 26 rows awaiting reviewer verification.
 
-## 수행한 작업과 변경 파일
-
-| 단계 | 변경과 검증 | 파일 |
-| --- | --- | --- |
-| A1 · 축원 삭제 | 수입·지출 또는 납부 기록과 활성 미수 접수의 삭제 거부가 HTTP 422와 한국어 안내를 반환한다. 결산 귀속, 미수 접수와 배정된 자리가 보존된다. | `prototype/kumgang/services.py`, `prototype/kumgang/web.py`, `prototype/tests/test_round3.py`, `prototype/tests/test_round4.py` |
-| A2 · 기부금영수증 | 거래 ID, 축원, 연도, 기부자명과 로그인 계정을 묶어 HMAC 확인값을 만든다. 변경 후 재확인, 다른 사용자 확인값 거부, 빈 납부자 기본값 표시, 취소·재발급을 검사했다. 초기 가상 시주에는 입금자명을 명시했다. | `prototype/kumgang/db.py`, `prototype/kumgang/services.py`, `prototype/kumgang/seed.py`, `prototype/kumgang/web.py`, `prototype/tests/test_round2.py`, `prototype/tests/test_round3.py`, `prototype/tests/test_round4.py`, `prototype/tests/test_services.py` |
-| B1–B7 · 로그인과 감사 | 솔트가 있는 scrypt 비밀번호, 해시로 저장한 세션, 로그인 제한, 역할별 서버 권한, 로컬 계정·비밀번호 관리, 조회와 연결 검사가 가능한 감사 화면을 추가했다. 업무 POST와 감사는 같은 쓰기 트랜잭션을 사용한다. 변경 필드명과 구조화된 값은 남기고 자유 입력 원문과 개인 식별 값은 제외했다. | `prototype/kumgang/auth.py`, `prototype/kumgang/db.py`, `prototype/kumgang/web.py`, `prototype/kumgang/static/app.css`, `prototype/run.py`, `prototype/README.md` |
-| B8–B10 · 접근 검증 | 가상 관리자·종무원·조회 계정으로 직접 POST, 세션 만료·회전·무효화, 감사 기록 변경 거부, 감사 실패 시 업무 롤백을 검사했다. 시나리오 A–E에 로그인 절차를 추가하고 F의 로그인·403·감사 조회 화면을 작성했다. 인증된 HTTP와 403 응답으로 필요한 선택자를 점검했다. | `prototype/tests/test_web.py`, `prototype/tests/test_round3.py`, `prototype/tests/test_round4.py`, `walkthroughs/run_walkthroughs.py` |
-| C · 이전 표시 검토 | 기존 자료를 처음 업그레이드할 때 켜진 표시를 검토 대상으로 지정한다. 축원검색 필터와 종무원 이상 확인 경로를 추가했다. 확인 전 문자 보관과 봉투·라벨에서 제외하고 확인 후 자격을 재계산한다. | `prototype/kumgang/db.py`, `prototype/kumgang/services.py`, `prototype/kumgang/web.py`, `prototype/tests/test_round4.py`, `prototype/README.md` |
-| D · 증거·실행기 | Python 탐색과 Playwright 미설치 시 SKIP을 추가했다. 아카이브 로그와 파일 수를 확인해 인덱스를 재생성했다. 영향받은 업무의 테스트, 화면 근거 및 열린 항목을 갱신했다. | `walkthroughs/run.sh`, `walkthroughs/REPORT.md`, `walkthroughs/output.log`, `work/index_gaps.md`, `work/make_index.py`, `sources/INDEX.md`, `PARITY_MATRIX.md`, `STATE/BUILD_REPORT.md` |
-| 추가 · 백업·복원 | SQLite 스냅숏, 무결성·외래 키·감사 연결 검사, 기존 백업 덮어쓰기 방지와 최신 스키마 보호를 추가했다. 가상 파일을 대상으로 CLI 왕복과 오류 시 원본 보존을 검사했다. 복원 시 세션을 폐기하고 복원 기록을 남긴다. | `prototype/kumgang/db.py`, `prototype/kumgang/maintenance.py`, `prototype/run.py`, `prototype/tests/test_round4.py`, `prototype/README.md`, `PARITY_MATRIX.md` |
-
-`test_closed_household_donation_blocks_delete_and_keeps_attribution`의 기대 HTTP 상태를 200에서 422로 되돌렸다. 기존 발급 테스트의 가상 원장에 명시적 입금자명을 추가했고, 납부자 불일치 발급 테스트는 화면에서 받은 확인값을 제출하도록 수정했다. 인증을 추가하며 기존 요청 로그 테스트에 관리자 쿠키를 전달했다. 기존 업무 검증과 동시 발급 검증은 계속 실행한다.
-
-## 실행한 명령과 결과
-
-명령은 `/workspace/kumgang`에서 실행했다. 빌더 환경의 HTTP 테스트는 운영 핸들러에 실제 요청 바이트를 전달한다. 표의 근거 테스트와 단위·HTTP 테스트는 별도 집계다.
-
-| 시점 | 명령 | 종료 | 결과 |
+| Step | Command | Exit | Observed result |
 | --- | --- | ---: | --- |
-| A 첫 실행 | `nice -n 10 bash prototype/run_tests.sh` | 1 | 근거 4 통과, 단위·HTTP 65 통과, 새 테스트 데이터 설정 오류 6. 회비 접수의 참가자와 시주금 계정 목을 명시해 수정했다. |
-| A 재실행 | `nice -n 10 bash prototype/run_tests.sh` | 0 | 근거 4, 단위·HTTP 71 통과. 실패 0. |
-| B 인증 연결 | `nice -n 10 bash prototype/run_tests.sh` | 0 | 근거 4, 단위·HTTP 71 통과. 실패 0. |
-| B 권한·감사 및 F | `nice -n 10 bash prototype/run_tests.sh` | 0 | 근거 4, 단위·HTTP 92 통과. 실패 0. 감사 오류 모의 테스트가 HTTP 503을 확인하도록 후속 실행에서 정리했다. |
-| C | `nice -n 10 bash prototype/run_tests.sh` | 0 | 근거 4, 단위·HTTP 95 통과. 실패 0. |
-| D | `nice -n 10 bash prototype/run_tests.sh` | 0 | 근거 4, 단위·HTTP 95 통과. 실패 0. |
-| 추가 작업 및 최종 | `nice -n 10 bash prototype/run_tests.sh` | 0 | 각각 근거 4, 단위·HTTP 97 통과. 실패 0. |
-| Python | `python3 -m py_compile prototype/kumgang/*.py prototype/tests/*.py prototype/run.py walkthroughs/run_walkthroughs.py` | 0 | 구문 오류 0. |
-| JS / 실행기 | `node --check prototype/kumgang/static/app.js` 및 `bash -n walkthroughs/run.sh` | 각각 0 | 오류 0. |
-| 브라우저 | `bash walkthroughs/run.sh` | 77 | 통과 0, 실패 0, SKIP 6. 로컬 TCP 바인딩이 거부되어 Chromium에 도달하지 못했다. 임시 경로와 프로세스를 정리했다. |
-| Playwright 미설치 분기 | `KUMGANG_PYTHON=/usr/bin/python3 bash walkthroughs/run.sh` | 77 | 미설치 SKIP 안내 1건. |
-| 아카이브 | `tail -4 work/archive.log`, `nice -n 10 python3 work/make_index.py` | 각각 0 | `ARCHIVE_DONE 2339`, 로컬 파일 2,329개, 변환 텍스트 2,003개를 확인했다. 인덱스 재생성 결과 `ok 560`. |
-| 아카이브 문구 | `grep -n "still in progress" sources/INDEX.md` | 1 | 일치 0. |
-| 삭제 안내 | `grep -c "보관 처리" prototype/kumgang/services.py` | 1 | 일치 0. |
-| 비밀값 문구 | 아래 검색 명령 | 1 | 앱 코드와 실행 문서에서 일치 0. 가상 비밀번호·토큰 원문 부재는 HTTP/CLI 테스트에서 별도 확인했다. |
-| 변경 검사 | `git diff --check -- prototype walkthroughs docs PARITY_MATRIX.md STATE/BUILD_REPORT.md work sources/INDEX.md` | 0 | 공백 오류 0. 업무표에는 K01–K26이 순서대로 있고 IN-PROGRESS 21, TODO 5, VERIFIED 0이다. |
+| A initial | `nice -n 10 bash prototype/run_tests.sh` | 1 | 4 evidence checks passed. 104 unit/API ran with 1 failure and 1 error. The donation fixture selected the parent account, and the HTTP edit path needed to preserve omitted fields. |
+| A retry | `nice -n 10 bash prototype/run_tests.sh` | 0 | 4 evidence and 104 unit/API passed. |
+| B initial | `nice -n 10 bash prototype/run_tests.sh` | 1 | 4 evidence checks passed and 114 unit/API ran with 1 failure. The exact receipt form-control assertion needed the new masked-identifier field. |
+| B retry | `nice -n 10 bash prototype/run_tests.sh` | 0 | 4 evidence and 114 unit/API passed. |
+| C | `nice -n 10 bash prototype/run_tests.sh` | 0 | 4 evidence and 116 unit/API passed. |
+| C release-like tree | `nice -n 10 python3 -`, copying prototype, walkthroughs, docs and matrix into a workspace TemporaryDirectory and invoking `bash prototype/run_tests.sh` | 0 | 3 release evidence and 116 unit/API passed. |
+| D focused | `nice -n 10 python3 -m unittest discover -s prototype/tests -p 'test_round5.py' -v` | 0 | 29 passed. |
+| D full | `nice -n 10 bash prototype/run_tests.sh` | 0 | 4 evidence and 126 unit/API passed, including G's selector check. |
+| E browser | `nice -n 10 bash walkthroughs/run.sh` | 77 | 0 passed, 0 failed, 7 skipped. Local TCP bind denied. G screenshots await the driver. |
 
-비밀값 검색에 사용한 명령
+The round uses an explicit second review after an ambiguous choice. It signs the choice and current record state before confirmation. A local file digest and stored match decisions allow exact re-uploads to reuse the selected household. Old databases that already ran the Round 4 provenance migration cannot recover that provenance from existing records. Existing append-only login audit events from older databases remain in their recorded form.
+
+### Prior assertions updated for the requested behavior
+
+- Existing Round 4 authorization now expects signed-in 404 for nonexistent paths. Route test samples also unescape periods used by the download routes.
+- Failed sign-in test expects the Korean placeholder for an unknown account and still checks generic login responses and password exclusion.
+- Flag-confirmation test submits the reviewed token and keeps the viewer denial, successful confirmation, audit, label and SMS assertions.
+- Restore tests now authenticate an administrator and verify the `maintenance.restore` audit action. Existing restore integrity and preservation assertions remain.
+- Receipt form exact matching includes the new masked-ID control. The browser-label check also exercises G's uploaded, reviewed and reconciled pages.
+
+
+## Delivered
+
+- Fixed memo-only payer edits, signed-in search and print during a concurrent write, failure-safe reset and the Korean 404. A reset uses a private same-directory candidate file and swaps it into place only after initialization succeeds.
+- Bound receipt review to the reviewed transaction rows and donor fields. Bound household flag confirmation to the current contact, postal/address fields and flags. Validated existing-file and sidecar permissions, and masked unknown login identifiers.
+- Restore checks the full table set, SQLite integrity, foreign keys and the audit chain. It authenticates the current administrator, saves the current database as a separate owner-only pre-restore copy and stages the restore audit record before swapping so the replacement and audit record become visible together. When the account postdates the backup, its current identity is kept in audit details and the restored foreign key may be empty.
+- Added admin household/family CSV and XLSX imports with upload limits, row errors, a dry run, explicit choices for ambiguous matches, signed confirmation, rollback, reconciliation and exact-file replay. Added role-gated member and filtered ledger exports. Member contact columns are omitted in clerk downloads, and exports log row counts.
+- Added walkthrough G and verified its selectors and workflow via the production HTTP handler with in-process byte streams. Updated the roadmap's affected workflow rows and kept their open items visible.
+- Added the original release archive, packaging command, benchmark, administrator guide and operator guide. The package has the prior driver’s 14 original A–F captures and the scripted G workflow. Browser evidence for G awaits the driver.
+
+## Changed files
+
+| Area | Files |
+| --- | --- |
+| Application | `prototype/kumgang/auth.py`, `db.py`, `maintenance.py`, `services.py`, `transfer.py`, `web.py`, and `prototype/run.py` |
+| Tests and benchmark | `prototype/tests/check_evidence.py`, `test_round3.py`, `test_round4.py`, `test_round5.py`, `test_web.py`, and `prototype/bench/bench.py` |
+| Walkthrough | `walkthroughs/run_walkthroughs.py`, `REPORT.md` and `output.log` |
+| Guides and bookkeeping | `README.md`, `prototype/README.md`, `docs/ADMIN_GUIDE.md`, `USER_GUIDE.md`, `MIGRATION_NOTE.md`, `BENCHMARK.md`, `PARITY_MATRIX.md`, and this report |
+| Release | `tools/package.sh` and the gitignored `kumgang-deliverables.zip` |
+
+I read the shared workflow map and public source ledger as local references. The Lesson 12 frame near 01:15 shows Excel변환 and a completed close, and the 2024 update describes standalone Excel saving. The migration guide records the still-unconfirmed vendor interchange formats. I viewed the prior driver’s fictional-data permission denial screenshot before packaging. [Lesson 12](https://www.twotwocom.co.kr/bbs/board.php?bo_table=kumgang&wr_id=12) · [2024 update](https://www.twotwocom.co.kr/bbs/board.php?bo_table=data1&wr_id=84)
+
+## Final commands and outcomes
+
+| Command | Exit | Observed result |
+| --- | ---: | --- |
+| `nice -n 10 bash prototype/run_tests.sh` | 0 | 4 evidence checks and 130 unit/API tests passed. `STATE/logs/round5_builder_acceptance_full.log` |
+| `nice -n 10 python3 -m unittest discover -s prototype/tests -p 'test_round5.py' -v` | 0 | 33 passed. `STATE/logs/round5_builder_acceptance_focused.log` |
+| `python3 -m py_compile prototype/kumgang/*.py prototype/tests/*.py prototype/run.py prototype/bench/bench.py walkthroughs/run_walkthroughs.py` | 0 | All files parsed. |
+| `node --check prototype/kumgang/static/app.js`, `bash -n walkthroughs/run.sh`, `bash -n tools/package.sh` | 0 | All syntax checks passed. |
+| `bash walkthroughs/run.sh` | 77 | 0 passed, 0 failed, 7 skipped at 07:12:53–54 KST. TCP binding was denied before browser startup. `STATE/logs/round5_builder_walkthrough_final.log` |
+| `nice -n 10 bash tools/package.sh` | 0 | Built 48 files and the release manifest. The allowlist, credential-pattern check, archive checksums and member CRCs passed. |
+| `unzip -tq kumgang-deliverables.zip` and `unzip -Z1 kumgang-deliverables.zip` | 0 | Integrity passed and 49 entries were listed. `STATE/logs/round5_builder_zip_list.log` |
+| Clean extraction with `unzip -q /workspace/kumgang/kumgang-deliverables.zip -d .` in a workspace TemporaryDirectory | 0 | Archive extracted. |
+| Clean startup `python3 prototype/run.py --reset --check --port 0` with `KUMGANG_ADMIN_PASSWORD` set to a runtime-generated value | 0 | SQLite integrity `ok`, 1 active administrator, 65 fictional members, mode 0600, schema 5. |
+| Clean `bash prototype/run_tests.sh` | 0 | 3 release evidence and 130 unit/API tests passed. `STATE/logs/round5_builder_clean_install.log` |
+| `git check-ignore kumgang-deliverables.zip` | 0 | Archive is ignored. |
+| `rg -c '^\| K' PARITY_MATRIX.md` | 0 | 26 rows, 21 IN-PROGRESS, 5 TODO, no builder verification. |
+| `git diff --check -- prototype walkthroughs docs PARITY_MATRIX.md STATE/BUILD_REPORT.md tools` | 0 | No whitespace errors. |
+
+The source credential-pattern scan used the planned grep and returned 1 for no matches.
 
 ```sh
-grep -rnIE "KUMGANG_ADMIN_PASSWORD=|password *= *['\"][^'\"]+['\"]" prototype/kumgang prototype/run.py prototype/README.md walkthroughs
+grep -rnIE "KUMGANG_(ADMIN|NEW|ACTOR)_PASSWORD=[^\"$ ]|password *= *['\"][^'\"]+['\"]" prototype/kumgang prototype/run.py prototype/README.md walkthroughs docs
 ```
 
-Round 4 빌더 로그는 로컬 `STATE/logs/round4_builder_*.log`에 있다. Round 3 드라이버의 A–E 화면은 [당시 기록](logs/iter03_walkthrough_tests.txt)의 2026-11-22 20:55:50–54 KST 통과 5개와 대응한다. Round 4 화면 수집은 [브라우저 보고서](../walkthroughs/REPORT.md)에 표시했다.
+The release SHA-256 is `477071954e803db0d4ae6de4e8b34bd71d481f392b962572b8d585a277fcd8c8`. Source and package review covered role and endpoint checks, parameter-bound SQL, HTML escaping, workbook formula neutralization, and ZIP exclusions. The new transfer test `test_import_review_escapes_head_and_search_treats_sql_as_text` exercises an uploaded HTML string and direct malicious search/report input. `test_xlsx_reads_a_shared_string_and_rejects_a_formula` tests a supported Excel input path and formula rejection.
 
-## 실행 줄 커버리지
+### Benchmark
 
-공개 패키지 설치를 아래 두 명령으로 시도했다. 각각 종료 1이며 패키지 후보를 받지 못했다.
+`nice -n 10 python3 prototype/bench/bench.py --members 10000 --seed 20261122 --db prototype/data/round5-benchmark-final.db` exited 0. The 10,000-member dataset included 3,999 households, 1,339 memorial records, 2,007 registrations and 6,790 ledger records before measured intake. The measured p95 was 69.63 ms for 100 searches and 10.63 ms for 50 intakes. The report took 317.73 ms and XLSX export 688.87 ms. Each met its proposed threshold. The first run hit a seeded closed date and exited 1. The dates were moved to the open part of the month. A subsequent passing run recorded one 10.411-second intake outlier, which did not recur in the final measurement. An overlapping focused test run also timed out one CLI subprocess at 10 seconds. The isolated rerun with a 30-second subprocess allowance passed all 33 cases. [Reproduction details](../docs/BENCHMARK.md)
+
+### Line coverage
 
 ```sh
-nice -n 10 env TMPDIR="$PWD/prototype/data/.round4-pip" PIP_DISABLE_PIP_VERSION_CHECK=1 /workspace/venv/bin/pip install --no-cache-dir --retries 0 --timeout 8 --target "$PWD/prototype/data/.round4-coverage" coverage
-nice -n 10 env TMPDIR="$PWD/prototype/data/.round4-pip" PIP_DISABLE_PIP_VERSION_CHECK=1 /workspace/venv/bin/pip install --index-url https://pypi.org/simple --no-cache-dir --retries 0 --timeout 8 --target "$PWD/prototype/data/.round4-coverage" coverage
+nice -n 10 python3 -m trace --count --missing --summary --coverdir prototype/data/round5-trace --ignore-dir /usr/lib:/usr/local/lib:/workspace/venv --module unittest discover -s prototype/tests -p 'test_*.py'
 ```
 
-표준 라이브러리 `trace`로 단위·HTTP 테스트 프로세스의 실행 줄을 측정했다. 종료 0, 97개 통과, 실패 0이다.
+Exit 0 and 130 tests passed. Statement coverage reported by trace was auth 91% (218 measured statements), services 94% (822), maintenance 88% (105), transfer 90% (549), web 95% (1,747) and launcher 36% (144). The launcher figure measures the traced process. CLI subprocess execution is covered by its separate functional tests and is outside those trace counters. `STATE/logs/round5_builder_trace.log`
 
-```sh
-nice -n 10 python3 -m trace --count --missing --summary --coverdir prototype/data/.round4-trace --ignore-dir /usr/lib:/usr/local/lib:/workspace/venv --module unittest discover -s prototype/tests -p 'test_*.py'
-```
+### Pending and uncertain
 
-| 모듈 | 실행 가능 줄 | 커버리지 |
-| --- | ---: | ---: |
-| `auth.py` | 207 | 91% |
-| `db.py` | 78 | 98% |
-| `maintenance.py` | 60 | 18% |
-| `seed.py` | 120 | 100% |
-| `services.py` | 799 | 94% |
-| `web.py` | 1585 | 95% |
-| `run.py` | 84 | 36% |
+- The driver needs to run the actual Chromium A–G scenarios and capture `g_dryrun.png` and `g_reconciled.png`. The current archive contains the A–F captures. The packaging command includes both G files when available.
+- The matrix retains unresolved workflow variants and manual handoffs, including K11, K17, K18, K21 and K26. Vendor export, DBF field schemas and true production import compatibility remain unconfirmed. This round implements local member/family import and ledger export. Ledger, memorial and other entity import remains open.
+- The risk-based coverage target and driver tie-break/package gate remain with the plan’s deferred and owner-only work. The reviewer assignments are intact in GOAL and PLAN.
 
-이 측정은 테스트 프로세스의 줄만 집계한다. 별도 프로세스로 실행하는 CLI와 브라우저 흐름의 줄 커버리지, 분기 커버리지는 미측정이다. 핵심 서비스 및 인증 코드의 출시 목표로 실행 줄 80% 이상과 권한 거부·롤백·세션 폐기·기부자 재검토 시나리오의 지속 통과를 제안한다.
 
-## 열린 검증과 작업
-
-- A–F의 Round 4 브라우저 실행과 F의 가상 데이터 화면 `f_login.png`, `f_denied.png`, `f_audit.png`는 드라이버와 검토자 확인을 기다린다. 삭제 거부, 불일치 납부자 확인, 이전 플래그 확인의 별도 브라우저 장면도 열린 상태다.
-- 마이그레이션 전의 시주 기록은 입금자 기본값 여부를 복원할 근거가 부족하다. 확인값에는 거래 ID와 기부자 정보가 들어가며 같은 ID의 원장 값이 다른 작업자에 의해 수정된 경우의 재검토는 열려 있다. SQLite 파일 전체를 다시 구성할 수 있는 로컬 관리자에 대한 외부 감사 기준점도 열려 있다.
-- 법정 영수증 양식, 업체 백업 호환성, CSV/XLSX 이관과 조정, 10,000명 벤치마크, 설치 패키지 검증 및 다음 계획의 업무 격차는 `PARITY_MATRIX.md`와 `STATE/PLAN.md`의 열린 범위를 따른다.
-
-SUMMARY: Round 4 근거 검사 4개와 단위·HTTP 97개 통과. 브라우저 A–F는 TCP 제한으로 종료 77이며 드라이버 검증 대기.
+SUMMARY: Round 5 fixes and transfer workflows built, 130 unit/API tests passed in source and clean release, and Chromium A–G with G screenshots await the driver after TCP bind denial.

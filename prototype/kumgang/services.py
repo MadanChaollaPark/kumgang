@@ -23,6 +23,7 @@ MAX_MONEY = 999_999_999_999
 MAX_LAMP_SLOTS = 1000
 SCHEDULE_KINDS = ("예불", "법회", "행사", "봉사", "기타")
 SMS_ARCHIVED = "보관(미발송)"
+MASKED_DONOR_ID = "******-*******"
 
 
 class RuleError(ValueError):
@@ -156,13 +157,17 @@ def household_values(fields):
 
 
 @writes
-def create_household(conn, head_name, *, created_on=None, **fields):
+def create_household(conn, head_name, *, created_on=None, chukwon_no=None, **fields):
     head_name = clean(head_name, "대주 성명", required=True, limit=60)
     created_on = date_value(created_on or db.today(), "입력일")
     previous_id = conn.execute(
         "SELECT seq FROM sqlite_sequence WHERE name = 'household'"
     ).fetchone()
-    chukwon_no = f"{(previous_id[0] if previous_id else 0) + 1:06d}"
+    if chukwon_no is None:
+        serial = (previous_id[0] if previous_id else 0) + 1
+        while conn.execute("SELECT 1 FROM household WHERE chukwon_no = ?", (f"{serial:06d}",)).fetchone():
+            serial += 1
+        chukwon_no = f"{serial:06d}"
     household_id = conn.execute("""
         INSERT INTO household (
             chukwon_no, kind, phone, mobile, zipcode, road_addr, addr_detail,
@@ -643,7 +648,7 @@ def get_ledger(conn, ledger_id):
     return row
 
 
-def ledger_values(conn, fields):
+def ledger_values(conn, fields, *, stored_payer=None):
     tx_date = date_value(fields.get("tx_date"), "날짜")
     ensure_open_date(conn, tx_date)
     direction = choice(fields.get("direction"), "수입/지출", DIRECTIONS)
@@ -659,9 +664,11 @@ def ledger_values(conn, fields):
     payer_defaulted = 0
     if household_id is not None:
         household = get_household(conn, household_id)
-        if not payer_name:
+        if not payer_name and stored_payer is None:
             payer_name = household["head_name"] or ""
             payer_defaulted = int(bool(payer_name))
+    if stored_payer is not None:
+        payer_name, payer_defaulted = stored_payer
     return (tx_date, direction, account_id, amount, clean(fields.get("memo"), "내역", limit=2000),
             payer_name, household_id, clean(fields.get("worker", "종무실"), "작업자", required=True, limit=60),
             choice(fields.get("method", "현금"), "구분", METHODS), payer_defaulted)
@@ -707,9 +714,10 @@ def update_ledger(conn, ledger_id, **fields):
     previous = get_ledger(conn, ledger_id)
     ensure_editable(conn, previous)
     changes = {**dict(previous), **fields}
-    if previous["payer_defaulted"] and "payer_name" not in fields:
-        changes["payer_name"] = ""
-    values = ledger_values(conn, changes)
+    payer = clean(changes.get("payer_name"), "입금자명", limit=60)
+    preserve = "payer_name" not in fields or bool(payer and payer == previous["payer_name"])
+    stored_payer = (previous["payer_name"], previous["payer_defaulted"]) if preserve else None
+    values = ledger_values(conn, changes, stored_payer=stored_payer)
     tx_date, direction, account_id, amount, memo, payer_name, household_id, _, method, _ = values
     payment = linked_payment(conn, ledger_id)
     if payment:
@@ -837,6 +845,8 @@ def issue_receipt(conn, household_id, year, ledger_ids, *, issued_on=None,
         donor_addr = ""
         if not household["addr_unknown"]:
             donor_addr = f'{household["road_addr"]} {household["addr_detail"]}'.strip()
+    donor_addr = clean(donor_addr, "기부자 주소", limit=400)
+    donor_birth = masked_donor_id(donor_birth)
     requested = selected_ids(ledger_ids, "기부 내역")
     if not requested:
         raise RuleError("기부 내역을 하나 이상 골라 주세요.")
@@ -854,7 +864,7 @@ def issue_receipt(conn, household_id, year, ledger_ids, *, issued_on=None,
     if (mismatches or donor_confirmed or donor_review) and not (
         donor_confirmed and re.fullmatch(r"[0-9a-f]{64}", donor_review)
         and hmac.compare_digest(donor_review, receipt_review_token(conn, household_id, year,
-                                                                 requested, donor_name, user_id))
+                                                                 selected, donor_name, donor_addr, donor_birth, user_id))
     ):
         details = ", ".join(
             f'{row["tx_date"]} {row["account_name"]} (거래 {row["id"]}번, {receipt_payer_label(row)})'
@@ -872,8 +882,7 @@ def issue_receipt(conn, household_id, year, ledger_ids, *, issued_on=None,
         INSERT INTO receipt (receipt_no, household_id, donor_name, donor_birth, donor_addr,
             issued_on, year, total) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     """, (f"{issue_year:04d}-{sequence:04d}", household_id, donor_name,
-          clean(donor_birth, "기부자 생년월일", limit=40),
-          clean(donor_addr, "기부자 주소", limit=400), issued_on, year,
+          donor_birth, donor_addr, issued_on, year,
           sum(item[1] for item in items))).lastrowid
     conn.executemany("""
         INSERT INTO receipt_item (receipt_id, ledger_id, amount, tx_date, account_name)
@@ -904,15 +913,35 @@ def receipt_donor_mismatches(rows, donor_name):
             or row["payer_name"].strip() not in ("", donor_name.strip())]
 
 
+def receipt_payer_note(row):
+    if row["payer_defaulted"] == 2:
+        return "입금자 확인 필요(이전 버전 자료)"
+    if row["payer_defaulted"] == 1:
+        return "입금자 미입력(대주 기본값)"
+    return ""
+
+
 def receipt_payer_label(row):
-    return "입금자 미입력(대주 기본값)" if row["payer_defaulted"] else row["payer_name"]
+    return " · ".join(filter(None, (row["payer_name"], receipt_payer_note(row))))
 
 
-def receipt_review_token(conn, household_id, year, ledger_ids, donor_name, user_id):
-    secret = conn.execute("SELECT value FROM setting WHERE key = 'donor_review_secret'").fetchone()[0]
-    selection = ",".join(str(value) for value in sorted(ledger_ids))
-    payload = f"{household_id}|{year}|{selection}|{donor_name.strip()}|{user_id}"
-    return hmac.new(secret, payload.encode(), "sha256").hexdigest()
+def masked_donor_id(value):
+    value = str(value or MASKED_DONOR_ID).strip() or MASKED_DONOR_ID
+    if not re.fullmatch(r"(?:[0-9]{6}|[*]{6})-[*]{7}", value):
+        raise RuleError("기부자 식별번호는 뒷자리를 가린 형식으로 입력해 주세요.")
+    return value
+
+
+def receipt_review_token(conn, household_id, year, rows, donor_name, donor_addr, donor_id, user_id):
+    keys = ("id", "tx_date", "amount", "payer_name", "payer_defaulted", "account_id")
+    reviewed = [[row[key] for key in keys] for row in sorted(rows, key=lambda row: row["id"])]
+    return db.signed_review(conn, "receipt", [household_id, year, reviewed, donor_name.strip(),
+                                               donor_addr.strip(), donor_id, user_id])
+
+
+def household_flag_token(conn, household, user_id):
+    keys = ("id", "sms_ok", "addr_unknown", "mobile", "phone", "zipcode", "road_addr", "addr_detail")
+    return db.signed_review(conn, "household.flags", [*[household[key] for key in keys], user_id])
 
 
 def receipts(conn, household_id=None):

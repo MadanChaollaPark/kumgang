@@ -1,8 +1,13 @@
 """한국어 HTML 화면과 로컬 HTTP 진입점."""
 
+from base64 import b64decode, urlsafe_b64encode
+from binascii import Error as Base64Error
 from contextlib import closing, nullcontext
 from datetime import date
+from email import policy
+from email.parser import BytesParser
 from html import escape
+import hmac
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,7 +16,7 @@ import re
 import sqlite3
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import auth, db
+from . import auth, db, transfer
 from . import services as svc
 
 
@@ -84,11 +89,16 @@ def link(text, href, **options):
     return f"<a{attributes(href=href, **options)}>{h(text)}</a>"
 
 
-def field(label, render, name, *args, wide=False, ident=None, **options):
+def field(label, render, name, *args, wide=False, ident=None, hint="", **options):
     ident = ident or f"field-{name}"
+    note = ""
+    if hint:
+        note_id = f"{ident}-hint"
+        options["aria_describedby"] = note_id
+        note = f'<small id="{h(note_id)}" class="hint">{h(hint)}</small>'
     control = render(name, *args, id=ident, **options)
     return (f'<div class="field{" wide" if wide else ""}">'
-            f'<label for="{h(ident)}">{h(label)}</label>{control}</div>')
+            f'<label for="{h(ident)}">{h(label)}</label>{control}{note}</div>')
 
 
 def input_box(name, value="", **options):
@@ -203,6 +213,7 @@ class Page:
         self.session_token = ""
         self.set_cookie = None
         self.write_record = None
+        self.attachment = None
 
     def content(self, title, body, *, actions="", back=None, status=200, print_view=False):
         today = db.today()
@@ -219,7 +230,8 @@ class Page:
         account = ""
         if self.user:
             if self.user["role"] == auth.ADMIN:
-                nav.extend((link("계정 관리", "/admin/users"), link("감사 기록", "/admin/audit")))
+                nav.extend((link("계정 관리", "/admin/users"), link("감사 기록", "/admin/audit"),
+                            link("자료 가져오기", "/admin/import")))
             account = (
                 f'<div class="session-controls"><span>{h(self.user["display_name"])} · {h(self.user["role"])}</span>'
                 + link("비밀번호 변경", "/account/password")
@@ -453,8 +465,10 @@ class Page:
         body = panel("검색 조건", filters) + panel(results_title, table(
             ("축원번호", "구분", "성명", "관계", "생년월일", "연락처", "도로명주소"), rows, "찾는 축원이 없습니다."
         ))
-        return self.content("축원검색", body,
-                            actions=link("축원입력", "/chukwon/new", class_="button primary"))
+        actions = link("축원입력", "/chukwon/new", class_="button primary")
+        if self.user["role"] in auth.ROLE_POLICY[("member_export", "GET")]:
+            actions += link("연락처 제외 Excel 내보내기", "/export/members.xlsx?contacts=0", class_="button secondary")
+        return self.content("축원검색", body, actions=actions)
 
     def household_form(self, values, path, *, new=False):
         controls = (
@@ -530,7 +544,9 @@ class Page:
         if record["flags_review"]:
             overview += '<p class="alert" role="status">이전 버전에서 저장된 수신 동의·주소불명 값을 확인해 주세요</p>'
             if self.user and self.user["role"] in auth.ROLE_POLICY[("confirm_household_flags", "POST")]:
-                overview += form(f"{path}/flags/confirm", buttons(button("확인", class_="secondary")),
+                token = svc.household_flag_token(self.conn, record, self.user["id"])
+                overview += form(f"{path}/flags/confirm",
+                                 hidden("review_token", token) + buttons(button("확인", class_="secondary")),
                                  data_confirm="현재 저장된 값을 확인합니다. 변경 사항이 있으면 먼저 저장해 주세요.")
         form_values = {**dict(record), **fields} if self.fields is not None else dict(record)
         body = panel("축원 기본 정보", overview + self.household_form(form_values, path))
@@ -561,6 +577,12 @@ class Page:
 
     def confirm_household_flags(self, household_id):
         previous = svc.get_household(self.conn, household_id)
+        supplied = self.fields.get("review_token", "")
+        expected = svc.household_flag_token(self.conn, previous, self.user["id"])
+        if not re.fullmatch(r"[0-9a-f]{64}", supplied) or not hmac.compare_digest(supplied, expected):
+            self.error = "검토한 뒤 정보가 바뀌었습니다. 다시 확인해 주세요."
+            self.fields = None
+            return self.household(household_id, status=HTTPStatus.CONFLICT)
         svc.confirm_household_flags(self.conn, household_id)
         self.record_update("household", household_id, previous, svc.get_household(self.conn, household_id))
         return self.redirect(f"/chukwon/{household_id}", "flags-reviewed")
@@ -717,6 +739,7 @@ class Page:
             receipt_id = self.attempt(lambda: svc.issue_receipt(
                 self.conn, household["id"], year, params.get("ledger_ids", ()),
                 donor_name=params.get("donor_name"), donor_addr=params.get("donor_addr"),
+                donor_birth=params.get("donor_birth"),
                 donor_confirmed=params.get("donor_confirmed") == "1",
                 donor_review=params.get("donor_review", ""), user_id=user_id,
             ))
@@ -740,22 +763,30 @@ class Page:
             eligible = table(("선택", "날짜", "구분", "입금자명", "내역", "금액"), entries,
                              "발급할 수 있는 수입 내역이 없습니다.")
             donor_name = params.get("donor_name", household["head_name"])
+            donor_addr = params.get("donor_addr", address(household))
+            supplied_id = params.get("donor_birth") or svc.MASKED_DONOR_ID
+            try:
+                donor_id = svc.masked_donor_id(supplied_id)
+            except svc.RuleError:
+                donor_id = None
             controls = (
                 field("기부자 성명", input_box, "donor_name", donor_name,
                                              maxlength=60, required=True)
-                + field("기부자 주소", input_box, "donor_addr", params.get("donor_addr", address(household)),
+                + field("기부자 주소", input_box, "donor_addr", donor_addr,
                                               maxlength=400, wide=True)
+                + field("기부자 식별번호 (뒷자리 가림)", input_box, "donor_birth",
+                        donor_id or svc.MASKED_DONOR_ID, maxlength=14)
             )
             selected = [row for row in donations if str(row["id"]) in checked]
             confirmation = ""
             reviewed_name = donor_name or household["head_name"] or ""
             mismatches = svc.receipt_donor_mismatches(selected, reviewed_name)
-            if selected and (mismatches or params.get("donor_confirmed") == "1" or params.get("donor_review")):
+            if donor_id and selected and (mismatches or params.get("donor_confirmed") == "1" or params.get("donor_review")):
                 label = ("납부자와 기부자가 다름을 확인했습니다" if mismatches
                          else "선택한 기부 내역과 기부자 정보를 확인했습니다")
                 confirmation = check("donor_confirmed", label)
                 confirmation += hidden("donor_review", svc.receipt_review_token(
-                    self.conn, household["id"], year, [row["id"] for row in selected], reviewed_name, user_id
+                    self.conn, household["id"], year, selected, reviewed_name, donor_addr, donor_id, user_id
                 ))
             body += panel("기부내용선택", form(
                 "/receipts/new", hidden("household", household["id"]) + hidden("year", year)
@@ -775,7 +806,8 @@ class Page:
         details = [
             ("일련번호", receipt["receipt_no"]), ("기부 연도", receipt["year"]),
             ("기부자 성명", receipt["donor_name"]), ("기부자 주소", receipt["donor_addr"] or "주소불명"),
-            ("주민등록번호", "******-*******"), ("기부금 단체", "연화사"),
+            ("주민등록번호", receipt["donor_birth"] if re.fullmatch(r"(?:[0-9]{6}|[*]{6})-[*]{7}", receipt["donor_birth"])
+             else svc.MASKED_DONOR_ID), ("기부금 단체", "연화사"),
             ("단체 주소", "가상시 연꽃로 1"), ("고유번호", "000-00-00000"),
         ]
         details_html = "".join(f"<div><dt>{h(label)}</dt><dd>{h(value)}</dd></div>" for label, value in details)
@@ -1446,10 +1478,10 @@ class Page:
             "worker": "종무실",
             **existing,
         }
-        if existing.get("payer_defaulted"):
-            values["payer_name"] = ""
         if self.fields is not None and not self.error:
             changes = bulk_fields(self.fields, "tx_date direction account_id amount memo payer_name household_id worker method")
+            if ledger_id:
+                changes = {key: value for key, value in changes.items() if key in self.fields}
             values.update(changes)
             if ledger_id:
                 self.attempt(lambda: svc.update_ledger(self.conn, ledger_id, **changes))
@@ -1477,7 +1509,8 @@ class Page:
                                           required=True)
             + field("구분", select_box, "method", svc.METHODS, values.get("method", "현금"))
             + field("축원", select_box, "household_id", households, values.get("household_id"), disabled=bool(linked))
-            + field("입금자명", input_box, "payer_name", values.get("payer_name"), maxlength=60, readonly=bool(linked))
+            + field("입금자명", input_box, "payer_name", values.get("payer_name"), maxlength=60, readonly=bool(linked),
+                    hint=svc.receipt_payer_note(existing) if existing else "")
             + field("작업자", input_box, "worker", values["worker"], maxlength=60, required=True)
             + field("내역", textarea, "memo", values.get("memo"), maxlength=2000, rows=2, wide=True)
         )
@@ -1537,6 +1570,103 @@ class Page:
         body += panel("결산 내역" if closed else "결산 대상 · 미결산", close_body)
         return self.content("일일 결산", body, back=url("/ledger", date=day), status=self.error_status())
 
+    def transfer_download(self, kind, extension, rows):
+        payload, content_type, count = transfer.binary_export(rows, extension)
+        auth.audit(self.conn, self.user, f"export.{kind}", kind, None, {"rows": count})
+        self.attachment = (f"{kind}.{extension}", content_type)
+        return HTTPStatus.OK, payload
+
+    def member_export(self, extension):
+        contacts = self.user["role"] == auth.ADMIN
+        if self.query.get("contacts") == "1" and not contacts:
+            auth.audit(self.conn, self.user, "access.denied", "member_export", None,
+                       {"route": "member_export", "method": "GET", "ids": []})
+            self.error = auth.DENIED_ERROR
+            return self.content("접근 제한", "", back="/", status=403)
+        if self.query.get("contacts") == "0":
+            contacts = False
+        return self.transfer_download("members", extension, transfer.member_export_rows(self.conn, contacts=contacts))
+
+    def ledger_export(self, extension):
+        return self.transfer_download("ledger", extension, transfer.ledger_export_rows(
+            self.conn, start=self.query.get("from"), end=self.query.get("to"),
+            direction=self.query.get("direction", ""), status=self.query.get("status", ""),
+            account_id=self.query.get("account_id"), worker=self.query.get("worker", ""),
+        ))
+
+    def admin_import(self):
+        exports = buttons(link("신도 CSV 내보내기", "/export/members.csv", class_="button secondary"),
+                          link("신도 Excel 내보내기", "/export/members.xlsx", class_="button secondary"))
+        if self.fields is None:
+            upload = field("가져올 파일 (CSV 또는 XLSX)", input_box, "file", type="file",
+                           accept=".csv,.xlsx", required=True, autofocus=True)
+            contents = ('<p>최대 5MB, 자료 50,000행까지 검토할 수 있습니다.</p>'
+                        + form("/admin/import", upload + buttons(button("검토 시작", class_="primary")),
+                               enctype="multipart/form-data", class_="stack-form") + exports)
+            return self.content("자료 가져오기", panel("신도 자료", contents))
+        stage = svc.choice(self.fields.get("stage"), "가져오기 단계", ("upload", "review", "commit"))
+        filename = self.fields.get("filename", "")
+        if stage == "upload":
+            data = self.fields["file"]
+            extension = Path(filename).suffix.lower()
+        else:
+            extension = svc.choice(self.fields.get("extension"), "파일 형식", (".csv", ".xlsx"))
+            try:
+                data = b64decode(self.fields.get("payload", "").encode("ascii"), altchars=b"-_", validate=True)
+            except (Base64Error, UnicodeError) as exc:
+                raise svc.RuleError("가져올 파일을 다시 선택해 주세요.") from exc
+            filename = "members" + extension
+        choices = transfer.cli_choices([
+            f"{name.removeprefix('choice_')}={value}" for name, value in self.fields.items()
+            if name.startswith("choice_") and value
+        ])
+        if stage == "commit":
+            try:
+                result = transfer.commit_import(self.conn, filename, data, choices, self.user,
+                                                self.fields.get("review_token", ""))
+            except transfer.StaleReview as exc:
+                self.error = str(exc)
+                review = transfer.dry_run(self.conn, filename, data)
+                return self.render_import_review(review, extension, data, {}, status=409)
+            return self.render_import_result(result, exports)
+        review = transfer.dry_run(self.conn, filename, data, choices)
+        return self.render_import_review(review, extension, data, choices)
+
+    def render_import_review(self, review, extension, data, choices, *, status=200):
+        pending = {group.number: group for group in review.groups if len(group.candidates) > 1}
+        heads = {row.number: row.head for group in review.groups for row in group.rows}
+        rows = []
+        for number, state, message in review.results:
+            controls = ""
+            if state == transfer.AMBIGUOUS:
+                options = [("", "선택하세요"), ("new", "새 세대"),
+                           *((row["id"], f'기존 세대 #{row["chukwon_no"]}') for row in pending[number].candidates),
+                           ("skip", "건너뛰기")]
+                controls = field(f"{number}행 처리", select_box, f"choice_{number}", options, required=True)
+            rows.append((h(number), h(heads.get(number, "—")), h(state), h(message or "—"), controls))
+        counts = table(tuple(review.counts), [tuple(h(count) for count in review.counts.values())])
+        details = table(("행", "대주", "처리 결과", "축원번호 또는 안내", "선택"), rows)
+        payload = hidden("payload", urlsafe_b64encode(data).decode("ascii")) + hidden("extension", extension)
+        selected = "".join(hidden(f"choice_{number}", value) for number, value in choices.items())
+        if review.ready:
+            token = transfer.review_token(self.conn, review, choices, self.user)
+            details = form("/admin/import", details + payload + selected + hidden("stage", "commit")
+                           + hidden("review_token", token) + buttons(button("확정", class_="primary")))
+        elif review.counts[transfer.AMBIGUOUS] and not review.counts[transfer.ERROR]:
+            details = form("/admin/import", details + payload + selected + hidden("stage", "review")
+                           + buttons(button("선택 검토", class_="primary")))
+        body = panel("검토 집계", counts) + panel("행별 검토", details)
+        return self.content("자료 가져오기 검토", body, status=status, back="/admin/import")
+
+    def render_import_result(self, result, exports):
+        counts = []
+        for name, label in (("household", "축원 세대"), ("member", "가족")):
+            counts.append((h(label), *(h(result[key][name]) for key in ("before", "expected", "actual"))))
+        numbers = ", ".join(result["household_numbers"]) or "변경 없음"
+        body = table(("항목", "저장 전", "예상 건수", "실제 건수"), counts)
+        body += f'<p role="status">변경한 축원번호 {h(numbers)}</p>' + exports
+        return self.content("가져오기 대조 결과", panel("저장 건수", body), back="/admin/import")
+
     def ledger_report(self):
         period = self.query.get("period", "일")
         start_field = self.query.get("date") or db.today()
@@ -1564,7 +1694,13 @@ class Page:
                    status=status, account_id=account_id, worker=worker)
         body = panel("조회 조건", form("/ledger/report", controls, method="get", class_="form-grid report-filters"))
         legend = str(start) if start == end else f"{start} ~ {end}"
-        body += panel(legend, ledger_metrics(svc.totals(records)) + ledger_table(records, back))
+        actions = ""
+        if self.user["role"] in auth.ROLE_POLICY[("ledger_export", "GET")]:
+            filters = {"from": start, "to": end, "direction": direction, "status": status,
+                       "account_id": account_id, "worker": worker}
+            actions = buttons(*(link(f"{kind} 내보내기", url(f"/export/ledger.{ext}", **filters),
+                                     class_="button secondary") for kind, ext in (("CSV", "csv"), ("Excel", "xlsx"))))
+        body += panel(legend, actions + ledger_metrics(svc.totals(records)) + ledger_table(records, back))
         return self.content("수입지출현황", body, back="/ledger")
 
 
@@ -1693,6 +1829,9 @@ ROUTES = (
     (r"/admin/users", "admin_users", "GET POST"),
     (r"/admin/users/([0-9]{1,18})", "admin_user", "GET POST"),
     (r"/admin/audit", "admin_audit", "GET"),
+    (r"/admin/import", "admin_import", "GET POST"),
+    (r"/export/members\.(csv|xlsx)", "member_export", "GET"),
+    (r"/export/ledger\.(csv|xlsx)", "ledger_export", "GET"),
     (r"/", "home", "GET"),
     (r"/chukwon", "chukwon", "GET"),
     (r"/chukwon/new", "household_new", "GET POST"),
@@ -1736,8 +1875,8 @@ ROUTES = (
 ROUTES = tuple((re.compile(pattern), name, methods.split()) for pattern, name, methods in ROUTES)
 
 
-def parse_form(data):
-    params = parse_qs(data, keep_blank_values=True, max_num_fields=2048)
+def parse_form(data, *, max_fields=2048):
+    params = parse_qs(data, keep_blank_values=True, max_num_fields=max_fields)
     multiple = {"member_ids", "spirit_ids", "ledger_ids", "household_ids"}
     return {key: values if key in multiple else values[-1] for key, values in params.items()}
 
@@ -1782,16 +1921,19 @@ class Handler(BaseHTTPRequestHandler):
         token = self.read_session_token()
         fields, form_error = None, None
         if self.command == "POST" and (parsed.path == "/login" or auth.TOKEN.fullmatch(token)):
-            fields, form_error = self.post_fields()
+            fields, form_error = self.post_fields(parsed.path)
         with closing(db.connect(self.server.db_path)) as conn:
             page = Page(conn, parsed.path, query, fields)
             page.session_token = token
             try:
                 # Hold the write lock from permission checking through the business write and audit.
-                scope = (db.atomic(conn) if self.command == "POST" and parsed.path != "/login" and auth.TOKEN.fullmatch(token)
-                         else nullcontext())
-                with scope:
-                    status, body = self.authorized_route(page, form_error)
+                route = self.find_route(page.path)
+                review_only = (route[0] == "admin_import" and fields is not None
+                               and fields.get("stage") != "commit")
+                write_scope = (self.command == "POST" and route[0] not in (None, "login")
+                               and auth.TOKEN.fullmatch(token) and not review_only)
+                with db.atomic(conn) if write_scope else nullcontext():
+                    status, body = self.authorized_route(page, form_error, route, refresh=not review_only)
             except svc.NotFound as exc:
                 page.error = str(exc)
                 status, body = page.content("자료를 찾을 수 없습니다", "", back="/", status=404)
@@ -1805,6 +1947,9 @@ class Handler(BaseHTTPRequestHandler):
                 status, body = page.content("저장 대기", "", back="/", status=503)
         if status == HTTPStatus.SEE_OTHER:
             self.respond(status, b"", "text/html; charset=utf-8", location=body, cookie=page.set_cookie)
+        elif page.attachment:
+            filename, content_type = page.attachment
+            self.respond(status, body, content_type, attachment=filename)
         else:
             self.respond(status, body.encode(), "text/html; charset=utf-8", cookie=page.set_cookie)
 
@@ -1817,19 +1962,44 @@ class Handler(BaseHTTPRequestHandler):
         session = cookies.get(auth.COOKIE_NAME)
         return session.value if session else ""
 
-    def post_fields(self):
-        if self.headers.get_content_type() != "application/x-www-form-urlencoded":
+    def post_fields(self, path):
+        content_type = self.headers.get_content_type()
+        is_import = path == "/admin/import"
+        is_upload = is_import and content_type == "multipart/form-data"
+        if not is_upload and content_type != "application/x-www-form-urlencoded":
             return None, (415, "양식 형식을 확인해 주세요.")
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 <= length <= 131_072:
+            limit = transfer.MAX_FILE * 2 if is_import else 131_072
+            if not 0 <= length <= limit:
                 return None, (413, "입력한 자료가 너무 큽니다.")
             data = self.rfile.read(length)
             if len(data) != length:
                 raise ValueError("incomplete form")
-            return parse_form(data.decode("utf-8")), None
+            if is_upload:
+                return self.upload_fields(data), None
+            max_fields = transfer.MAX_ROWS + 6 if is_import else 2048
+            fields = parse_form(data.decode("utf-8"), max_fields=max_fields)
+            if is_import and fields.get("stage") == "upload":
+                raise ValueError("invalid upload")
+            return fields, None
         except ValueError:
             return None, (400, "요청 형식을 확인해 주세요.")
+
+    def upload_fields(self, data):
+        content_type = self.headers["Content-Type"]
+        message = BytesParser(policy=policy.default).parsebytes(
+            b"Content-Type: " + content_type.encode("ascii") + b"\r\n\r\n" + data)
+        if not message.is_multipart() or message.defects:
+            raise ValueError("invalid multipart form")
+        part, = message.iter_parts()
+        filename = part.get_filename()
+        if not filename or part.get_param("name", header="content-disposition") != "file":
+            raise ValueError("missing upload")
+        payload = part.get_payload(decode=True)
+        if payload is None or part.defects:
+            raise ValueError("invalid upload body")
+        return {"stage": "upload", "filename": filename, "file": payload}
 
     def valid_host(self):
         port = self.server.server_port
@@ -1844,15 +2014,18 @@ class Handler(BaseHTTPRequestHandler):
             origin is None or origin == f'http://{self.headers["Host"]}'
         )
 
-    def authorized_route(self, page, form_error):
-        name, args, methods = self.find_route(page.path)
+    def authorized_route(self, page, form_error, route, *, refresh):
+        name, args, methods = route
         if name != "login":
-            page.user = auth.session_user(page.conn, page.session_token)
+            page.user = auth.session_user(page.conn, page.session_token, refresh=refresh)
             if not page.user:
                 if self.command == "GET":
                     return page.redirect("/login", next=auth.local_next(self.path))
                 page.error = "로그인이 필요합니다."
                 return page.content("로그인", "", status=401)
+            if name is None:
+                page.error = "요청한 화면을 찾을 수 없습니다."
+                return page.content("화면을 찾을 수 없습니다", "", back="/", status=404)
             role = page.user["role"]
             if methods and self.command not in methods and any(
                 role in auth.ROLE_POLICY.get((name, method), ()) for method in methods
@@ -1888,7 +2061,7 @@ class Handler(BaseHTTPRequestHandler):
     def send_text(self, status, text):
         self.respond(status, text.encode(), "text/plain; charset=utf-8")
 
-    def respond(self, status, body, content_type, *, location=None, cookie=None):
+    def respond(self, status, body, content_type, *, location=None, cookie=None, attachment=None):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -1896,6 +2069,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy",
                          "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        if attachment:
+            self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
         if location is not None:
             self.send_header("Location", location)
         if cookie is not None:

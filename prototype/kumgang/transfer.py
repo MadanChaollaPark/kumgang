@@ -1,0 +1,662 @@
+"""로컬 축원 자료 가져오기와 CSV/XLSX 내보내기."""
+
+import csv
+from dataclasses import dataclass, field
+from hashlib import sha256
+import hmac
+from io import BytesIO, StringIO
+from pathlib import PurePosixPath
+import re
+from xml.etree import ElementTree as ET
+from xml.sax.saxutils import escape
+from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
+
+from . import auth, db
+from . import services as svc
+
+
+MAX_FILE = 5 * 1024 * 1024
+MAX_ROWS = 50_000
+MAX_COLUMNS = 32
+MAX_XML = 64 * 1024 * 1024
+CSV_TYPE = "text/csv; charset=utf-8"
+XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+PACKAGE = "http://schemas.openxmlformats.org/package/2006/relationships"
+DANGEROUS_PREFIX = "=+-@\t\r\n"
+XML_ESCAPE = re.compile(r"_x[0-9a-fA-F]{4}_|[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+XML_UNESCAPE = re.compile(r"_x([0-9a-fA-F]{4})_")
+HOUSEHOLD_FIELDS = {
+    "신도 구분": "kind", "전화번호": "phone", "휴대전화": "mobile", "우편번호": "zipcode",
+    "도로명주소": "road_addr", "상세주소": "addr_detail", "주소불명": "addr_unknown",
+    "문자 수신 동의": "sms_ok", "검토 필요": "flags_review",
+}
+HOUSEHOLD_DEFAULTS = dict.fromkeys(HOUSEHOLD_FIELDS.values(), "")
+HOUSEHOLD_DEFAULTS.update(kind="신도", addr_unknown=0, sms_ok=0, flags_review=0)
+HOUSEHOLD_FLAGS = {"addr_unknown", "sms_ok", "flags_review"}
+MEMBER_HEADERS = ("축원번호", "대주", *HOUSEHOLD_FIELDS, "성명", "관계", "생년월일", "음양",
+                  "가족 휴대전화", "순서", "대주 여부", "가족번호")
+MEMBER_CONTACT_HEADERS = set(HOUSEHOLD_FIELDS) - {"신도 구분"} | {"가족 휴대전화"}
+LEDGER_HEADERS = ("날짜", "수입/지출", "계정", "금액", "구분", "입금자명", "축원번호", "결산 여부")
+RELATIONS = frozenset(("본인", "대주", "세대주", "배우자", "남편", "아내", "부", "모", "부친", "모친", "부모",
+                       "아버지", "어머니", "조부", "조모", "조부모", "장인", "장모", "시부", "시모", "자녀",
+                       "아들", "딸", "장남", "차남", "장녀", "차녀", "자", "손자", "손녀", "며느리", "사위",
+                       "형", "오빠", "누나", "언니", "동생", "형제", "자매", "형제자매", "친척", "기타"))
+NEW, UPDATE, SAME, AMBIGUOUS, ERROR, SKIP = ("신규", "수정", "변경 없음", "검토 필요", "오류", "건너뛰기")
+
+
+def safe_cell(value):
+    if not isinstance(value, str):
+        return value
+    if value.startswith(("'", *DANGEROUS_PREFIX)) or value.lstrip().startswith(tuple(DANGEROUS_PREFIX)):
+        return "'" + value
+    return value
+
+
+def original_cell(value):
+    if value.startswith("'"):
+        unquoted = value[1:]
+        if safe_cell(unquoted) != unquoted:
+            return unquoted
+    return value
+
+
+def write_csv(rows):
+    text = StringIO(newline="")
+    csv.writer(text).writerows([safe_cell(cell) for cell in row] for row in rows)
+    return text.getvalue().encode("utf-8-sig")
+
+
+def bounded_rows(rows):
+    output = []
+    for row in rows:
+        if len(output) > MAX_ROWS or len(row) > MAX_COLUMNS:
+            raise svc.RuleError("한 파일에 자료 50,000행, 32열까지 가져올 수 있습니다.")
+        output.append(list(row))
+    return output
+
+
+def read_csv(data):
+    try:
+        return bounded_rows(csv.reader(StringIO(data.decode("utf-8-sig"), newline=""), strict=True))
+    except (UnicodeDecodeError, csv.Error) as exc:
+        raise svc.RuleError("UTF-8 CSV 파일의 형식을 확인해 주세요.") from exc
+
+
+def column_name(index):
+    letters = ""
+    while index:
+        index, remainder = divmod(index - 1, 26)
+        letters = chr(65 + remainder) + letters
+    return letters
+
+
+def write_xlsx(rows):
+    sheet = StringIO()
+    sheet.write(f'<worksheet xmlns="{MAIN}"><sheetData>')
+    for number, row in enumerate(rows, 1):
+        sheet.write(f'<row r="{number}">')
+        for index, cell in enumerate(row, 1):
+            label = f"{column_name(index)}{number}"
+            if isinstance(cell, int):
+                sheet.write(f'<c r="{label}"><v>{cell}</v></c>')
+            else:
+                value = str(safe_cell(cell if cell is not None else ""))
+                value = XML_ESCAPE.sub(
+                    lambda match: "_x005F_" + match[0][1:] if match[0].startswith("_x")
+                    else f"_x{ord(match[0]):04X}_", value)
+                content = escape(value, {"\r": "&#13;"})
+                sheet.write(f'<c r="{label}" t="inlineStr"><is><t xml:space="preserve">{content}</t></is></c>')
+        sheet.write('</row>')
+    sheet.write('</sheetData></worksheet>')
+    output = BytesIO()
+    with ZipFile(output, "w", compression=ZIP_DEFLATED) as workbook:
+        workbook.writestr("[Content_Types].xml", """
+            <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+              <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+              <Default Extension="xml" ContentType="application/xml"/>
+              <Override PartName="/xl/workbook.xml"
+                ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+              <Override PartName="/xl/worksheets/sheet1.xml"
+                ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+            </Types>
+        """.strip())
+        workbook.writestr("_rels/.rels", f'<Relationships xmlns="{PACKAGE}"><Relationship Id="rId1" '
+                          f'Type="{OFFICE}/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+        workbook.writestr("xl/workbook.xml", f'<workbook xmlns="{MAIN}" xmlns:r="{OFFICE}"><sheets>'
+                          '<sheet name="자료" sheetId="1" r:id="rId1"/></sheets></workbook>')
+        workbook.writestr("xl/_rels/workbook.xml.rels", f'<Relationships xmlns="{PACKAGE}">'
+                          f'<Relationship Id="rId1" Type="{OFFICE}/worksheet" '
+                          'Target="worksheets/sheet1.xml"/></Relationships>')
+        workbook.writestr("xl/worksheets/sheet1.xml", sheet.getvalue())
+    return output.getvalue()
+
+
+def xml_part(archive, name):
+    data = archive.read(name).decode("utf-8-sig")
+    if "<!DOCTYPE" in data or "<!ENTITY" in data:
+        raise ValueError("XML declarations")
+    return ET.fromstring(data)
+
+
+def spreadsheet_text(element):
+    parent = element.find(f"{{{MAIN}}}is")
+    if parent is not None:
+        element = parent
+    plain = element.findtext(f"{{{MAIN}}}t", "")
+    value = plain + "".join(part.text or "" for part in element.findall(f"{{{MAIN}}}r/{{{MAIN}}}t"))
+    decoded = XML_UNESCAPE.sub(lambda match: chr(int(match[1], 16)), value)
+    return decoded.encode("utf-16", errors="surrogatepass").decode("utf-16")
+
+
+def sheet_cells(sheet, strings):
+    rows = sheet.find(f"{{{MAIN}}}sheetData")
+    if sheet.tag != f"{{{MAIN}}}worksheet" or rows is None:
+        raise ValueError("sheetData")
+    previous = 0
+    for row in rows:
+        position = int(row.get("r", previous + 1))
+        if not previous < position <= MAX_ROWS + 1:
+            raise ValueError("row position")
+        for _ in range(previous + 1, position):
+            yield []
+        previous = position
+        cells = []
+        for cell in row:
+            if cell.find(f"{{{MAIN}}}f") is not None:
+                raise svc.RuleError("수식이 포함된 XLSX입니다. 값으로 저장한 뒤 다시 가져와 주세요.")
+            ref = re.fullmatch(r"([A-Z]{1,3})([0-9]+)", cell.get("r", ""))
+            if ref:
+                column = 0
+                for letter in ref[1]:
+                    column = column * 26 + ord(letter) - 64
+                if int(ref[2]) != position:
+                    raise ValueError("cell row")
+            elif "r" not in cell.attrib:
+                column = len(cells) + 1
+            else:
+                raise ValueError("cell reference")
+            if not len(cells) < column <= MAX_COLUMNS:
+                raise ValueError("cell column")
+            value = cell.findtext(f"{{{MAIN}}}v", "")
+            kind = cell.get("t", "n")
+            if kind == "s":
+                if not value.isascii() or not value.isdigit():
+                    raise ValueError("shared string index")
+                value = strings[int(value)]
+            elif kind == "inlineStr":
+                value = spreadsheet_text(cell)
+            elif kind not in ("n", "str", "b", "d"):
+                raise ValueError("cell type")
+            cells.extend([""] * (column - len(cells) - 1))
+            cells.append(value)
+        yield cells
+
+
+def read_xlsx(data):
+    try:
+        with ZipFile(BytesIO(data)) as archive:
+            names = archive.namelist()
+            if len(names) != len(set(names)) or sum(item.file_size for item in archive.infolist()) > MAX_XML:
+                raise ValueError("package size")
+            if "[Content_Types].xml" not in names or "_rels/.rels" not in names:
+                raise ValueError("package metadata")
+            workbook = xml_part(archive, "xl/workbook.xml")
+            sheets = workbook.findall(f"{{{MAIN}}}sheets/{{{MAIN}}}sheet")
+            if len(sheets) != 1:
+                raise ValueError("sheet count")
+            sheet_id = sheets[0].attrib[f"{{{OFFICE}}}id"]
+            relationships = xml_part(archive, "xl/_rels/workbook.xml.rels")
+            relation, = (item for item in relationships if item.get("Id") == sheet_id)
+            target = relation.attrib["Target"]
+            if relation.get("TargetMode") == "External" or relation.get("Type") != f"{OFFICE}/worksheet":
+                raise ValueError("external worksheet")
+            sheet_name = target.lstrip("/") if target.startswith("/") else f"xl/{target}"
+            if not re.fullmatch(r"xl/worksheets/[^/]+\.xml", sheet_name):
+                raise ValueError("worksheet path")
+            strings = []
+            if "xl/sharedStrings.xml" in names:
+                shared = xml_part(archive, "xl/sharedStrings.xml")
+                strings = [spreadsheet_text(item) for item in shared.findall(f"{{{MAIN}}}si")]
+            return bounded_rows(sheet_cells(xml_part(archive, sheet_name), strings))
+    except svc.RuleError:
+        raise
+    except (BadZipFile, ET.ParseError, ValueError, KeyError, IndexError, RuntimeError, NotImplementedError) as exc:
+        raise svc.RuleError("XLSX 파일이 손상되었거나 단일 시트 형식이 아닙니다.") from exc
+
+
+def read_upload(filename, data):
+    if not 0 < len(data) <= MAX_FILE:
+        raise svc.RuleError("5MB 이하의 비어 있지 않은 파일을 선택해 주세요.")
+    extension = PurePosixPath(filename).suffix.lower()
+    if extension == ".csv":
+        return read_csv(data)
+    if extension == ".xlsx":
+        return read_xlsx(data)
+    raise svc.RuleError("CSV 또는 XLSX 파일을 선택해 주세요.")
+
+
+def member_export_rows(conn, *, contacts):
+    indices = [index for index, label in enumerate(MEMBER_HEADERS) if contacts or label not in MEMBER_CONTACT_HEADERS]
+    yield tuple(MEMBER_HEADERS[index] for index in indices)
+    rows = conn.execute("""
+        SELECT h.chukwon_no, h.kind, h.phone, h.mobile, h.zipcode, h.road_addr, h.addr_detail,
+               h.addr_unknown, h.sms_ok, h.flags_review, head.name AS head_name,
+               m.id AS member_id, m.name, m.relation, m.birth_y, m.birth_m, m.birth_d,
+               m.calendar, m.mobile AS member_mobile, m.ord, m.id = h.head_member_id AS is_head
+        FROM household h LEFT JOIN member head ON head.id = h.head_member_id
+        LEFT JOIN member m ON m.household_id = h.id
+        ORDER BY h.chukwon_no, m.ord, m.id
+    """)
+    for row in rows:
+        values = [row[key] for key in HOUSEHOLD_FIELDS.values()]
+        parts = [row[key] for key in ("birth_y", "birth_m", "birth_d")]
+        birthday = "{:04d}-{:02d}-{:02d}".format(*(value or 0 for value in parts)) if any(parts) else ""
+        cells = (row["chukwon_no"], row["head_name"] or "", *values, row["name"] or "", row["relation"] or "",
+                 birthday, row["calendar"] or "", row["member_mobile"], row["ord"] or "",
+                 row["is_head"] or 0, row["member_id"] or "")
+        yield cells if contacts else tuple(cells[index] for index in indices)
+
+
+def ledger_export_rows(conn, **filters):
+    yield LEDGER_HEADERS
+    for row in svc.ledger_rows(conn, **filters):
+        yield (row["tx_date"], row["direction"], row["account_path"] or row["account_name"], row["amount"], row["method"],
+               row["payer_name"], row["chukwon_no"] or "", row["status"])
+
+
+def binary_export(rows, extension):
+    rows = list(rows)
+    if extension == "csv":
+        return write_csv(rows), CSV_TYPE, len(rows) - 1
+    return write_xlsx(rows), XLSX_TYPE, len(rows) - 1
+
+
+@dataclass
+class ImportRow:
+    number: int
+    household_no: str
+    head: str
+    household: dict
+    member: dict
+    member_id: int | None
+    is_head: bool
+
+
+@dataclass
+class PersonChange:
+    row_number: int
+    previous: dict | None
+    values: dict
+    head: bool
+
+    @property
+    def changed(self):
+        return self.previous != self.values
+
+
+@dataclass
+class ImportGroup:
+    key: str
+    rows: list = field(default_factory=list)
+    target: dict | None = None
+    candidates: list = field(default_factory=list)
+    household: dict = field(default_factory=dict)
+    people: list = field(default_factory=list)
+    results: list = field(default_factory=list)
+
+    @property
+    def number(self):
+        return self.rows[0].number
+
+    @property
+    def changed(self):
+        return not self.target or any(self.target[key] != value for key, value in self.household.items())
+
+
+@dataclass
+class ImportReview:
+    digest: str
+    groups: list
+    errors: list
+
+    @property
+    def results(self):
+        return sorted([*self.errors, *(result for group in self.groups for result in group.results)])
+
+    @property
+    def counts(self):
+        counts = dict.fromkeys((NEW, UPDATE, SAME, AMBIGUOUS, ERROR, SKIP), 0)
+        for _, status, _ in self.results:
+            counts[status] += 1
+        return counts
+
+    @property
+    def ready(self):
+        return bool(self.groups) and all(status not in (ERROR, AMBIGUOUS) for _, status, _ in self.results)
+
+
+def boolean(text, label):
+    return int(svc.choice(text, label, ("0", "1"))) if text else 0
+
+
+def phone(text, label):
+    text = svc.clean(text, label, limit=40)
+    if text and (not re.fullmatch(r"\+?[0-9 ()-]+", text) or not 7 <= len(svc.digits(text)) <= 15):
+        raise svc.RuleError(f"{label} 형식을 확인해 주세요.")
+    return text
+
+
+def birth_values(value, calendar):
+    if not value:
+        return dict.fromkeys(("birth_y", "birth_m", "birth_d"))
+    if not re.fullmatch(r"[0-9]{4}(?:-[0-9]{2}(?:-[0-9]{2})?)?", value):
+        raise svc.RuleError("생년월일은 YYYY-MM-DD 형식으로 입력해 주세요.")
+    parts = [int(item) or None for item in value.split("-")]
+    parts.extend([None] * (3 - len(parts)))
+    fields = dict(zip(("birth_y", "birth_m", "birth_d"), parts))
+    svc.birth_parts({**fields, "calendar": calendar})
+    return fields
+
+
+def normalized_row(number, raw):
+    values = {key: original_cell(value).strip() for key, value in raw.items()}
+    head = svc.clean(values["대주"], "대주 이름", required=True, limit=60)
+    household_no = values.get("축원번호", "")
+    if household_no:
+        if not re.fullmatch(r"[0-9]{1,18}", household_no) or int(household_no) == 0:
+            raise svc.RuleError("축원번호는 1~18자리 숫자로 입력해 주세요.")
+        household_no = household_no.zfill(6)
+    household = {field_name: values[label] for label, field_name in HOUSEHOLD_FIELDS.items() if label in values}
+    if household.get("kind") == "":
+        household["kind"] = "신도"
+    for name in HOUSEHOLD_FLAGS.intersection(household):
+        label = next(label for label in HOUSEHOLD_FIELDS if HOUSEHOLD_FIELDS[label] == name)
+        household[name] = boolean(household[name], label)
+    for name, label in (("phone", "전화번호"), ("mobile", "휴대전화")):
+        if name in household:
+            household[name] = phone(household[name], label)
+    svc.household_values(household)
+    name = svc.clean(values.get("성명"), "성명", limit=60)
+    relation = values.get("관계", "")
+    if relation and relation not in RELATIONS:
+        raise svc.RuleError("관계 값을 확인해 주세요.")
+    has_head_flag = bool(values.get("대주 여부", ""))
+    is_head = (bool(boolean(values["대주 여부"], "대주 여부")) if has_head_flag else
+               (not name or name == head and relation in ("", "본인", "대주", "세대주")))
+    if is_head and name and name != head:
+        raise svc.RuleError("대주와 대주로 표시한 가족의 성명이 다릅니다.")
+    if not is_head and not name:
+        raise svc.RuleError("가족 성명을 입력해 주세요.")
+    if not is_head and not relation:
+        raise svc.RuleError("가족 관계를 입력해 주세요.")
+    member = {"name": name or head}
+    if relation:
+        member["relation"] = relation
+    if "음양" in values:
+        member["calendar"] = svc.choice(values["음양"] or "양", "음양", ("양", "음"))
+    if "생년월일" in values:
+        member.update(birth_values(values["생년월일"], member.get("calendar", "양")))
+    if "가족 휴대전화" in values:
+        member["mobile"] = phone(values["가족 휴대전화"], "가족 휴대전화")
+    if values.get("순서"):
+        member["ord"] = svc.number(values["순서"], "순서", 1, 99999)
+    member_id = svc.number(values.get("가족번호"), "가족번호", 1, 999_999_999_999_999_999, optional=True)
+    return ImportRow(number, household_no, head, household, member, member_id, is_head)
+
+
+def parsed_groups(filename, data):
+    source = read_upload(filename, data)
+    if not source:
+        raise svc.RuleError("머리글과 가져올 행이 필요합니다.")
+    headers = [value.strip() for value in source[0]]
+    if ("대주" not in headers or len(headers) != len(set(headers))
+            or not set(headers).issubset(MEMBER_HEADERS)):
+        raise svc.RuleError("열 이름을 확인해 주세요. 대주 열이 필요하며 지원 열은 신도 내보내기 파일에서 확인할 수 있습니다.")
+    groups, errors = {}, []
+    for number, cells in enumerate(source[1:], 2):
+        if not any(value.strip() for value in cells):
+            continue
+        try:
+            if len(cells) > len(headers):
+                raise svc.RuleError("머리글보다 자료 열이 많습니다.")
+            raw = dict(zip(headers, cells + [""] * (len(headers) - len(cells))))
+            row = normalized_row(number, raw)
+        except svc.RuleError as exc:
+            errors.append((number, ERROR, str(exc)))
+            continue
+        group_key = f"number:{row.household_no}" if row.household_no else f"row:{number}"
+        groups.setdefault(group_key, ImportGroup(group_key)).rows.append(row)
+    if not groups and not errors:
+        raise svc.RuleError("가져올 행이 없습니다.")
+    return list(groups.values()), errors
+
+
+def resulting_person(existing, row_number, fields, *, head, next_order, mobile=""):
+    defaults = {"name": "", "relation": "본인", "calendar": "양", "birth_y": None, "birth_m": None,
+                "birth_d": None, "mobile": mobile, "ord": next_order}
+    previous = {key: existing[key] for key in defaults} if existing else None
+    values = {**(previous or defaults), **fields}
+    svc.birth_parts(values)
+    return PersonChange(row_number, previous, values, head)
+
+
+def plan_group(group, members, prior_members):
+    first = group.rows[0]
+    if any(row.head != first.head or row.household != first.household for row in group.rows):
+        raise svc.RuleError("같은 축원번호의 대주 또는 세대 정보가 서로 다릅니다.")
+    group.household = {**(HOUSEHOLD_DEFAULTS if not group.target else {}), **first.household}
+    if group.target and group.target["flags_review"]:
+        group.household["flags_review"] = 1
+    head_id = group.target["head_member_id"] if group.target else None
+    head_rows = [row for row in group.rows if row.is_head]
+    if len(head_rows) > 1:
+        raise svc.RuleError("같은 축원번호에 대주가 두 명 이상입니다.")
+    by_id = {person["id"]: person for person in members}
+    by_identity = {}
+    for person in members:
+        if person["id"] != head_id:
+            by_identity.setdefault((person["name"], person["relation"]), []).append(person)
+    used = {head_id}
+    next_order = max((person["ord"] for person in members), default=1)
+    for row in group.rows:
+        if row.is_head:
+            previous = by_id.get(head_id)
+        else:
+            previous = by_id.get(prior_members.get(row.number, row.member_id))
+            if previous and previous["id"] == head_id:
+                raise svc.RuleError("대주의 가족번호를 다른 가족에게 사용할 수 없습니다.")
+            if previous is None:
+                matches = by_identity.get((row.member["name"], row.member["relation"]), ())
+                if len(matches) > 1:
+                    raise svc.RuleError("같은 이름과 관계의 가족이 여러 명입니다. 가족번호를 확인해 주세요.")
+                previous = matches[0] if matches else None
+            if previous and previous["id"] in used:
+                raise svc.RuleError("한 가족이 파일에 여러 번 지정되어 있습니다.")
+            if previous:
+                used.add(previous["id"])
+            else:
+                next_order += 1
+        change = resulting_person(previous, row.number, row.member, head=row.is_head,
+                                  next_order=1 if row.is_head else next_order,
+                                  mobile=first.household.get("mobile", "") if row.is_head else "")
+        group.people.append((previous["id"] if previous else None, change))
+    if not head_rows:
+        group.people.insert(0, (head_id, resulting_person(by_id.get(head_id), first.number,
+                            {"name": first.head}, head=True, next_order=1,
+                            mobile=first.household.get("mobile", ""))))
+    changed_people = {change.row_number for _, change in group.people if change.changed}
+    for row in group.rows:
+        status = (NEW if not group.target else UPDATE if row.number in changed_people
+                  or row.number == first.number and group.changed else SAME)
+        group.results.append((row.number, status, group.target["chukwon_no"] if group.target else row.household_no))
+
+
+def assess_import(conn, filename, data, choices):
+    groups, errors = parsed_groups(filename, data)
+    digest = sha256(data).hexdigest()
+    existing = [dict(row) for row in svc.search_households(conn)]
+    by_id = {item["id"]: item for item in existing}
+    by_number = {item["chukwon_no"]: item for item in existing}
+    by_contact = {}
+    for item in existing:
+        for digits in {svc.digits(item["phone"]), svc.digits(item["mobile"])} - {""}:
+            by_contact.setdefault((item["head_name"], digits), []).append(item)
+    prior = dict(conn.execute("SELECT group_key, household_id FROM import_match WHERE file_sha256 = ?", (digest,)))
+    previous_members = dict(conn.execute("""
+        SELECT row_number, member_id FROM import_member_match WHERE file_sha256 = ?
+    """, (digest,)))
+    used = {}
+    allowed_choices = set()
+    for group in groups:
+        row = group.rows[0]
+        if group.key in prior and prior[group.key] is None:
+            group.results = [(item.number, SKIP, "이전에 건너뛴 행") for item in group.rows]
+            continue
+        if group.key in prior:
+            group.target = by_id[prior[group.key]]
+        elif row.household_no:
+            group.target = by_number.get(row.household_no)
+        else:
+            phones = {svc.digits(row.household.get(key, "")) for key in ("phone", "mobile")} - {""}
+            matches = {item["id"]: item for number in phones for item in by_contact.get((row.head, number), ())}
+            group.candidates = sorted(matches.values(), key=lambda item: item["chukwon_no"])
+            if len(group.candidates) == 1:
+                group.target = group.candidates[0]
+            elif group.candidates:
+                allowed_choices.add(row.number)
+                choice = choices.get(row.number, "")
+                if not choice:
+                    group.results = [(row.number, AMBIGUOUS, "이름과 전화번호가 일치하는 세대가 여러 곳입니다.")]
+                    continue
+                if choice == "skip":
+                    group.results = [(row.number, SKIP, "검토에서 건너뛴 행")]
+                    continue
+                if choice != "new":
+                    group.target = next((item for item in group.candidates if str(item["id"]) == choice), None)
+                    if group.target is None:
+                        group.results = [(row.number, ERROR, "목록에 있는 검토 선택지를 골라 주세요.")]
+                        continue
+        try:
+            target_id = group.target["id"] if group.target else None
+            if target_id and target_id in used:
+                raise svc.RuleError(f"{used[target_id]}행과 같은 세대를 지정했습니다. 한 축원번호로 묶어 주세요.")
+            plan_group(group, svc.members(conn, target_id) if target_id else (), previous_members)
+            if target_id:
+                used[target_id] = row.number
+        except svc.RuleError as exc:
+            group.results = [(item.number, ERROR, str(exc)) for item in group.rows]
+    for number in choices.keys() - allowed_choices:
+        errors.append((number, ERROR, "현재 검토 목록에 없는 선택입니다. 파일을 다시 확인해 주세요."))
+    return ImportReview(digest, groups, errors)
+
+
+def dry_run(conn, filename, data, choices=None):
+    if conn.in_transaction:
+        return assess_import(conn, filename, data, choices or {})
+    conn.execute("BEGIN")
+    try:
+        return assess_import(conn, filename, data, choices or {})
+    finally:
+        conn.rollback()
+
+
+def review_token(conn, review, choices, actor):
+    groups = [[group.key, group.target, group.candidates, group.household,
+               [(member_id, change.previous, change.values, change.head) for member_id, change in group.people]]
+              for group in review.groups]
+    return db.signed_review(conn, "member.import",
+                            [review.digest, review.results, groups, sorted(choices.items()), actor["id"]])
+
+
+def verify_review_token(conn, review, choices, actor, token):
+    return (re.fullmatch(r"[0-9a-f]{64}", token) is not None
+            and hmac.compare_digest(token, review_token(conn, review, choices, actor)))
+
+
+def table_counts(conn):
+    return dict(conn.execute("""
+        SELECT 'household', COUNT(*) FROM household UNION ALL SELECT 'member', COUNT(*) FROM member
+    """))
+
+
+def save_group(conn, group):
+    current = group.target
+    if not current:
+        household_id = svc.create_household(conn, group.rows[0].head,
+                                            chukwon_no=group.rows[0].household_no or None, **group.household)
+    else:
+        household_id = current["id"]
+        if group.changed:
+            svc.update_household(conn, household_id, **group.household)
+    if group.household.get("flags_review") and (not current or not current["flags_review"]):
+        conn.execute("UPDATE household SET flags_review = 1 WHERE id = ?", (household_id,))
+    checked_member = []
+    for member_id, change in group.people:
+        old_id = member_id
+        if change.head and not current:
+            member_id = svc.get_household(conn, household_id)["head_member_id"]
+        if change.changed:
+            member_id = svc.save_member(conn, household_id, member_id, **change.values)
+        if change.head and (not current or old_id is None):
+            svc.change_head(conn, household_id, member_id)
+        checked_member.append((member_id, change))
+    stored = svc.get_household(conn, household_id)
+    if any(stored[key] != value for key, value in group.household.items()):
+        raise svc.RuleError("저장한 세대 정보가 검토 결과와 다릅니다.")
+    for member_id, change in checked_member:
+        member = svc.get_member(conn, household_id, member_id)
+        if (any(member[key] != value for key, value in change.values.items())
+                or change.head and stored["head_member_id"] != member_id):
+            raise svc.RuleError("저장한 가족 정보가 검토 결과와 다릅니다.")
+    matched_members = {change.row_number: member_id for member_id, change in checked_member}
+    return household_id, stored["chukwon_no"], matched_members
+
+
+class StaleReview(svc.RuleError):
+    """가져오기 검토 후 선택 또는 원본 기록이 바뀌었다."""
+
+
+def commit_import(conn, filename, data, choices, actor, token):
+    with db.atomic(conn):
+        review = dry_run(conn, filename, data, choices)
+        if not review.ready or not verify_review_token(conn, review, choices, actor, token):
+            raise StaleReview("검토 결과 또는 선택이 바뀌었습니다. 다시 검토해 주세요.")
+        before = table_counts(conn)
+        expected = dict(before)
+        changed = []
+        ordered = sorted(review.groups, key=lambda group: (not bool(group.rows[0].household_no), group.number))
+        for group in ordered:
+            household_id = None
+            if group.people:
+                expected["household"] += int(group.target is None)
+                expected["member"] += sum(change.previous is None for _, change in group.people)
+                household_id, number, members = save_group(conn, group)
+                conn.executemany("INSERT INTO import_member_match VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+                                 [(review.digest, row_number, member_id) for row_number, member_id in members.items()])
+                if group.changed or any(change.changed for _, change in group.people):
+                    changed.append(number)
+            conn.execute("INSERT INTO import_match VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+                         (review.digest, group.key, household_id))
+        actual = table_counts(conn)
+        if actual != expected:
+            raise svc.RuleError("저장 건수가 검토 결과와 달라 전체 가져오기를 취소했습니다.")
+        auth.audit(conn, actor, "import.commit", "household", None, {
+            "sha256": review.digest, "counts": review.counts,
+            "household_added": actual["household"] - before["household"],
+            "member_added": actual["member"] - before["member"],
+        })
+        return {"counts": review.counts, "before": before, "expected": expected, "actual": actual,
+                "household_numbers": sorted(changed)}
+
+
+def cli_choices(entries):
+    output = {}
+    for entry in entries:
+        number, separator, choice = entry.partition("=")
+        number = svc.number(number, "검토 행 번호", 2, MAX_ROWS + 1)
+        if not separator or number in output or not re.fullmatch(r"new|skip|[1-9][0-9]{0,17}", choice):
+            raise svc.RuleError("검토는 --choice 행번호=new, skip 또는 세대 식별번호로 지정해 주세요.")
+        output[number] = choice
+    return output
