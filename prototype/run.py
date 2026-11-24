@@ -84,7 +84,7 @@ def run_import(database, filename, *, username, password, choices, commit=False,
         return {
             "sha256": review.digest, "counts": review.counts, "rows": review.results,
             "choices": {str(group.number): [[row["id"], row["chukwon_no"]] for row in group.candidates]
-                        for group in review.groups if len(group.candidates) > 1},
+                        for group in review.groups if group.candidates},
             "review_token": transfer.review_token(conn, review, choices, actor) if review.ready else None,
         }
 

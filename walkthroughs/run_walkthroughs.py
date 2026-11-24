@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 import os
 from pathlib import Path
 import re
@@ -56,6 +57,10 @@ REQUIRED_LABELS = tuple(
     ("/admin/import#result", "가져오기 대조 결과", "heading"),
     ("/admin/import#result", "축원 세대", "cell"), ("/admin/import#result", "가족", "cell"),
     ("/admin/import#result", "신도 Excel 내보내기", "link"),
+    ("/receipts?household=1", "{receipt_no} 명세서 선택", None),
+    ("/receipts?household=1", "기부자별 발급명세서", "button"),
+    ("/receipts/statement?ids={receipt_id}", "기부자별 발급명세서 미리보기", "heading"),
+    ("/receipts/statement?ids={receipt_id}", "발급 합계", "group"),
 )
 
 
@@ -95,7 +100,7 @@ def ready_url(server, startup_log):
 
 @contextmanager
 def local_app():
-    with TemporaryDirectory(prefix=".round5-", dir=WALKTHROUGHS) as temp:
+    with TemporaryDirectory(prefix=".app-", dir=WALKTHROUGHS) as temp:
         temp = Path(temp)
         startup_log = temp / "server.log"
         database = str(temp / "walkthrough.db")
@@ -125,7 +130,7 @@ def local_app():
                     server.wait(timeout=4)
 
 
-def new_household(page, expect):
+def new_household(page, expect, screenshots):
     page.goto("/chukwon/new")
     head = page.get_by_label("대주 성명", exact=True)
     expect(head).to_be_focused()
@@ -142,7 +147,7 @@ def new_household(page, expect):
     expect(page.get_by_role("status")).to_have_text("축원을 저장했습니다.")
     expect(page.get_by_role("heading", name="축원문", exact=True)).to_be_visible()
     expect(page.locator("#family")).to_contain_text("가상별가람")
-    page.screenshot(path=SCREENSHOTS / "a_household.png", full_page=True)
+    page.screenshot(path=screenshots / "a_household.png", full_page=True)
 
     page.get_by_role("link", name="가족입력", exact=True).click()
     member = page.get_by_label("성명", exact=True)
@@ -159,7 +164,7 @@ def new_household(page, expect):
     expect(page.get_by_role("status")).to_have_text("가족 정보를 저장했습니다.")
     expect(page.locator("#family")).to_contain_text("가상봄나리")
     expect(page.locator("#family")).to_be_focused()
-    page.screenshot(path=SCREENSHOTS / "a_family.png", full_page=True)
+    page.screenshot(path=screenshots / "a_family.png", full_page=True)
 
     page.get_by_role("link", name="영가입력", exact=True).click()
     spirit = page.get_by_label("영가명", exact=True)
@@ -176,7 +181,7 @@ def new_household(page, expect):
     expect(saved.get_by_role("cell", name="여", exact=True)).to_be_visible()
     expect(saved.get_by_role("cell", name="가상별가람", exact=True)).to_be_visible()
     expect(spirits).to_be_focused()
-    page.screenshot(path=SCREENSHOTS / "a_spirit.png", full_page=True)
+    page.screenshot(path=screenshots / "a_spirit.png", full_page=True)
 
 
 def ledger_row(page, memo):
@@ -187,7 +192,7 @@ def amount(text):
     return int(text.strip().removesuffix("원").replace(",", ""))
 
 
-def lamp_intake(page, expect):
+def lamp_intake(page, expect, screenshots):
     page.goto("/intake")
     page.get_by_label("성명", exact=True).fill("진한결")
     page.get_by_role("button", name="축원검색", exact=True).click()
@@ -204,7 +209,7 @@ def lamp_intake(page, expect):
     expect(page.get_by_role("definition")).to_have_text(["100,000원", "30,000원", "70,000원"])
     expect(page.get_by_role("cell", name="2번 · 대웅전 A열 02", exact=True)).to_be_visible()
     expect(page.get_by_role("link", name="입금", exact=True)).to_be_visible()
-    page.screenshot(path=SCREENSHOTS / "b_intake.png", full_page=True)
+    page.screenshot(path=screenshots / "b_intake.png", full_page=True)
 
     page.get_by_role("link", name="입금", exact=True).click()
     expect(page.get_by_label("금액 (원)", exact=True)).to_have_value("70000")
@@ -220,7 +225,7 @@ def lamp_intake(page, expect):
         entry = ledger_row(page, memo)
         expect(entry.get_by_role("cell", name=value, exact=True)).to_be_visible()
         expect(entry.get_by_role("cell", name="행사수입 › 행사 동참금 › 인등", exact=True)).to_be_visible()
-    page.screenshot(path=SCREENSHOTS / "b_paid.png", full_page=True)
+    page.screenshot(path=screenshots / "b_paid.png", full_page=True)
 
 
 def fill_ledger(page, day, direction, account, value, memo, household=None):
@@ -240,7 +245,7 @@ def add_ledger(page, expect, day, direction, account, value, memo, household=Non
     expect(page.get_by_role("status")).to_have_text("수입지출 내역을 저장했습니다.")
 
 
-def daily_close(page, expect):
+def daily_close(page, expect, screenshots):
     page.goto("/ledger")
     day = page.get_by_label("날짜", exact=True).input_value()
     income, expense, net, count = page.get_by_role("definition").all_text_contents()
@@ -256,7 +261,7 @@ def daily_close(page, expect):
     expect(income_row.get_by_role("cell", name="50,000원", exact=True)).to_be_visible()
     expect(expense_row.get_by_role("cell", name="12,000원", exact=True)).to_be_visible()
     edit_url = income_row.get_by_role("link", name="수정", exact=True).get_attribute("href")
-    page.screenshot(path=SCREENSHOTS / "c_ledger.png", full_page=True)
+    page.screenshot(path=screenshots / "c_ledger.png", full_page=True)
 
     page.get_by_role("link", name="일일 결산", exact=True).click()
     page.once("dialog", lambda dialog: dialog.accept())
@@ -264,13 +269,13 @@ def daily_close(page, expect):
     expect(page.get_by_role("status")).to_have_text("일일 결산을 완료했습니다.")
     for memo in (income_memo, expense_memo):
         expect(ledger_row(page, memo).get_by_role("cell", name="결산", exact=True)).to_be_visible()
-    page.screenshot(path=SCREENSHOTS / "c_closed.png", full_page=True)
+    page.screenshot(path=screenshots / "c_closed.png", full_page=True)
     response = page.goto(edit_url)
     assert response.status == 422, f"결산 후 수정 화면 응답 {response.status}"
     expect(page.get_by_role("alert")).to_have_text("결산된 내역은 수정할 수 없습니다")
 
 
-def donation_receipt(page, expect):
+def donation_receipt(page, expect, screenshots):
     page.goto("/ledger")
     day = page.get_by_label("날짜", exact=True).input_value()
     household = "000001 · 김하늘"
@@ -290,17 +295,23 @@ def donation_receipt(page, expect):
     receipt = page.get_by_role("article")
     for text in ("(직인)", "금 팔만원정", "******-*******", "80,000원"):
         expect(receipt).to_contain_text(text)
-    page.screenshot(path=SCREENSHOTS / "d_receipt_preview.png", full_page=True)
+    page.screenshot(path=screenshots / "d_receipt_preview.png", full_page=True)
     page.get_by_role("link", name="돌아가기", exact=True).click()
     expect(page.get_by_role("heading", name="기부금영수증 발급내역", exact=True)).to_be_visible()
     issued = page.get_by_role("row").filter(has=page.get_by_role("cell", name="김하늘", exact=True))
     expect(issued.get_by_role("link", name=f"{day[:4]}-0001", exact=True)).to_be_visible()
     expect(issued.get_by_role("cell", name="발급", exact=True)).to_be_visible()
     expect(issued.get_by_role("cell", name="80,000원", exact=True)).to_be_visible()
-    page.screenshot(path=SCREENSHOTS / "d_receipt_history.png", full_page=True)
+    page.screenshot(path=screenshots / "d_receipt_history.png", full_page=True)
+    issued.get_by_label(f"{day[:4]}-0001 명세서 선택", exact=True).check()
+    page.get_by_role("button", name="기부자별 발급명세서", exact=True).click()
+    expect(page.get_by_role("heading", name="기부자별 발급명세서 미리보기", exact=True)).to_be_visible()
+    expect(page.get_by_role("group", name="발급 합계", exact=True)).to_have_text("합계 80,000원 금 팔만원정")
+    expect(page.get_by_role("article")).to_contain_text("(직인)")
+    page.screenshot(path=screenshots / "d_donor_statement.png", full_page=True)
 
 
-def print_households(page, expect):
+def print_households(page, expect, screenshots):
     page.goto("/print")
     page.get_by_label("대상", exact=True).select_option(label="전체신도")
     page.get_by_label("양식", exact=True).select_option(label="축원문")
@@ -310,13 +321,13 @@ def print_households(page, expect):
     for index, (head, family) in enumerate((("김하늘", "박하람"), ("박서연", "이봄이"))):
         expect(sheets.nth(index)).to_contain_text(f"대주 {head}")
         expect(sheets.nth(index).get_by_role("listitem").filter(has_text=f"배우자 {family}")).to_be_visible()
-    page.screenshot(path=SCREENSHOTS / "e_chukwon_preview.png")
+    page.screenshot(path=screenshots / "e_chukwon_preview.png")
     back = page.get_by_role("link", name="돌아가기", exact=True)
     expect(back).to_have_attribute("href", "/print?scope=all&format=chukwon")
     back.click()
     expect(page.get_by_label("대상", exact=True)).to_have_value("all")
     expect(page.get_by_label("양식", exact=True)).to_have_value("chukwon")
-    page.screenshot(path=SCREENSHOTS / "e_print_hub.png", full_page=True)
+    page.screenshot(path=screenshots / "e_print_hub.png", full_page=True)
 
 
 def login(page, user, pw):
@@ -327,10 +338,10 @@ def login(page, user, pw):
     page.wait_for_url("/")
 
 
-def permissions_audit(page, expect, admin_password, viewer_password):
+def permissions_audit(page, expect, screenshots, admin_password, viewer_password):
     page.goto("/login")
     expect(page.get_by_role("heading", name="로그인", exact=True)).to_be_visible()
-    page.screenshot(path=SCREENSHOTS / "f_login.png", full_page=True)
+    page.screenshot(path=screenshots / "f_login.png", full_page=True)
     login(page, "viewer", viewer_password)
     day = datetime.now(KST).date().isoformat()
     fill_ledger(page, day, "수입", "보시금 › 시주금 › 시주금", 10_000, "가상 권한 확인")
@@ -339,7 +350,7 @@ def permissions_audit(page, expect, admin_password, viewer_password):
         page.get_by_role("button", name="저장", exact=True).click()
     assert submitted.value.status == 403, f"조회 계정의 저장 응답 {submitted.value.status}"
     expect(page.get_by_role("alert")).to_have_text("이 작업을 할 권한이 없습니다.")
-    page.screenshot(path=SCREENSHOTS / "f_denied.png", full_page=True)
+    page.screenshot(path=screenshots / "f_denied.png", full_page=True)
     page.get_by_role("button", name="로그아웃", exact=True).click()
     login(page, "admin", admin_password)
     page.goto("/admin/audit")
@@ -349,10 +360,10 @@ def permissions_audit(page, expect, admin_password, viewer_password):
     denied = page.get_by_role("row").filter(has=page.get_by_role("cell", name="ledger_editor", exact=True))
     expect(denied.get_by_role("cell", name="access.denied", exact=True)).to_be_visible()
     expect(page.get_by_role("cell", name="login.success", exact=True)).to_have_count(2)
-    page.screenshot(path=SCREENSHOTS / "f_audit.png", full_page=True)
+    page.screenshot(path=screenshots / "f_audit.png", full_page=True)
 
 
-def import_export(page, expect):
+def import_export(page, expect, screenshots):
     sys.path.insert(0, str(ROOT / "prototype"))
     from kumgang import transfer
 
@@ -368,7 +379,7 @@ def import_export(page, expect):
     page.get_by_role("button", name="검토 시작", exact=True).click()
     expect(page.get_by_role("heading", name="자료 가져오기 검토", exact=True)).to_be_visible()
     expect(page.get_by_role("cell", name="검토 필요", exact=True)).to_have_count(1)
-    page.screenshot(path=SCREENSHOTS / "g_dryrun.png", full_page=True)
+    page.screenshot(path=screenshots / "g_dryrun.png", full_page=True)
     page.get_by_label("2행 처리", exact=True).select_option(label="새 세대")
     page.get_by_role("button", name="선택 검토", exact=True).click()
     page.get_by_role("button", name="확정", exact=True).click()
@@ -377,7 +388,7 @@ def import_export(page, expect):
         row = page.get_by_role("row").filter(has=page.get_by_role("cell", name=label, exact=True))
         _, before, expected, actual = row.get_by_role("cell").all_text_contents()
         assert int(before) + 1 == int(expected) == int(actual), (label, before, expected, actual)
-    page.screenshot(path=SCREENSHOTS / "g_reconciled.png", full_page=True)
+    page.screenshot(path=screenshots / "g_reconciled.png", full_page=True)
     with page.expect_download() as downloaded:
         page.get_by_role("link", name="신도 Excel 내보내기", exact=True).click()
     assert downloaded.value.suggested_filename == "members.xlsx"
@@ -390,14 +401,15 @@ SCENARIOS = (
     ("A. 축원·가족·영가", new_household, ("a_household.png", "a_family.png", "a_spirit.png")),
     ("B. 인등 접수·분납", lamp_intake, ("b_intake.png", "b_paid.png")),
     ("C. 수입·지출과 일일 결산", daily_close, ("c_ledger.png", "c_closed.png")),
-    ("D. 기부금영수증", donation_receipt, ("d_receipt_preview.png", "d_receipt_history.png")),
+    ("D. 기부금영수증", donation_receipt,
+     ("d_receipt_preview.png", "d_receipt_history.png", "d_donor_statement.png")),
     ("E. 전체신도 인쇄", print_households, ("e_print_hub.png", "e_chukwon_preview.png")),
     ("F. 권한·감사", permissions_audit, ("f_login.png", "f_denied.png", "f_audit.png")),
     ("G. 가져오기·내보내기", import_export, ("g_dryrun.png", "g_reconciled.png")),
 )
 
 
-def run_scenario(scenario, base_url, admin_password, viewer_password):
+def run_scenario(scenario, screenshots, base_url, admin_password, viewer_password):
     try:
         from playwright.sync_api import Error as BrowserError, expect, sync_playwright
     except ModuleNotFoundError as exc:
@@ -417,21 +429,40 @@ def run_scenario(scenario, base_url, admin_password, viewer_password):
             page = browser.new_page(base_url=base_url, viewport={"width": 1440, "height": 1000}, locale="ko-KR")
             page.set_default_timeout(10000)
             if scenario is permissions_audit:
-                scenario(page, expect, admin_password, viewer_password)
+                scenario(page, expect, screenshots, admin_password, viewer_password)
             else:
                 login(page, "admin", admin_password)
-                scenario(page, expect)
+                scenario(page, expect, screenshots)
         finally:
             browser.close()
 
 
-def main():
-    SCREENSHOTS.mkdir(exist_ok=True)
+def report_run(report, screenshots, names, started, finished, passed, failed=0, skipped=0, exit_code=0):
+    begin, end = "<!-- RUN:BEGIN -->", "<!-- RUN:END -->"
+    source = report.read_text(encoding="utf-8")
+    if source.count(begin) != 1 or source.count(end) != 1 or source.index(begin) >= source.index(end):
+        raise ValueError("브라우저 검증 보고서의 실행 기록 위치를 확인해 주세요.")
+    rows = []
+    for name in sorted(names):
+        data = (screenshots / name).read_bytes()
+        rows.append(f"| `screenshots/{name}` | `{sha256(data).hexdigest()}` | {len(data)} |")
+    lines = [
+        "", f"실행 시작 {started:%Y-%m-%d %H:%M:%S} KST · 종료 {finished:%Y-%m-%d %H:%M:%S} KST",
+        f"통과 {passed} · 실패 {failed} · 건너뜀 {skipped} · 종료 코드 {exit_code}",
+        "", "| 화면 캡처 | SHA-256 | 바이트 |", "| --- | --- | ---: |", *rows, "",
+    ]
+    before, _, remaining = source.partition(begin)
+    _, _, after = remaining.partition(end)
+    report.write_text(before + begin + "\n".join(lines) + end + after, encoding="utf-8")
+
+
+def capture_scenarios(screenshots):
+    passed = 0
     failed = skipped = 0
     for name, scenario, files in SCENARIOS:
         try:
             with local_app() as app:
-                run_scenario(scenario, *app)
+                run_scenario(scenario, screenshots, *app)
         except EnvironmentUnavailable as exc:
             skipped += 1
             log(f"SKIP | {name} | {exc}")
@@ -439,10 +470,33 @@ def main():
             failed += 1
             log(f"실패 | {name} | {type(exc).__name__}: {' '.join(str(exc).splitlines())}")
         else:
+            passed += 1
             log(f"통과 | {name} | {', '.join('screenshots/' + file for file in files)}")
-    if failed:
-        return 1
-    return 77 if skipped else 0
+    return passed, failed, skipped
+
+
+def main():
+    started = datetime.now(KST)
+    with TemporaryDirectory(prefix=".captures-", dir=WALKTHROUGHS) as temporary:
+        screenshots = Path(temporary)
+        passed, failed, skipped = capture_scenarios(screenshots)
+        if failed:
+            return 1
+        if skipped:
+            return 77
+        names = [name for _, _, images in SCENARIOS for name in images]
+        if any(not (screenshots / name).is_file() for name in names):
+            log("실패 | 브라우저 검증에서 필요한 화면 캡처를 만들지 못했습니다.")
+            return 1
+        report = WALKTHROUGHS / "REPORT.md"
+        staged_report = screenshots / report.name
+        staged_report.write_bytes(report.read_bytes())
+        report_run(staged_report, screenshots, names, started, datetime.now(KST), passed)
+        SCREENSHOTS.mkdir(exist_ok=True)
+        for name in names:
+            (screenshots / name).replace(SCREENSHOTS / name)
+        staged_report.replace(report)
+    return 0
 
 
 if __name__ == "__main__":

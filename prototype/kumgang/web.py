@@ -707,18 +707,61 @@ class Page:
             svc.get_household(self.conn, household_id)
         choices = [("", "전체 축원"), *((row["id"], household_label(row)) for row in svc.search_households(self.conn))]
         filters = field("축원", select_box, "household", choices, household_id, autofocus=True)
+        sort = self.query.get("sort", "date")
+        filters += field("정렬", select_box, "sort", (("date", "발급일순"), ("no", "발급번호순"),
+                                                     ("amount", "금액순")), sort)
         filters += buttons(button("조회", class_="primary"))
+        can_print = self.user["role"] in auth.ROLE_POLICY[("receipt_statement", "GET")]
         entries = [
-            (link(row["receipt_no"], f'/receipts/{row["id"]}/print'), h(row["year"]), h(row["donor_name"]),
-             h(money(row["total"])), h(row["issued_on"]), badge("취소" if row["voided_at"] else "발급"))
-            for row in svc.receipts(self.conn, household_id or None)
+            ((check("ids", f'{row["receipt_no"]} 명세서 선택', value=row["id"]),) if can_print else ())
+            + (link(row["receipt_no"], f'/receipts/{row["id"]}/print'), h(row["year"]), h(row["donor_name"]),
+               h(money(row["total"])), h(row["issued_on"]), badge("취소" if row["voided_at"] else "발급"))
+            for row in svc.receipts(self.conn, household_id or None, sort=sort)
         ]
         body = panel("조회 조건", form("/receipts", filters, method="get", class_="filters"))
-        body += panel("발급내역", table(("일련번호", "기부 연도", "기부자", "금액", "발급일", "상태"), entries,
-                                    "발급한 기부금영수증이 없습니다."))
+        headings = (("선택",) if can_print else ()) + ("일련번호", "기부 연도", "기부자", "금액", "발급일", "상태")
+        listing = table(headings, entries, "발급한 기부금영수증이 없습니다.")
+        if can_print and entries:
+            listing = form("/receipts/statement", listing + buttons(button("기부자별 발급명세서", class_="primary")),
+                           method="get", class_="stack-form")
+        body += panel("발급내역", listing)
         return self.content("기부금영수증 발급내역", body, actions=link(
             "기부금영수증 발급", url("/receipts/new", household=household_id), class_="button primary"
         ), back=f"/chukwon/{household_id}" if household_id else None)
+
+    def receipt_statement(self):
+        ids = svc.selection_tokens(self.query.get("ids", ()))
+        rows = svc.donor_statement(self.conn, ids=ids, household_id=self.query.get("household"),
+                                   year=self.query.get("year"), donor=self.query.get("donor"))
+        issued, voided = [], []
+        total = 0
+        for row in rows:
+            start, end = row["from_date"], row["to_date"]
+            period = f"{start} ~ {end}" if start != end else start or "—"
+            cells = (h(row["receipt_no"]), h(row["issued_on"]), h(period), h(money(row["total"])))
+            if row["voided_at"]:
+                voided.append(cells)
+            else:
+                issued.append(cells)
+                total += row["total"]
+        first = rows[0]
+        headings = ("발급번호", "발급일", "기부 기간", "금액")
+        body = (
+            '<article class="print-paper receipt-sheet"><h2>기부자별 발급명세서</h2>'
+            '<p class="hint">연화사 시제품 · 견본</p>'
+            '<dl class="print-details">'
+            f'<div><dt>기부자 성명</dt><dd>{h(first["donor_name"])}</dd></div>'
+            f'<div><dt>기부 연도</dt><dd>{h(first["year"])}</dd></div>'
+            f'<div><dt>축원번호</dt><dd>{h(first["chukwon_no"])}</dd></div></dl><h3>발급 내역</h3>'
+            + table(headings, issued, "합계에 포함할 발급 내역이 없습니다.")
+            + f'<p class="receipt-total" role="group" aria-label="발급 합계">합계 <strong>{h(money(total))}</strong> '
+              f'<span>금 {h(svc.korean_amount(total))}원정</span></p>'
+        )
+        if voided:
+            body += '<h3>취소된 발급</h3>' + table(headings, voided)
+        body += '<div class="receipt-sign"><p>연화사 <span class="seal">(직인)</span></p></div></article>'
+        return self.print_document("기부자별 발급명세서 미리보기", body,
+                                   url("/receipts", household=first["household_id"]))
 
     def receipt_new(self):
         params = self.fields if self.fields is not None else self.query
@@ -1633,19 +1676,28 @@ class Page:
         return self.render_import_review(review, extension, data, choices)
 
     def render_import_review(self, review, extension, data, choices, *, status=200):
-        pending = {group.number: group for group in review.groups if len(group.candidates) > 1}
+        pending = {group.number: group for group in review.groups if group.candidates}
         heads = {row.number: row.head for group in review.groups for row in group.rows}
+        differences = {}
+        for group in review.groups:
+            for number, label, previous, incoming in group.differences():
+                differences.setdefault(number, []).append((h(label), h(previous), h(incoming)))
         rows = []
         for number, state, message in review.results:
             controls = ""
             if state == transfer.AMBIGUOUS:
-                options = [("", "선택하세요"), ("new", "새 세대"),
-                           *((row["id"], f'기존 세대 #{row["chukwon_no"]}') for row in pending[number].candidates),
-                           ("skip", "건너뛰기")]
+                group = pending[number]
+                numbered = bool(group.rows[0].household_no)
+                options = [("", "선택하세요")]
+                options.extend((item["id"], f'기존 세대 #{item["chukwon_no"]}' + (" 갱신" if numbered else ""))
+                               for item in group.candidates)
+                options.extend((("new", "새 세대로 추가" if numbered else "새 세대"), ("skip", "건너뛰기")))
                 controls = field(f"{number}행 처리", select_box, f"choice_{number}", options, required=True)
-            rows.append((h(number), h(heads.get(number, "—")), h(state), h(message or "—"), controls))
+            changes = differences.get(number) if state in (transfer.UPDATE, transfer.AMBIGUOUS) else None
+            comparison = table(("항목", "현재 값", "가져올 값"), changes) if changes else ""
+            rows.append((h(number), h(heads.get(number, "—")), h(state), h(message or "—"), comparison, controls))
         counts = table(tuple(review.counts), [tuple(h(count) for count in review.counts.values())])
-        details = table(("행", "대주", "처리 결과", "축원번호 또는 안내", "선택"), rows)
+        details = table(("행", "대주", "처리 결과", "축원번호 또는 안내", "변경 항목", "선택"), rows)
         payload = hidden("payload", urlsafe_b64encode(data).decode("ascii")) + hidden("extension", extension)
         selected = "".join(hidden(f"choice_{number}", value) for number, value in choices.items())
         if review.ready:
@@ -1859,6 +1911,7 @@ ROUTES = (
     (r"/ledger/([0-9]{1,18})/(delete|restore)", "ledger_action", "POST"),
     (r"/receipts", "receipts", "GET"),
     (r"/receipts/new", "receipt_new", "GET POST"),
+    (r"/receipts/statement", "receipt_statement", "GET"),
     (r"/receipts/([0-9]{1,18})/print", "receipt_preview", "GET"),
     (r"/receipts/([0-9]{1,18})/void", "receipt_void", "POST"),
     (r"/print", "print_hub", "GET"),
@@ -1875,9 +1928,9 @@ ROUTES = (
 ROUTES = tuple((re.compile(pattern), name, methods.split()) for pattern, name, methods in ROUTES)
 
 
-def parse_form(data, *, max_fields=2048):
+def parse_form(data, *, max_fields=2048, extra_multiple=()):
     params = parse_qs(data, keep_blank_values=True, max_num_fields=max_fields)
-    multiple = {"member_ids", "spirit_ids", "ledger_ids", "household_ids"}
+    multiple = {"member_ids", "spirit_ids", "ledger_ids", "household_ids", *extra_multiple}
     return {key: values if key in multiple else values[-1] for key, values in params.items()}
 
 
@@ -1910,7 +1963,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             parsed = urlsplit(self.path)
-            query = parse_form(parsed.query)
+            extra_multiple = ("ids",) if parsed.path == "/receipts/statement" else ()
+            query = parse_form(parsed.query, extra_multiple=extra_multiple)
         except ValueError:
             self.send_text(HTTPStatus.BAD_REQUEST, "요청 형식을 확인해 주세요.")
             return

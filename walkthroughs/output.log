@@ -56,3 +56,26 @@ Call log:
 [2026-11-23 07:31:32 KST] 통과 | E. 전체신도 인쇄 | screenshots/e_print_hub.png, screenshots/e_chukwon_preview.png
 [2026-11-23 07:31:33 KST] 통과 | F. 권한·감사 | screenshots/f_login.png, screenshots/f_denied.png, screenshots/f_audit.png
 [2026-11-23 07:31:35 KST] 통과 | G. 가져오기·내보내기 | screenshots/g_dryrun.png, screenshots/g_reconciled.png
+[2026-11-23 14:34:18 KST] SKIP | A. 축원·가족·영가 | 이 실행 환경에서 로컬 서버를 시작할 수 없습니다.
+[2026-11-23 14:34:18 KST] SKIP | B. 인등 접수·분납 | 이 실행 환경에서 로컬 서버를 시작할 수 없습니다.
+[2026-11-23 14:34:18 KST] SKIP | C. 수입·지출과 일일 결산 | 이 실행 환경에서 로컬 서버를 시작할 수 없습니다.
+[2026-11-23 14:34:18 KST] SKIP | D. 기부금영수증 | 이 실행 환경에서 로컬 서버를 시작할 수 없습니다.
+[2026-11-23 14:34:19 KST] SKIP | E. 전체신도 인쇄 | 이 실행 환경에서 로컬 서버를 시작할 수 없습니다.
+[2026-11-23 14:34:19 KST] SKIP | F. 권한·감사 | 이 실행 환경에서 로컬 서버를 시작할 수 없습니다.
+[2026-11-23 14:34:19 KST] SKIP | G. 가져오기·내보내기 | 이 실행 환경에서 로컬 서버를 시작할 수 없습니다.
+[2026-11-23 19:31:34 KST] 통과 | A. 축원·가족·영가 | screenshots/a_household.png, screenshots/a_family.png, screenshots/a_spirit.png
+[2026-11-23 19:31:36 KST] 통과 | B. 인등 접수·분납 | screenshots/b_intake.png, screenshots/b_paid.png
+[2026-11-23 19:31:38 KST] 통과 | C. 수입·지출과 일일 결산 | screenshots/c_ledger.png, screenshots/c_closed.png
+[2026-11-23 19:31:40 KST] 통과 | D. 기부금영수증 | screenshots/d_receipt_preview.png, screenshots/d_receipt_history.png, screenshots/d_donor_statement.png
+[2026-11-23 19:31:41 KST] 통과 | E. 전체신도 인쇄 | screenshots/e_print_hub.png, screenshots/e_chukwon_preview.png
+[2026-11-23 19:31:43 KST] 통과 | F. 권한·감사 | screenshots/f_login.png, screenshots/f_denied.png, screenshots/f_audit.png
+[2026-11-23 19:31:44 KST] 통과 | G. 가져오기·내보내기 | screenshots/g_dryrun.png, screenshots/g_reconciled.png
+[2026-11-23 19:32:18 KST] 패키지 | kumgang-deliverables.zip sha256=effdb4fa2e8422923c01efd5fb1af095e249496885e6619a283be90e750ee164
+[2026-11-23 22:12:17 KST] 통과 | A. 축원·가족·영가 | screenshots/a_household.png, screenshots/a_family.png, screenshots/a_spirit.png
+[2026-11-23 22:12:20 KST] 통과 | B. 인등 접수·분납 | screenshots/b_intake.png, screenshots/b_paid.png
+[2026-11-23 22:12:22 KST] 통과 | C. 수입·지출과 일일 결산 | screenshots/c_ledger.png, screenshots/c_closed.png
+[2026-11-23 22:12:24 KST] 통과 | D. 기부금영수증 | screenshots/d_receipt_preview.png, screenshots/d_receipt_history.png, screenshots/d_donor_statement.png
+[2026-11-23 22:12:26 KST] 통과 | E. 전체신도 인쇄 | screenshots/e_print_hub.png, screenshots/e_chukwon_preview.png
+[2026-11-23 22:12:28 KST] 통과 | F. 권한·감사 | screenshots/f_login.png, screenshots/f_denied.png, screenshots/f_audit.png
+[2026-11-23 22:12:29 KST] 통과 | G. 가져오기·내보내기 | screenshots/g_dryrun.png, screenshots/g_reconciled.png
+[2026-11-23 22:13:09 KST] 패키지 | kumgang-deliverables.zip sha256=40c59166546217bb195165775d7d4fd070ca4d13367f67392514bf3950ae47a1

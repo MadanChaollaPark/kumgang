@@ -95,3 +95,28 @@
 - `2026-11-23 09:17:58 KST` END iter05_review sol attempt 2 rc=0 log=STATE/logs/iter05_review_sol_attempt2.log
 - `2026-11-23 09:17:58 KST` iter05 review attempt 2/3: Opus=FAIL Sol=FAIL
 - `2026-11-23 09:17:58 KST` iter05 parity verdict: FAIL (agreement on attempt 2)
+- `2026-11-23 09:18:03 KST` push rc=0 v05-round05 (try 1) To https://github.com/MadanChaollaPark/kumgang.git
+   ebbcaa8..c1c7988  main -> main
+ * [new tag]         v05-round05 -> v05-round05
+- `2026-11-23 09:18:03 KST` === ROUND 6 === Next-round cutoff is 2026-11-24 03:50:17 KST. Finish this round even if the cutoff passes. 
+- `2026-11-23 09:18:04 KST` START iter06_plan orchestrator try 1
+- `2026-11-23 09:22:23 KST` END iter06_plan orchestrator rc=0 259s log=STATE/logs/iter06_plan_orchestrator_try1.log
+- `2026-11-23 09:22:23 KST` START iter06_build builder try 1
+- `2026-11-23 19:30:59 KST` END iter06_build builder rc=0 36516s log=STATE/logs/iter06_build_builder_try1.log
+- `2026-11-23 19:32:18 KST` iter06 driver tests: unit_api exit=0 (STATE/logs/iter06_unit_api_tests.txt); walkthrough exit=0 (STATE/logs/iter06_walkthrough_tests.txt)
+- `2026-11-23 19:32:18 KST` START iter06_review opus attempt 1
+- `2026-11-23 19:49:35 KST` END iter06_review opus attempt 1 rc=0 log=STATE/logs/iter06_review_opus_attempt1.log
+- `2026-11-23 19:49:35 KST` START iter06_review sol attempt 1
+- `2026-11-23 19:58:23 KST` END iter06_review sol attempt 1 rc=0 log=STATE/logs/iter06_review_sol_attempt1.log
+- `2026-11-23 19:58:23 KST` iter06 review attempt 1/3: Opus=PARTIAL Sol=FAIL
+- `2026-11-23 19:58:23 KST` START iter06_review opus attempt 2
+- `2026-11-23 20:06:16 KST` END iter06_review opus attempt 2 rc=0 log=STATE/logs/iter06_review_opus_attempt2.log
+- `2026-11-23 20:06:16 KST` START iter06_review sol attempt 2
+- `2026-11-23 21:57:23 KST` END iter06_review sol attempt 2 rc=0 log=STATE/logs/iter06_review_sol_attempt2.log
+- `2026-11-23 21:57:23 KST` iter06 review attempt 2/3: Opus=PARTIAL Sol=FAIL
+- `2026-11-23 21:57:23 KST` START iter06_review opus attempt 3
+- `2026-11-24 13:15:24 KST` END iter06_review opus attempt 3 rc=0 log=STATE/logs/iter06_review_opus_attempt3.log
+- `2026-11-24 13:15:24 KST` START iter06_review sol attempt 3
+- `2026-11-24 13:26:40 KST` END iter06_review sol attempt 3 rc=0 log=STATE/logs/iter06_review_sol_attempt3.log
+- `2026-11-24 13:26:40 KST` iter06 review attempt 3/3: Opus=FAIL Sol=FAIL
+- `2026-11-24 13:26:40 KST` iter06 parity verdict: FAIL (agreement on attempt 3)

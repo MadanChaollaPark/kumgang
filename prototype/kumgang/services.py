@@ -210,6 +210,10 @@ def delete_household(conn, household_id):
         raise RuleError("진행 중인 행사 접수가 있는 축원은 삭제할 수 없습니다.")
     if conn.execute("SELECT 1 FROM receipt WHERE household_id = ?", (household_id,)).fetchone():
         raise RuleError("기부금영수증 발급 내역이 있는 축원은 삭제할 수 없습니다.")
+    conn.execute("""
+        UPDATE import_match SET household_id = NULL, applied_hash = COALESCE(applied_hash, file_sha256)
+        WHERE household_id = ?
+    """, (household_id,))
     conn.execute("DELETE FROM household WHERE id = ?", (household_id,))
 
 
@@ -224,6 +228,10 @@ def birth_parts(fields):
     return year, month, day
 
 
+def member_relation(value):
+    return clean(value, "관계", required=True, limit=40)
+
+
 @writes
 def save_member(conn, household_id, member_id=None, **fields):
     get_household(conn, household_id)
@@ -236,7 +244,7 @@ def save_member(conn, household_id, member_id=None, **fields):
         ).fetchone()[0]
     values = (
         clean(fields.get("name"), "성명", required=True, limit=60),
-        clean(fields.get("relation"), "관계", required=True, limit=40),
+        member_relation(fields.get("relation")),
         choice(fields.get("calendar", "양"), "음양", ("양", "음")),
         *birth_parts(fields),
         clean(fields.get("birth_hour"), "생시", limit=40),
@@ -944,11 +952,43 @@ def household_flag_token(conn, household, user_id):
     return db.signed_review(conn, "household.flags", [*[household[key] for key in keys], user_id])
 
 
-def receipts(conn, household_id=None):
-    return conn.execute("""
+RECEIPT_SORTS = {
+    "date": "r.issued_on DESC",
+    "no": "SUBSTR(r.receipt_no, 1, 4) DESC, CAST(SUBSTR(r.receipt_no, 6) AS INTEGER) DESC",
+    "amount": "r.total DESC",
+}
+
+
+def receipts(conn, household_id=None, *, sort="date"):
+    order = RECEIPT_SORTS[choice(sort, "발급내역 정렬", RECEIPT_SORTS)]
+    return conn.execute(f"""
         SELECT r.*, h.chukwon_no FROM receipt r JOIN household h ON h.id = r.household_id
-        WHERE ? IS NULL OR r.household_id = ? ORDER BY r.issued_on DESC, r.id DESC
+        WHERE ? IS NULL OR r.household_id = ? ORDER BY {order}, r.id DESC
     """, (household_id, household_id)).fetchall()
+
+
+def donor_statement(conn, *, ids=(), household_id=None, year=None, donor=None):
+    if ids:
+        if len(ids) > 500:
+            raise RuleError("명세서에는 한 번에 500건까지 선택할 수 있습니다.")
+        params = tuple(dict.fromkeys(record_id(value, "발급 내역") for value in ids))
+        condition = f"r.id IN ({', '.join('?' for _ in params)})"
+    else:
+        params = (record_id(household_id, "축원"), number(year, "기부 연도", 1900, 9999),
+                  clean(donor, "기부자 성명", required=True, limit=60))
+        condition = "r.household_id = ? AND r.year = ? AND r.donor_name = ?"
+    rows = conn.execute(f"""
+        SELECT r.*, h.chukwon_no,
+               (SELECT MIN(tx_date) FROM receipt_item WHERE receipt_id = r.id) AS from_date,
+               (SELECT MAX(tx_date) FROM receipt_item WHERE receipt_id = r.id) AS to_date
+        FROM receipt r JOIN household h ON h.id = r.household_id
+        WHERE {condition} ORDER BY r.issued_on DESC, r.id DESC
+    """, params).fetchall()
+    if (ids and len(rows) != len(params)) or not rows:
+        raise RuleError("명세서에 표시할 발급 내역을 선택해 주세요.")
+    if len({(row["household_id"], row["year"], row["donor_name"]) for row in rows}) != 1:
+        raise RuleError("같은 축원, 기부자 및 기부 연도의 발급 내역만 선택해 주세요.")
+    return rows
 
 
 def get_receipt(conn, receipt_id):

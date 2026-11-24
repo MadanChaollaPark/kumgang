@@ -386,8 +386,9 @@ class TransferTests(WebFixture):
 
     def test_import_dry_run_writes_nothing_and_counts(self):
         self.add_ambiguous()
-        data = self.csv(("1", "김하늘", self.contact), ("", "가상신규대주", "010-0000-7242"),
-                        ("", self.ambiguity, self.contact), ("", "", self.contact))
+        data = self.csv(("1", "김하늘", "010-0000-0001", "가상시 수정로 1"),
+                        ("", "가상신규대주", "010-0000-7242"), ("", self.ambiguity, self.contact),
+                        ("", "", self.contact), headers=("축원번호", "대주", "휴대전화", "도로명주소"))
         before = self.db_path.read_bytes()
         status, _, html = self.upload("members.csv", data)
         self.assertEqual(status, 200)
@@ -433,9 +434,10 @@ class TransferTests(WebFixture):
                         headers=("축원번호", "대주", "휴대전화", "성명", "관계", "생년월일", "음양"))
         status, _, page = self.request("/admin/import", {
             "stage": "review", "extension": ".csv", "payload": urlsafe_b64encode(data).decode(), "choice_2": "new",
+            "choice_5": "1",
         })
         self.assertEqual(status, 200)
-        signed = self.reviewed_fields(data, page, choice_2="new")
+        signed = self.reviewed_fields(data, page, choice_2="new", choice_5="1")
         with self.connection() as conn:
             before = transfer.table_counts(conn)
         status, _, html = self.request("/admin/import", signed)
@@ -505,13 +507,13 @@ class TransferTests(WebFixture):
             self.assertIn(message, html)
         with self.assertRaisesRegex(svc.RuleError, "5MB"):
             transfer.read_upload("oversized.csv", b"a" * (transfer.MAX_FILE + 1))
-        data = self.csv(("", "가상가족", "010ab", "관계오류", "2026-02-30"),
-                        ("", "가상가족", self.contact, "관계오류", "2026-02-30"),
-                        ("", "가상가족", self.contact, "본인", "2026-02-30"),
-                        headers=("축원번호", "대주", "휴대전화", "관계", "생년월일"))
+        data = self.csv(("", "가상가족", "010ab", "가상가족", "본인", "2026-02-30"),
+                        ("", "가상가족", self.contact, "가상구성원", "", ""),
+                        ("", "가상가족", self.contact, "가상가족", "본인", "2026-02-30"),
+                        headers=("축원번호", "대주", "휴대전화", "성명", "관계", "생년월일"))
         status, _, html = self.upload("members.csv", data)
         self.assertEqual(status, 200)
-        for error in ("휴대전화 형식", "관계 값을", "생년월일을"):
+        for error in ("휴대전화 형식", "관계을(를) 입력", "생년월일을"):
             self.assertIn(error, html)
         self.assertNotIn('name="review_token"', html)
         result, _, _ = self.request("/admin/import", {"stage": "commit", "extension": ".csv",

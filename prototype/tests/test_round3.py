@@ -42,12 +42,12 @@ class FormHTML(HTMLParser):
         role = attrs.get("role", role)
         if role:
             self.element = (tag, role)
-            self.element_text = []
+            self.element_text = [attrs["aria-label"]] if role == "group" and "aria-label" in attrs else []
 
     def handle_data(self, data):
         if self.label_id is not None:
             self.label_text.append(data)
-        if self.element is not None:
+        if self.element is not None and self.element[1] != "group":
             self.element_text.append(data)
 
     def handle_endtag(self, tag):
@@ -147,8 +147,16 @@ class RoundThreeHTTP(WebFixture):
         token = re.search(r'name="review_token" value="([0-9a-f]{64})"', review)[1]
         status, _, result = self.request("/admin/import", {"stage": "commit", "review_token": token, **choices})
         self.assertEqual(status, 200)
+        receipt_form_path = "/receipts/new?household=1&year=2026"
+        receipt_form = self.get(receipt_form_path, "기부내용선택")
+        with self.connection() as conn:
+            donation, = svc.eligible_donations(conn, 1, 2026)
+            receipt_id = svc.issue_receipt(conn, 1, 2026, [donation["id"]])
+            receipt_no = svc.get_receipt(conn, receipt_id)["receipt_no"]
+        fixture.update(receipt_id=receipt_id, receipt_no=receipt_no)
         rendered = {f"/admin/import#{stage}": FormHTML(html) for stage, html in
                     (("ambiguous", ambiguous), ("review", review), ("result", result))}
+        rendered[receipt_form_path] = FormHTML(receipt_form)
         for path, label, role in REQUIRED_LABELS:
             path, label = path.format(**fixture), label.format(**fixture)
             with self.subTest(path=path, label=label):

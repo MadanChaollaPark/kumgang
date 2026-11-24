@@ -7,13 +7,13 @@ KST = zoneinfo.ZoneInfo("Asia/Seoul")
 ROOT = "/workspace/kumgang"; R = pathlib.Path(ROOT); LOGS = R/"STATE/logs"; LOGS.mkdir(parents=True, exist_ok=True)
 deadline_override = os.environ.get("LOOP_DEADLINE")
 DEADLINE = datetime.datetime.fromisoformat(
-    deadline_override or "2026-11-24T03:50:17+09:00"
+    deadline_override or "2026-11-24T18:50:17+09:00"
 ).astimezone(KST)
-START = DEADLINE - datetime.timedelta(hours=48)
+START = DEADLINE - datetime.timedelta(hours=63)
 STOP_NEW = DEADLINE  # check only at top of loop; finish the in-flight round, then exit
 PACKAGE_MODE = DEADLINE - datetime.timedelta(minutes=60)
 KIRO = ['kiro-cli','chat','--model','claude-opus-5.5','--no-interactive','--trust-workspace','--trust-tools=fs_read,grep,glob,execute_bash']
-CODEX = ['codex','exec','-m','gpt-6.2-sol','-c','model_reasoning_effort="high"','-c','features.fast_mode=false','-c','features.ultrafast_mode=false','-s','workspace-write','-C',ROOT,'-']
+CODEX = ['codex','exec','-m','gpt-6.2-sol','-c','model_reasoning_effort="high"','-c','features.fast_mode=true','-c','features.ultrafast_mode=false','-s','workspace-write','-C',ROOT,'-']
 WORKFLOW_MAP = "/workspace/vendor-hunt/workflow-maps/KUMGANG_WORKFLOWS.md"
 ansi = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]')
 def now(): return datetime.datetime.now(KST)
@@ -55,7 +55,7 @@ OWNER_REVIEW = "Reviewers are Kiro Opus 5.5 and Codex Sol, both at high reasonin
 REVIEW_COMMANDS = {
     "opus": [*KIRO, "--v3", "--effort", "high", "--wrap", "never"],
     "sol": ["codex", "exec", "-m", "gpt-6.2-sol", "-c", "model_reasoning_effort=high",
-            "-c", "features.fast_mode=false", "-c", "features.ultrafast_mode=false",
+            "-c", "features.fast_mode=true", "-c", "features.ultrafast_mode=false",
             "-s", "workspace-write", "-C", ROOT, "-"],
 }
 REVIEW_TIMEOUT = 2400
@@ -325,8 +325,8 @@ PLAN_PARITY = (
     "Name each selected workflow ID or Definition of Done requirement, its open steps, the exact acceptance commands, and the screenshot/evidence to capture. "
     "Keep remaining items in the checklist with evidence and gaps. Leave STATE/ALL_DONE to the driver. "
 )
-log(f"DRIVER STARTED pid={os.getpid()}. start={START.strftime('%Y-%m-%d %H:%M:%S')} deadline/STOP_NEW={DEADLINE.strftime('%Y-%m-%d %H:%M:%S')} KST (48h; finish current round then exit; no new round after STOP_NEW). PACKAGE_MODE from {PACKAGE_MODE.strftime('%Y-%m-%d %H:%M:%S')} KST. "
-    f"Orchestrator: {' '.join(KIRO)}. Builder: {' '.join(CODEX)} (standard tier; Fast/priority disabled). Reviewers: Kiro Opus 5.5 (--effort high) and Codex Sol (reasoning high, fast_mode=false).")
+log(f"DRIVER STARTED pid={os.getpid()}. start={START.strftime('%Y-%m-%d %H:%M:%S')} deadline/STOP_NEW={DEADLINE.strftime('%Y-%m-%d %H:%M:%S')} KST (finish current round then exit; no new round after STOP_NEW). PACKAGE_MODE from {PACKAGE_MODE.strftime('%Y-%m-%d %H:%M:%S')} KST. "
+    f"Orchestrator: {' '.join(KIRO)}. Builder: {' '.join(CODEX)}. Reviewers: Kiro Opus 5.5 (--effort high) and Codex Sol (reasoning high, fast_mode=true).")
 i = int(os.environ.get("START_ITER", "0")); fails = 0
 resume_build = os.environ.get("RESUME_BUILD") == "1"
 resume_review = os.environ.get("RESUME_REVIEW") == "1"

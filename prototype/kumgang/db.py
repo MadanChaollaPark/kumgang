@@ -10,7 +10,7 @@ import secrets
 import sqlite3
 
 KST = timezone(timedelta(hours=9), "KST")
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 DB_SIDECARS = ("-wal", "-shm", "-journal")
 
 RECEIPT_ITEM = """
@@ -287,6 +287,7 @@ SCHEMA = f"""
         file_sha256 TEXT NOT NULL,
         group_key TEXT NOT NULL,
         household_id INTEGER REFERENCES household(id) ON DELETE CASCADE,
+        applied_hash TEXT,
         PRIMARY KEY (file_sha256, group_key)
     );
     CREATE INDEX IF NOT EXISTS import_match_household ON import_match(household_id);
@@ -294,6 +295,7 @@ SCHEMA = f"""
         file_sha256 TEXT NOT NULL,
         row_number INTEGER NOT NULL,
         member_id INTEGER NOT NULL REFERENCES member(id) ON DELETE CASCADE,
+        applied_hash TEXT,
         PRIMARY KEY (file_sha256, row_number)
     );
     CREATE INDEX IF NOT EXISTS import_match_member ON import_member_match(member_id);
@@ -374,6 +376,10 @@ def init(conn):
                 SELECT id, created_at, recipients_json, body, kind FROM sms_outbox_previous
             """)
             conn.execute("DROP TABLE sms_outbox_previous")
+        if version < 6:
+            for table in ("import_match", "import_member_match"):
+                if "applied_hash" not in column_names(conn, table):
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN applied_hash TEXT")
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 

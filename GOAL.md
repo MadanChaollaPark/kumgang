@@ -10,7 +10,7 @@ Rules
 - Study via the official videos, official site pages, archived official pages (web.archive.org) and public articles. Do NOT decompile or disassemble program code; do NOT copy binaries, assets, icons, screen layouts or print-form artwork from the product. Own code, own visual design. Use fictional data only. Reference vendor evidence by source and locator.
 - Local only. Do not send email/SMS/messages, do not post or submit any form, do not log in or sign up to external services, do not call external paid APIs. Network use limited to public package installs.
 - Tag every workflow claim: **Observed** (seen/heard in video or read on an official page, with source + timestamp/frame or URL/file), **Inferred**, **Needs confirmation** (ask a temple administrator / 투투컴퓨터).
-- Times are KST. After the between-round restart, the cutoff for starting a new round is 2026-11-24 03:50:17 and packaging mode begins at 2026-11-24 02:50:17. Finish the current round if the deadline passes. Keep the work honest: never claim something was verified unless a command/test was actually run and passed.
+- Times are KST. After the between-round restart, the cutoff for starting a new round is 2026-11-24 18:50:17 and packaging mode begins at 2026-11-24 17:50:17. Finish the current round if the deadline passes. Keep the work honest: never claim something was verified unless a command/test was actually run and passed.
 - The driver owns per-round commits, tags and pushes to the existing private repository. Reviewers may inspect the diff.
 
 Sources (already gathered; see sources/INDEX.md — read it first)

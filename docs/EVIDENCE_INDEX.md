@@ -140,3 +140,4 @@ Observed는 공개 자료에서 확인한 화면·설명이다. Inferred는 설�
 | EV-132 | 집계에 나타난 삭제와 미결산을 원장 상태로 표현하는 설계를 검토한다. | Inferred | 영상 12 00:54 · `work/frames/12_esqPYWaEhrI/f_00019.jpg` | 프로토타입 데이터 모델 초안 |
 | EV-133 | 생일 양식설정에 생일 축하편지(큰 글씨), 축하편지 편집, 미리보기가 있다. | Observed | 영상 06 00:39 · `work/frames/06_QqDIloogMsw/f_00014.jpg` · [공식 영상](https://youtu.be/QqDIloogMsw?t=39) | 생일관리 |
 | EV-134 | for Win 당시 용지 목록과 표본 페이지는 인등표를 별도 종류로 제시한다. | Observed | [2002년 용지 목록](https://web.archive.org/web/20020526174323/http://www.twotwocom.co.kr:80/paper.html) · [인등표 표본 페이지](https://web.archive.org/web/20020817183901/http://www.twotwocom.co.kr:80/p13.html) · `work/archive_txt/20020526174323_paper.html.txt`, `work/archive_txt/20020817183901_p13.html.txt` | 전체신도 인쇄·전체신도검색 |
+| EV-135 | 2022-05-26 공지 2번에서 기부금발급내역의 발급명세서 합계 추가를 기록했다. | Observed | [공식 게시글](https://www.twotwocom.co.kr/bbs/board.php?bo_table=data1&wr_id=77) · `sources/boards/data1/post_77.md` | 기부금영수증 |
