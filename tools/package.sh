@@ -1,22 +1,28 @@
 #!/usr/bin/env bash
 set -euo pipefail
+caller=$PWD
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-python3 - <<'PY'
+python3 - "$caller" "$@" <<'PY'
+import argparse
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import re
+import sys
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
 root = Path.cwd()
-target = root / "kumgang-deliverables.zip"
+parser = argparse.ArgumentParser(description="검증된 배포 파일을 만듭니다.")
+parser.add_argument("--output", type=Path, default=root / "kumgang-deliverables.zip")
+args = parser.parse_args(sys.argv[2:])
+target = Path(sys.argv[1]) / args.output
 required = {
     "README.md", "PARITY_MATRIX.md", "prototype/README.md", "prototype/run.py",
     "prototype/run_tests.sh", "walkthroughs/REPORT.md", "walkthroughs/output.log",
-    "walkthroughs/run.sh", "walkthroughs/run_walkthroughs.py", "tools/package.sh",
+    "walkthroughs/run.sh", "walkthroughs/run_walkthroughs.py", "tools/package.sh", "tools/check_release.sh",
 }
 paths = set(required)
 patterns = (
@@ -28,7 +34,7 @@ for pattern in patterns:
     paths.update(path.relative_to(root).as_posix() for path in root.glob(pattern))
 screenshots = (
     "a_household", "a_family", "a_spirit", "b_intake", "b_paid", "c_ledger", "c_closed",
-    "d_receipt_preview", "d_receipt_history", "d_donor_statement", "e_print_hub", "e_chukwon_preview",
+    "d_receipt_preview", "d_receipt_history", "d_donor_statement", "d_statement_reissued", "e_print_hub", "e_chukwon_preview",
     "f_login", "f_denied", "f_audit", "g_dryrun", "g_reconciled",
 )
 for name in screenshots:
@@ -37,15 +43,40 @@ for document in ("PARITY_MATRIX.md", "walkthroughs/REPORT.md"):
     for match in re.findall(r"(?:walkthroughs/)?screenshots/[^\s`<>\]\)]+\.png\b",
                             (root / document).read_text(encoding="utf-8")):
         paths.add("walkthroughs/" + match.removeprefix("walkthroughs/"))
-missing = [path for path in sorted(paths) if path.endswith(".png") and not (root / path).is_file()]
+report = (root / "walkthroughs/REPORT.md").read_text(encoding="utf-8")
+begin, end = "<!-- RUN:BEGIN -->", "<!-- RUN:END -->"
+run_block, closed, _ = report.partition(begin)[2].partition(end)
+if not closed or report.count(begin) != 1 or report.count(end) != 1:
+    raise SystemExit("브라우저 실행 기록 블록을 확인해 주세요.")
+summaries = re.findall(r"^통과 ([0-9]+) · 실패 ([0-9]+) · 건너뜀 ([0-9]+) · 종료 코드 (-?[0-9]+)$",
+                       run_block, re.M)
+if len(summaries) != 1 or tuple(map(int, summaries[0]))[1:] != (0, 0, 0) or int(summaries[0][0]) == 0:
+    raise SystemExit("브라우저 실행 기록에 실패, 건너뜀 또는 유효하지 않은 종료 요약이 있습니다.")
+hash_rows = re.findall(
+    r"^\| `(screenshots/[^\s`]+\.png)` \| `([0-9a-f]{64})` \| ([0-9]+) \|$", run_block, re.M)
+run_images = {f"walkthroughs/{path}": (digest, int(size)) for path, digest, size in hash_rows}
+if not run_images or len(run_images) != len(hash_rows):
+    raise SystemExit("브라우저 실행 기록의 화면 해시 목록을 확인해 주세요.")
+
+image_paths = {path for path in paths if path.endswith(".png")}
+images = {}
+missing = []
+for relative in sorted(image_paths):
+    path = root / relative
+    if not path.is_file():
+        missing.append(relative)
+        continue
+    if path.resolve() != path:
+        raise SystemExit(f"배포 경로를 확인해 주세요. {relative}")
+    data = path.read_bytes()
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise SystemExit(f"화면 캡처 파일이 손상되었습니다. {relative}")
+    if relative in run_images and run_images[relative] != (sha256(data).hexdigest(), len(data)):
+        raise SystemExit(f"브라우저 실행 기록과 화면 캡처가 일치하지 않습니다. {relative}")
+    images[relative] = data
 if missing:
     raise SystemExit("배포에 필요한 화면 캡처가 없습니다.\n" + "\n".join(missing))
-
-report = (root / "walkthroughs/REPORT.md").read_text(encoding="utf-8")
-run_block = report.partition("<!-- RUN:BEGIN -->")[2].partition("<!-- RUN:END -->")[0]
-run_images = {f"walkthroughs/{path}": (digest, int(size)) for path, digest, size in re.findall(
-    r"^\| `(screenshots/[^\s`]+\.png)` \| `([0-9a-f]{64})` \| ([0-9]+) \|$", run_block, re.M)}
-if run_images and set(run_images) != {path for path in paths if path.endswith(".png")}:
+if set(run_images) != image_paths:
     raise SystemExit("배포 화면 목록과 브라우저 실행 기록이 일치하지 않습니다.")
 
 guards = re.compile(
@@ -53,7 +84,7 @@ guards = re.compile(
 )
 blocked_path = re.compile(r"(^|/)(?:work|sources|__pycache__|data)(?:/|$)|\.mp4$|\.db(?:[.-]|$)|\.bak")
 
-with TemporaryDirectory(prefix=".package-", dir=root) as staging:
+with TemporaryDirectory(prefix=".package-", dir=target.parent) as staging:
     candidate = Path(staging) / target.name
     hashes = {}
     with ZipFile(candidate, "w", compression=ZIP_DEFLATED, compresslevel=5) as archive:
@@ -61,11 +92,7 @@ with TemporaryDirectory(prefix=".package-", dir=root) as staging:
             path = root / relative
             if blocked_path.search(relative) or not path.is_file() or path.resolve() != path:
                 raise SystemExit(f"배포 경로를 확인해 주세요. {relative}")
-            data = path.read_bytes()
-            if path.suffix == ".png" and not data.startswith(b"\x89PNG\r\n\x1a\n"):
-                raise SystemExit(f"화면 캡처 파일이 손상되었습니다. {relative}")
-            if relative in run_images and run_images[relative] != (sha256(data).hexdigest(), len(data)):
-                raise SystemExit(f"브라우저 실행 기록과 화면 캡처가 일치하지 않습니다. {relative}")
+            data = images[relative] if relative in images else path.read_bytes()
             if path.suffix != ".png" and guards.search(data):
                 raise SystemExit(f"배포 파일의 비밀번호 패턴 검사 실패. {relative}")
             # Preserve public locators while stripping links to excluded vendor stills.

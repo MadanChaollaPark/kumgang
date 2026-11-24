@@ -280,7 +280,10 @@ class ImportTests(WebFixture):
         self.assertEqual(status, 200, page)
         self.assertIn("&lt;span&gt;가상 주소&lt;/span&gt;", page)
         self.assertNotIn("<span>가상 주소</span>", page)
-        self.confirm("csv", data, page)
+        choice = {"choice_2": "1"}
+        status, _, review = self.request("/admin/import", self.form("csv", data, "review", **choice))
+        self.assertEqual(status, 200, review)
+        self.confirm("csv", data, review, **choice)
         with closing(db.connect(self.db_path)) as conn:
             detail = json.loads(conn.execute("SELECT detail_json FROM audit_log WHERE action = 'import.commit'")
                                 .fetchone()[0])

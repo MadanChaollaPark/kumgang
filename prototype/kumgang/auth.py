@@ -111,8 +111,11 @@ def create_user(conn, username, display_name, role, password, *, actor=None):
             if exc.sqlite_errorcode != sqlite3.SQLITE_CONSTRAINT_UNIQUE:
                 raise
             raise RuleError("이미 사용 중인 아이디입니다.") from exc
-        audit(conn, actor, "user.create", "app_user", user_id,
-              {"fields": ["username", "display_name", "role", "active", "pw_hash"], "role": role})
+        who = {"actor_username": actor["username"]} if actor else {"actor": "bootstrap"}
+        audit(conn, actor, "user.create", "app_user", user_id, {
+            "fields": ["username", "display_name", "role", "active", "pw_hash"],
+            "username": username, "role": role, **who,
+        })
         return user_id
 
 

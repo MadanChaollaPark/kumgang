@@ -295,7 +295,7 @@ def values_hash(values):
 
 @dataclass
 class PersonChange:
-    row_number: int
+    row_number: int | None
     previous: dict | None
     values: dict
     head: bool
@@ -311,6 +311,7 @@ class ImportGroup:
     rows: list = field(default_factory=list)
     target: dict | None = None
     candidates: list = field(default_factory=list)
+    family_candidates: dict = field(default_factory=dict)
     household: dict = field(default_factory=dict)
     people: list = field(default_factory=list)
     results: list = field(default_factory=list)
@@ -335,6 +336,15 @@ class ImportGroup:
         return values_hash([row.applied_hash for row in self.rows])
 
     def differences(self):
+        for row in self.rows:
+            number = row.number
+            candidate = self.family_candidates.get(number)
+            if candidate is None:
+                continue
+            yield number, "기존 가족 성명", candidate["name"], row.member["name"]
+            yield number, "기존 가족 관계", candidate["relation"], row.member["relation"]
+            yield number, "연결된 영가 (복위)", candidate["spirits"], ""
+            yield number, "연결된 행사 참가", candidate["registrations"], ""
         if self.target:
             yield from ((self.number, IMPORT_LABELS[key], self.target[key], self.household[key])
                         for key in self.changed_fields)
@@ -345,7 +355,7 @@ class ImportGroup:
                         label = "대주"
                     if key == "mobile":
                         label = "가족 휴대전화"
-                    yield change.row_number, label, (change.previous or {}).get(key), change.values[key]
+                    yield change.row_number or self.number, label, (change.previous or {}).get(key), change.values[key]
         elif self.comparison:
             yield from self.comparison
         elif self.candidates:
@@ -484,7 +494,17 @@ def resulting_person(existing, row_number, fields, *, head, next_order, mobile="
     return PersonChange(row_number, previous, values, head)
 
 
-def plan_group(group, members, prior_members):
+def family_candidate(conn, member):
+    links = conn.execute("""
+        SELECT (SELECT COUNT(*) FROM spirit WHERE bokwi_member_id = :id) AS spirits,
+               (SELECT COUNT(*) FROM registration r WHERE r.member_id = :id OR EXISTS (
+                   SELECT 1 FROM registration_participant p WHERE p.registration_id = r.id AND p.member_id = :id
+               )) AS registrations
+    """, {"id": member["id"]}).fetchone()
+    return {key: member[key] for key in ("id", "name", "relation")} | dict(links)
+
+
+def plan_group(conn, group, members, prior_members, choices):
     first = group.rows[0]
     if any(row.head != first.head or row.household != first.household for row in group.rows):
         raise svc.RuleError("같은 축원번호의 대주 또는 세대 정보가 서로 다릅니다.")
@@ -502,6 +522,7 @@ def plan_group(group, members, prior_members):
             by_identity.setdefault((person["name"], person["relation"]), []).append(person)
     used = {head_id}
     next_order = max((person["ord"] for person in members), default=1)
+    outcomes = {}
     for row in group.rows:
         if row.is_head:
             previous = by_id.get(head_id)
@@ -509,7 +530,23 @@ def plan_group(group, members, prior_members):
             previous = by_id.get(prior_members.get(row.number, row.member_id))
             if previous and previous["id"] == head_id:
                 raise svc.RuleError("대주의 가족번호를 다른 가족에게 사용할 수 없습니다.")
-            if previous is None:
+            if (previous and row.member_id == previous["id"]
+                    and any(normalized_name(previous[key]) != normalized_name(row.member[key])
+                            for key in ("name", "relation"))):
+                group.family_candidates[row.number] = family_candidate(conn, previous)
+                choice = choices.get(f"family_{row.number}")
+                if choice is None:
+                    outcomes[row.number] = (AMBIGUOUS, "가족번호가 같은 다른 사람일 수 있습니다.")
+                    continue
+                if choice == "skip":
+                    outcomes[row.number] = (SKIP, "검토에서 건너뛴 가족")
+                    continue
+                if choice == "new":
+                    previous = None
+                elif choice != str(previous["id"]):
+                    outcomes[row.number] = (ERROR, "목록에 있는 가족 검토 선택지를 골라 주세요.")
+                    continue
+            elif previous is None:
                 matches = by_identity.get((row.member["name"], row.member["relation"]), ())
                 if len(matches) > 1:
                     raise svc.RuleError("같은 이름과 관계의 가족이 여러 명입니다. 가족번호를 확인해 주세요.")
@@ -524,12 +561,15 @@ def plan_group(group, members, prior_members):
                                   next_order=1 if row.is_head else next_order,
                                   mobile=first.household.get("mobile", "") if row.is_head else "")
         group.people.append((previous["id"] if previous else None, change))
-    if not head_rows:
-        group.people.insert(0, (head_id, resulting_person(by_id.get(head_id), first.number,
+    if group.people and not head_rows:
+        group.people.insert(0, (head_id, resulting_person(by_id.get(head_id), None,
                             {"name": first.head}, head=True, next_order=1,
                             mobile=first.household.get("mobile", ""))))
-    changed_people = {change.row_number for _, change in group.people if change.changed}
+    changed_people = {change.row_number or first.number for _, change in group.people if change.changed}
     for row in group.rows:
+        if row.number in outcomes:
+            group.results.append((row.number, *outcomes[row.number]))
+            continue
         status = (NEW if not group.target else UPDATE if row.number in changed_people
                   or row.number == first.number and group.changed else SAME)
         group.results.append((row.number, status, group.target["chukwon_no"] if group.target else row.household_no))
@@ -546,8 +586,15 @@ def contact_numbers(values):
 def number_collision(row, household):
     incoming = contact_numbers(row.household)
     current = contact_numbers(household)
-    return (normalized_name(row.head) != normalized_name(household["head_name"])
-            or bool(incoming and current and incoming.isdisjoint(current)))
+    if (normalized_name(row.head) != normalized_name(household["head_name"])
+            or incoming and current and incoming.isdisjoint(current)):
+        return "축원번호가 같은 다른 세대일 수 있습니다."
+    if (not incoming or not current) and any(
+        key in row.household and row.household[key].strip() != household[key].strip()
+        for key in ("road_addr", "addr_detail", "zipcode")
+    ):
+        return "연락처로 같은 세대인지 확인할 수 없습니다."
+    return ""
 
 
 def assess_import(conn, filename, data, choices):
@@ -590,10 +637,10 @@ def assess_import(conn, filename, data, choices):
             group.target = by_id[applied["household_id"]]
         elif row.household_no:
             group.target = by_number.get(row.household_no)
-            if group.target and number_collision(row, group.target):
+            ambiguity = number_collision(row, group.target) if group.target else ""
+            if ambiguity:
                 group.candidates = [group.target]
                 group.target = None
-                ambiguity = "축원번호가 같은 다른 세대일 수 있습니다."
         else:
             matches = {item["id"]: item for number in contact_numbers(row.household)
                        for item in by_contact.get((row.head, number), ())}
@@ -611,7 +658,7 @@ def assess_import(conn, filename, data, choices):
                     candidate, = group.candidates
                     preview = ImportGroup(group.key, rows=group.rows, target=candidate)
                     try:
-                        plan_group(preview, svc.members(conn, candidate["id"]), prior_member_ids)
+                        plan_group(conn, preview, svc.members(conn, candidate["id"]), prior_member_ids, {})
                     except svc.RuleError:
                         pass  # The household comparison remains available even if family rows need repair.
                     else:
@@ -634,12 +681,15 @@ def assess_import(conn, filename, data, choices):
             target_id = group.target["id"] if group.target else None
             if target_id and target_id in used:
                 raise svc.RuleError(f"{used[target_id]}행과 같은 세대를 지정했습니다. 한 축원번호로 묶어 주세요.")
-            plan_group(group, svc.members(conn, target_id) if target_id else (), prior_member_ids)
+            plan_group(conn, group, svc.members(conn, target_id) if target_id else (), prior_member_ids, choices)
             if target_id:
                 used[target_id] = row.number
         except svc.RuleError as exc:
             group.results = [(item.number, ERROR, str(exc)) for item in group.rows]
+        allowed_choices.update(f"family_{number}" for number in group.family_candidates)
     for number in choices.keys() - allowed_choices:
+        if isinstance(number, str):
+            number = int(number.removeprefix("family_"))
         errors.append((number, ERROR, "현재 검토 목록에 없는 선택입니다. 파일을 다시 확인해 주세요."))
     return ImportReview(digest, groups, errors)
 
@@ -655,11 +705,13 @@ def dry_run(conn, filename, data, choices=None):
 
 
 def review_token(conn, review, choices, actor):
-    groups = [[group.key, group.target, group.candidates, group.household, group.reassign_number,
-               [(member_id, change.previous, change.values, change.head) for member_id, change in group.people]]
+    groups = [[group.key, group.target, group.candidates, group.family_candidates, group.household,
+               group.reassign_number, [(member_id, change.row_number, change.previous, change.values, change.head)
+                                       for member_id, change in group.people]]
               for group in review.groups]
     return db.signed_review(conn, "member.import",
-                            [review.digest, review.results, groups, sorted(choices.items()), actor["id"]])
+                            [review.digest, review.results, groups, sorted(choices.items(), key=lambda item: str(item[0])),
+                             actor["id"]])
 
 
 def verify_review_token(conn, review, choices, actor, token):
@@ -736,7 +788,7 @@ def commit_import(conn, filename, data, choices, actor, token):
                     INSERT INTO import_member_match (file_sha256, row_number, member_id, applied_hash)
                     VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING
                 """, [(review.digest, row_number, member_id, hashes[row_number])
-                      for row_number, member_id in members.items()])
+                      for row_number, member_id in members.items() if row_number is not None])
                 applied_hash = group.applied_hash
                 if group.changed or any(change.changed for _, change in group.people):
                     changed.append(number)
@@ -778,8 +830,11 @@ def cli_choices(entries):
     output = {}
     for entry in entries:
         number, separator, choice = entry.partition("=")
-        number = svc.number(number, "검토 행 번호", 2, MAX_ROWS + 1)
+        family = number.startswith("family_")
+        number = svc.number(number.removeprefix("family_"), "검토 행 번호", 2, MAX_ROWS + 1)
+        if family:
+            number = f"family_{number}"
         if not separator or number in output or not re.fullmatch(r"new|skip|[1-9][0-9]{0,17}", choice):
-            raise svc.RuleError("검토는 --choice 행번호=new, skip 또는 세대 식별번호로 지정해 주세요.")
+            raise svc.RuleError("검토는 --choice 행번호 또는 family_행번호에 new, skip, 기존 식별번호를 지정해 주세요.")
         output[number] = choice
     return output

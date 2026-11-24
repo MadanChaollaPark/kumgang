@@ -79,3 +79,25 @@ Call log:
 [2026-11-23 22:12:28 KST] 통과 | F. 권한·감사 | screenshots/f_login.png, screenshots/f_denied.png, screenshots/f_audit.png
 [2026-11-23 22:12:29 KST] 통과 | G. 가져오기·내보내기 | screenshots/g_dryrun.png, screenshots/g_reconciled.png
 [2026-11-23 22:13:09 KST] 패키지 | kumgang-deliverables.zip sha256=40c59166546217bb195165775d7d4fd070ca4d13367f67392514bf3950ae47a1
+[2026-11-24 18:02:24 KST] SKIP | A. 축원·가족·영가 | 이 실행 환경에서 로컬 서버를 시작할 수 없습니다.
+[2026-11-24 18:02:24 KST] SKIP | B. 인등 접수·분납 | 이 실행 환경에서 로컬 서버를 시작할 수 없습니다.
+[2026-11-24 18:02:24 KST] SKIP | C. 수입·지출과 일일 결산 | 이 실행 환경에서 로컬 서버를 시작할 수 없습니다.
+[2026-11-24 18:02:24 KST] SKIP | D. 기부금영수증 | 이 실행 환경에서 로컬 서버를 시작할 수 없습니다.
+[2026-11-24 18:02:24 KST] SKIP | E. 전체신도 인쇄 | 이 실행 환경에서 로컬 서버를 시작할 수 없습니다.
+[2026-11-24 18:02:24 KST] SKIP | F. 권한·감사 | 이 실행 환경에서 로컬 서버를 시작할 수 없습니다.
+[2026-11-24 18:02:24 KST] SKIP | G. 가져오기·내보내기 | 이 실행 환경에서 로컬 서버를 시작할 수 없습니다.
+[2026-11-24 19:45:00 KST] SKIP | A. 축원·가족·영가 | 이 실행 환경에서 로컬 서버를 시작할 수 없습니다.
+[2026-11-24 19:45:00 KST] SKIP | B. 인등 접수·분납 | 이 실행 환경에서 로컬 서버를 시작할 수 없습니다.
+[2026-11-24 19:45:00 KST] SKIP | C. 수입·지출과 일일 결산 | 이 실행 환경에서 로컬 서버를 시작할 수 없습니다.
+[2026-11-24 19:45:00 KST] SKIP | D. 기부금영수증 | 이 실행 환경에서 로컬 서버를 시작할 수 없습니다.
+[2026-11-24 19:45:00 KST] SKIP | E. 전체신도 인쇄 | 이 실행 환경에서 로컬 서버를 시작할 수 없습니다.
+[2026-11-24 19:45:00 KST] SKIP | F. 권한·감사 | 이 실행 환경에서 로컬 서버를 시작할 수 없습니다.
+[2026-11-24 19:45:00 KST] SKIP | G. 가져오기·내보내기 | 이 실행 환경에서 로컬 서버를 시작할 수 없습니다.
+[2026-11-24 20:12:02 KST] 통과 | A. 축원·가족·영가 | screenshots/a_household.png, screenshots/a_family.png, screenshots/a_spirit.png
+[2026-11-24 20:12:03 KST] 통과 | B. 인등 접수·분납 | screenshots/b_intake.png, screenshots/b_paid.png
+[2026-11-24 20:12:05 KST] 통과 | C. 수입·지출과 일일 결산 | screenshots/c_ledger.png, screenshots/c_closed.png
+[2026-11-24 20:12:07 KST] 통과 | D. 기부금영수증 | screenshots/d_receipt_preview.png, screenshots/d_receipt_history.png, screenshots/d_donor_statement.png, screenshots/d_statement_reissued.png
+[2026-11-24 20:12:08 KST] 통과 | E. 전체신도 인쇄 | screenshots/e_print_hub.png, screenshots/e_chukwon_preview.png
+[2026-11-24 20:12:09 KST] 통과 | F. 권한·감사 | screenshots/f_login.png, screenshots/f_denied.png, screenshots/f_audit.png
+[2026-11-24 20:12:11 KST] 통과 | G. 가져오기·내보내기 | screenshots/g_dryrun.png, screenshots/g_reconciled.png
+[2026-11-24 20:12:45 KST] 패키지 | kumgang-deliverables.zip sha256=1746e3235c02d890d90f5007fb16fef29fadbfb51def582df257413ce716256f

@@ -37,7 +37,7 @@ class FormHTML(HTMLParser):
         if tag == "label":
             self.label_id = attrs.get("for")
             self.label_text = []
-        role = {"a": "link", "button": "button", "h1": "heading", "h2": "heading",
+        role = {"a": "link", "button": "button", "h1": "heading", "h2": "heading", "h3": "heading",
                 "th": "columnheader", "td": "cell", "option": "option"}.get(tag)
         role = attrs.get("role", role)
         if role:
@@ -153,10 +153,18 @@ class RoundThreeHTTP(WebFixture):
             donation, = svc.eligible_donations(conn, 1, 2026)
             receipt_id = svc.issue_receipt(conn, 1, 2026, [donation["id"]])
             receipt_no = svc.get_receipt(conn, receipt_id)["receipt_no"]
-        fixture.update(receipt_id=receipt_id, receipt_no=receipt_no)
+        receipt_path = f"/receipts/{receipt_id}/print"
+        receipt_preview = self.get(receipt_path, "취소 사유")
+        voided_path = self.submit(f"/receipts/{receipt_id}/void", {"reason": "가상 재발급"}, "receipt-voided")
+        with self.connection() as conn:
+            reissued_id = svc.issue_receipt(conn, 1, 2026, [donation["id"]])
+            reissued_no = svc.get_receipt(conn, reissued_id)["receipt_no"]
+        fixture.update(receipt_id=receipt_id, receipt_no=receipt_no, reissued_id=reissued_id, reissued_no=reissued_no)
         rendered = {f"/admin/import#{stage}": FormHTML(html) for stage, html in
                     (("ambiguous", ambiguous), ("review", review), ("result", result))}
         rendered[receipt_form_path] = FormHTML(receipt_form)
+        rendered[receipt_path] = FormHTML(receipt_preview)
+        self.assertEqual(voided_path, receipt_path + "?notice=receipt-voided")
         for path, label, role in REQUIRED_LABELS:
             path, label = path.format(**fixture), label.format(**fixture)
             with self.subTest(path=path, label=label):

@@ -1,13 +1,19 @@
 """시제품 SQLite 백업과 복원."""
 
-from contextlib import closing
+from contextlib import closing, ExitStack
 import hashlib
 import os
 from pathlib import Path
 from shutil import copyfile
+import sqlite3
 from tempfile import TemporaryDirectory
 
 from . import auth, db
+
+DESTINATION_ADMIN_ERROR = (
+    "현재 자료 파일에서 관리자를 확인할 수 없습니다. "
+    "자료 파일을 다른 이름으로 옮긴 뒤 --restore로 복구해 주세요."
+)
 
 
 def open_readonly(path):
@@ -24,26 +30,41 @@ def prototype_version(conn):
     return version
 
 
-def validate_snapshot(conn):
-    version = prototype_version(conn)
-    filename = conn.execute("PRAGMA database_list").fetchone()["file"]
+def required_columns():
     with closing(db.connect(":memory:")) as reference:
         db.init(reference)
-        required = {table: db.column_names(reference, table) for table in db.REQUIRED_TABLES}
+        return {table: db.column_names(reference, table) for table in db.REQUIRED_TABLES}
+
+
+def snapshot_structure(version, required):
     import_tables = {"import_match", "import_member_match"}
     original_tables = required.keys() - (import_tables if version < 5 else set())
-    original_columns = {}
-    if version >= 5:
-        original_columns = {table: names - ({"applied_hash"} if version == 5 and table in import_tables else set())
-                            for table, names in required.items()}
-    validate_structure(conn, original_tables, original_columns)
-    validate_integrity(conn)
+    if version < 5:
+        added = {"household": {"flags_review"}, "ledger": {"payer_defaulted"}}
+    elif version == 5:
+        added = dict.fromkeys(import_tables, {"applied_hash"})
+    else:
+        added = {}
+    original_columns = {table: required[table] - added.get(table, set()) for table in original_tables}
+    return original_tables, original_columns
+
+
+def validate_snapshot(conn):
+    version = prototype_version(conn)
+    if version < 4:
+        raise ValueError("더 최신 스키마의 백업이 필요합니다. 스키마 4 이상 백업을 선택해 주세요.")
+    filename = conn.execute("PRAGMA database_list").fetchone()["file"]
+    required = required_columns()
+    tables, columns = snapshot_structure(version, required)
+    # Check schema 4 columns after migration, which converts legacy field definitions.
+    validate_structure(conn, tables, columns if version >= 5 else {}, "백업")
+    validate_integrity(conn, "백업 파일의")
     with TemporaryDirectory(dir=Path(filename).parent if filename else Path.cwd()) as temporary:
         with closing(db.connect(Path(temporary) / "validation.db")) as migrated:
             conn.backup(migrated)
             migrate_snapshot(migrated)
-            validate_structure(migrated, required.keys(), required)
-            validate_integrity(migrated)
+            validate_structure(migrated, required.keys(), required, "백업")
+            validate_integrity(migrated, "백업 파일의")
     return version
 
 
@@ -54,23 +75,48 @@ def migrate_snapshot(conn):
         raise ValueError(f"백업 구조를 확인할 수 없습니다. {exc}") from exc
 
 
-def validate_structure(conn, required_tables, required_columns):
+def structural_damage(conn, required_tables, required_columns, label):
+    reasons = []
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
     missing = required_tables - tables
     if missing:
-        raise ValueError(f"백업에 필요한 테이블이 없습니다. {', '.join(sorted(missing))}")
+        reasons.append(f"{label}에 필요한 테이블이 없습니다. {', '.join(sorted(missing))}")
     columns = [f"{table}.{column}" for table, names in sorted(required_columns.items())
+               if table in tables
                for column in sorted(names - db.column_names(conn, table))]
     if columns:
-        raise ValueError(f"백업에 필요한 열이 없습니다. {', '.join(columns)}")
+        reasons.append(f"{label}에 필요한 열이 없습니다. {', '.join(columns)}")
+    return reasons
 
 
-def validate_integrity(conn):
-    integrity = [row[0] for row in conn.execute("PRAGMA integrity_check")]
-    if integrity != ["ok"] or conn.execute("PRAGMA foreign_key_check").fetchone():
-        raise ValueError("백업의 무결성 검사에 실패했습니다.")
-    if auth.verify_audit_chain(conn) is not None:
-        raise ValueError("백업의 감사 기록 연결 검사에 실패했습니다.")
+def validate_structure(conn, required_tables, required_columns, label):
+    reasons = structural_damage(conn, required_tables, required_columns, label)
+    if reasons:
+        raise ValueError(" ".join(reasons))
+
+
+def integrity_damage(conn, label):
+    reasons = []
+    try:
+        integrity = [row[0] for row in conn.execute("PRAGMA integrity_check")]
+        valid = integrity == ["ok"] and not conn.execute("PRAGMA foreign_key_check").fetchone()
+    except sqlite3.Error:
+        valid = False
+    if not valid:
+        reasons.append(f"{label} 무결성 검사에 실패했습니다.")
+    try:
+        valid = auth.verify_audit_chain(conn) is None
+    except (sqlite3.Error, KeyError):
+        valid = False
+    if not valid:
+        reasons.append(f"{label} 감사 기록 연결 검사에 실패했습니다.")
+    return reasons
+
+
+def validate_integrity(conn, label):
+    reasons = integrity_damage(conn, label)
+    if reasons:
+        raise ValueError(" ".join(reasons))
 
 
 def backup_database(database, target):
@@ -91,18 +137,21 @@ def backup_database(database, target):
 
 
 def authenticated_admin(conn, username, password):
-    exists = conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'app_user'").fetchone()
-    actor = (conn.execute("SELECT * FROM app_user WHERE username = ? AND active = 1 AND role = ?",
-                          (username, auth.ADMIN)).fetchone() if exists else None)
-    if not actor or not auth.verify_password(password, actor["pw_hash"]):
+    actor = conn.execute("""
+        SELECT id, username, role, display_name, created_at, pw_hash
+        FROM app_user WHERE username = ? AND active = 1 AND role = ?
+    """, (username, auth.ADMIN)).fetchone()
+    if not actor or not isinstance(actor["pw_hash"], str) or not auth.verify_password(password, actor["pw_hash"]):
         raise ValueError("사용 중인 관리자 계정과 비밀번호를 확인해 주세요.")
     return actor
 
 
 def restore_database(database, backup, actor, password):
     exists = database.exists()
-    if (exists and not database.is_file()) or not backup.is_file():
-        raise ValueError("현재 자료 파일과 백업 파일을 확인해 주세요.")
+    if exists and not database.is_file():
+        raise ValueError("현재 자료 파일의 경로를 확인해 주세요.")
+    if not backup.is_file():
+        raise ValueError("백업 파일의 경로를 확인해 주세요.")
     if exists and database.samefile(backup):
         raise ValueError("백업과 복원 경로를 다르게 지정해 주세요.")
     db.private_database_files(backup)
@@ -112,15 +161,20 @@ def restore_database(database, backup, actor, password):
         raise ValueError("서버를 종료하고 자료 파일의 쓰기 작업이 끝난 뒤 복원해 주세요.")
     with TemporaryDirectory(dir=database.parent) as temporary:
         snapshot = Path(temporary) / "snapshot.db"
-        with open_readonly(backup) as source, closing(db.connect(snapshot)) as copy:
-            source.execute("BEGIN")
-            prototype_version(source)
-            with backup.open("rb") as handle:
-                digest = hashlib.file_digest(handle, "sha256").hexdigest()
-            source.backup(copy)
-            version = validate_snapshot(copy)
-            migrate_snapshot(copy)
+        # WAL mode in the backup header can create sidecars even on read-only open.
+        # Validate and migrate a private byte copy, leaving the supplied backup untouched.
+        try:
+            copyfile(backup, snapshot)
             snapshot.chmod(0o600)
+            with snapshot.open("rb") as handle:
+                digest = hashlib.file_digest(handle, "sha256").hexdigest()
+            with closing(db.connect(snapshot)) as copy:
+                copy.execute("PRAGMA journal_mode = DELETE")
+                version = validate_snapshot(copy)
+                migrate_snapshot(copy)
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            raise ValueError(f"백업 파일의 복원 검사에 실패했습니다. {exc}") from exc
+        with closing(db.connect(snapshot)) as copy:
             if exists:
                 restore_over_current(database, snapshot, copy, version, digest, actor, password)
             else:
@@ -137,20 +191,42 @@ def record_restore(conn, actor, detail):
         conn.execute("DELETE FROM session")
         conn.execute("DELETE FROM login_attempt")
         auth.audit(conn, actor, "maintenance.restore", "database", None, detail)
-    validate_integrity(conn)
+    validate_integrity(conn, "복원 자료 파일의")
+
+
+def destination_damage(conn):
+    reasons = []
+    try:
+        version = prototype_version(conn)
+        if version < 4:
+            raise ValueError("스키마가 4보다 낮습니다.")
+        tables, columns = snapshot_structure(version, required_columns())
+        reasons.extend(structural_damage(conn, tables, columns, "현재 자료 파일"))
+    except (ValueError, sqlite3.Error) as exc:
+        reasons.append(f"현재 자료 파일의 스키마를 확인할 수 없습니다. {exc}")
+    reasons.extend(integrity_damage(conn, "현재 자료 파일의"))
+    return reasons
 
 
 def restore_over_current(database, snapshot, copy, version, digest, username, password):
     db.private_database_files(database)
     if any(database.with_name(database.name + suffix).exists() for suffix in db.DB_SIDECARS):
         raise ValueError("서버를 종료하고 자료 파일의 쓰기 작업이 끝난 뒤 복원해 주세요.")
-    with closing(db.connect(database.as_uri() + "?mode=rw", uri=True)) as existing, db.atomic(existing):
-        actor = authenticated_admin(existing, username, password)
-        with open_readonly(database) as read_view:
-            destination_version = validate_snapshot(read_view)
-        if version < 4 and destination_version > version:
-            raise ValueError("더 최신 스키마의 자료 파일에 이전 백업을 복원할 수 없습니다.")
-        hashes = [row[0] for row in existing.execute("SELECT hash FROM audit_log ORDER BY id")]
+    with ExitStack() as stack:
+        try:
+            existing = stack.enter_context(closing(db.connect(database.as_uri() + "?mode=rw", uri=True)))
+            stack.enter_context(db.atomic(existing))
+            actor = authenticated_admin(existing, username, password)
+        except sqlite3.Error as exc:
+            if exc.sqlite_errorcode & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise ValueError("현재 자료 파일을 사용하는 작업이 끝난 뒤 복원해 주세요.") from exc
+            raise ValueError(DESTINATION_ADMIN_ERROR) from exc
+        reasons = destination_damage(existing)
+        try:
+            hashes = [row[0] for row in existing.execute("SELECT hash FROM audit_log ORDER BY id")]
+        except sqlite3.Error:
+            reasons.append("현재 자료 파일의 감사 기록 해시를 읽을 수 없습니다.")
+            hashes = None
         backup_hashes = {row[0] for row in copy.execute("SELECT hash FROM audit_log")}
         identity = copy.execute("SELECT id, created_at FROM app_user WHERE username = ?", (username,)).fetchone()
         # The restored copy may predate the restoring administrator's account.
@@ -163,8 +239,10 @@ def restore_over_current(database, snapshot, copy, version, digest, username, pa
             "actor_username": username, "actor_previous_id": actor["id"],
             "backup_sha256": digest, "source_schema_version": version,
             "pre_restore_audit_head": hashes[-1] if hashes else "",
-            "pre_restore_audit_count": len(hashes),
-            "audit_rows_missing_from_backup": sum(value not in backup_hashes for value in hashes),
+            "pre_restore_audit_count": len(hashes) if hashes is not None else None,
+            "audit_rows_missing_from_backup": (sum(value not in backup_hashes for value in hashes)
+                                               if hashes is not None else None),
+            "destination_damaged": reasons,
         }
         record_restore(copy, audit_actor, detail)
         pre_restore = snapshot.with_name("pre-restore.db")

@@ -731,8 +731,16 @@ class Page:
 
     def receipt_statement(self):
         ids = svc.selection_tokens(self.query.get("ids", ()))
-        rows = svc.donor_statement(self.conn, ids=ids, household_id=self.query.get("household"),
-                                   year=self.query.get("year"), donor=self.query.get("donor"))
+        filters = bulk_fields(self.query, "household year donor")
+        try:
+            rows = svc.donor_statement(self.conn, ids=ids, household_id=filters["household"],
+                                       year=filters["year"], donor=filters["donor"], birth=self.query.get("birth"))
+        except svc.DonorIdentifierChoice as exc:
+            self.error = str(exc)
+            links = "".join("<li>" + link(value, url("/receipts/statement", **filters, birth=value)) + "</li>"
+                            for value in exc.identifiers)
+            return self.content("기부자 식별번호 선택", panel("식별번호", f"<ul>{links}</ul>"),
+                                back=url("/receipts", household=filters["household"]), status=422)
         issued, voided = [], []
         total = 0
         for row in rows:
@@ -745,12 +753,14 @@ class Page:
                 issued.append(cells)
                 total += row["total"]
         first = rows[0]
+        identifier = svc.statement_identifier(first["donor_birth"])
         headings = ("발급번호", "발급일", "기부 기간", "금액")
         body = (
             '<article class="print-paper receipt-sheet"><h2>기부자별 발급명세서</h2>'
             '<p class="hint">연화사 시제품 · 견본</p>'
             '<dl class="print-details">'
             f'<div><dt>기부자 성명</dt><dd>{h(first["donor_name"])}</dd></div>'
+            f'<div><dt>기부자 식별번호</dt><dd>{h(identifier or "기부자 식별번호 미기재")}</dd></div>'
             f'<div><dt>기부 연도</dt><dd>{h(first["year"])}</dd></div>'
             f'<div><dt>축원번호</dt><dd>{h(first["chukwon_no"])}</dd></div></dl><h3>발급 내역</h3>'
             + table(headings, issued, "합계에 포함할 발급 내역이 없습니다.")
@@ -1677,6 +1687,7 @@ class Page:
 
     def render_import_review(self, review, extension, data, choices, *, status=200):
         pending = {group.number: group for group in review.groups if group.candidates}
+        families = {number: candidate for group in review.groups for number, candidate in group.family_candidates.items()}
         heads = {row.number: row.head for group in review.groups for row in group.rows}
         differences = {}
         for group in review.groups:
@@ -1685,7 +1696,12 @@ class Page:
         rows = []
         for number, state, message in review.results:
             controls = ""
-            if state == transfer.AMBIGUOUS:
+            if state == transfer.AMBIGUOUS and number in families:
+                candidate = families[number]
+                options = (("", "선택하세요"), (candidate["id"], f'기존 가족 #{candidate["id"]} 갱신'),
+                           ("new", "새 가족으로 추가"), ("skip", "건너뛰기"))
+                controls = field(f"{number}행 가족 처리", select_box, f"choice_family_{number}", options, required=True)
+            elif state == transfer.AMBIGUOUS:
                 group = pending[number]
                 numbered = bool(group.rows[0].household_no)
                 options = [("", "선택하세요")]

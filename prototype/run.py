@@ -16,7 +16,7 @@ from kumgang import auth, db, maintenance, seed, transfer, web
 DEFAULT_DB = Path(__file__).resolve().parent / "data" / "kumgang.db"
 
 
-def prepare_database(path, reset=False):
+def prepare_database(path, reset=False, *, new_user=None, actor_name=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     configured = os.environ.get("KUMGANG_ADMIN_PASSWORD")
     if reset:
@@ -37,12 +37,12 @@ def prepare_database(path, reset=False):
         finally:
             candidate.unlink(missing_ok=True)
     else:
-        password = initialize_database(path, configured)
+        password = initialize_database(path, configured, new_user=new_user, actor_name=actor_name)
     if password is not None and configured is None:
         print(f"최초 관리자 비밀번호: {password}", flush=True)
 
 
-def initialize_database(path, configured):
+def initialize_database(path, configured, *, new_user=None, actor_name=None):
     try:
         descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     except FileExistsError:
@@ -53,9 +53,20 @@ def initialize_database(path, configured):
         db.init(conn)
         with db.atomic(conn):
             needs_admin = conn.execute("SELECT 1 FROM app_user LIMIT 1").fetchone() is None
+            actor = None
+            if new_user and not needs_admin:
+                if not actor_name:
+                    raise ValueError("기존 자료에서 계정을 추가하려면 --actor 관리자아이디가 필요합니다.")
+                actor = maintenance.authenticated_admin(conn, actor_name, actor_password())
             if needs_admin:
                 password = configured if configured is not None else secrets.token_urlsafe(12)
                 auth.create_user(conn, "admin", "최초 관리자", auth.ADMIN, password)
+            if new_user:
+                username, role = new_user
+                new_password = os.environ.get("KUMGANG_NEW_PASSWORD")
+                if new_password is None:
+                    new_password = getpass("새 계정 비밀번호: ")
+                auth.create_user(conn, username, username, role, new_password, actor=actor)
             seed.seed(conn)
         return password if needs_admin else None
 
@@ -85,6 +96,8 @@ def run_import(database, filename, *, username, password, choices, commit=False,
             "sha256": review.digest, "counts": review.counts, "rows": review.results,
             "choices": {str(group.number): [[row["id"], row["chukwon_no"]] for row in group.candidates]
                         for group in review.groups if group.candidates},
+            "family_choices": {f"family_{number}": candidate for group in review.groups
+                               for number, candidate in group.family_candidates.items()},
             "review_token": transfer.review_token(conn, review, choices, actor) if review.ready else None,
         }
 
@@ -101,10 +114,11 @@ def main():
     mode.add_argument("--import", dest="import_path", type=Path, metavar="PATH", help="신도 CSV/XLSX를 검토합니다.")
     parser.add_argument("--check", action="store_true", help="자료 파일을 준비하고 서버 없이 종료합니다.")
     parser.add_argument("--role", choices=auth.ROLES, help="추가할 계정 역할 (기본값 종무원)")
-    parser.add_argument("--actor", help="복원 또는 가져오기를 수행할 관리자 아이디")
+    parser.add_argument("--actor", help="복원, 가져오기 또는 계정 추가를 수행할 관리자 아이디")
     parser.add_argument("--commit", action="store_true", help="검토한 가져오기를 확정합니다.")
     parser.add_argument("--review-token", default="", help="가져오기 검토에서 받은 확인값")
-    parser.add_argument("--choice", action="append", default=[], help="가져오기 검토 선택 (행번호=new, skip 또는 세대 식별번호)")
+    parser.add_argument("--choice", action="append", default=[],
+                        help="가져오기 검토 선택 (행번호 또는 family_행번호에 new, skip, 기존 식별번호)")
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
         parser.error("포트는 0~65535여야 합니다.")
@@ -112,8 +126,8 @@ def main():
         parser.error("--role에는 --add-user가 필요합니다.")
     if (args.restore or args.import_path) and not args.actor:
         parser.error("복원 및 가져오기에는 --actor 관리자아이디가 필요합니다.")
-    if args.actor and not (args.restore or args.import_path):
-        parser.error("--actor에는 --restore 또는 --import가 필요합니다.")
+    if args.actor and not (args.restore or args.import_path or args.add_user):
+        parser.error("--actor에는 --restore, --import 또는 --add-user가 필요합니다.")
     if (args.commit or args.choice or args.review_token) and not args.import_path:
         parser.error("검토 선택과 확정에는 --import가 필요합니다.")
     if bool(args.review_token) != args.commit:
@@ -137,12 +151,7 @@ def main():
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return
         if args.add_user:
-            password = os.environ.get("KUMGANG_NEW_PASSWORD")
-            if password is None:
-                password = getpass("새 계정 비밀번호: ")
-            prepare_database(path)
-            with closing(db.connect(path)) as conn:
-                auth.create_user(conn, args.add_user, args.add_user, args.role or auth.CLERK, password)
+            prepare_database(path, new_user=(args.add_user, args.role or auth.CLERK), actor_name=args.actor)
             print("계정을 추가했습니다.")
             return
         if args.check:

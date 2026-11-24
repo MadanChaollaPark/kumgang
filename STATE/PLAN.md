@@ -1,104 +1,92 @@
-# Round 6 PLAN — BUILDER work package (≈45–70 min core; stretch after)
+# Round 7 PLAN — BUILDER work package (≈45–70 min core; stretch after)
 
-Written 2026-11-23 09:35 KST by the orchestrator. Next-round cutoff 2026-11-24 03:50:17 KST; packaging mode from 02:50:17. Inputs: STATE/REVIEW.md (Round 5 FAIL, both reviewers agree on attempt 2; Tests PASS; Regressions FOUND), driver gate (unit_api exit 0, 4 evidence checks + 130 tests; walkthrough exit 0, A–G passed 07:31:25–35 KST), map K01–K26 (revision 2026-11-22 09:40, unchanged, IDs match the matrix 1:1), PARITY_MATRIX.md (21 IN-PROGRESS, 5 TODO, 0 VERIFIED). The orchestrator already applied the reviewers' matrix updates (header cites the Round 5 driver run and the 09:10 reviewer re-run, G captured for K01/K04/K05, G removed from K23 evidence, "Round 5 review (open):" items on K01 K02 K03 K04 K05 K23) and rewrote STATE/CHECKLIST.md (findings H1–H9).
+Written 2026-11-24 13:45 KST by the orchestrator. Next-round cutoff 2026-11-24 18:50:17 KST; **packaging mode from 17:50:17 KST**: stop feature work by 17:20 KST, then run the final suite and write BUILD_REPORT. This is probably the last build round, so a green, honest tree beats extra features. Inputs: STATE/REVIEW.md (Round 6 FAIL, both reviewers agree on attempt 3; Tests PASS), driver gate (unit_api exit 0, 4 evidence checks + 150 tests; walkthrough exit 0, A–G passed 2026-11-23 19:31:32–44 KST, 17 captures), Opus reviewer re-run 22:12 KST (17/17 PNG hashes match REPORT.md and ZIP `40c59166…47a1`), map K01–K26 (revision 2026-11-22 09:40, unchanged, IDs match the matrix 1:1), PARITY_MATRIX.md (21 IN-PROGRESS, 5 TODO, 0 VERIFIED). The orchestrator already applied the Round 6 reviewer matrix updates (header and screenshot provenance now cite the Round 6 driver run and the 22:12 re-run; "Round 6 review (open):" items on K01 K02 K03 K04 K05 K06 K19 K20) and rewrote STATE/CHECKLIST.md (findings I1–I10).
 
 Reviewers are Kiro Opus 5.5 and Codex Sol, both at high reasoning effort, by owner decision 2026-11-21; do not revert
 
-Goal: remove the two Round 5 regressions (H1, H2: any regression fails the round), close the data-loss defects in restore and import (H3, H4, H5, H7), bind screenshots, report and ZIP to one passing run (H6), then deliver the K20 donor-level statement.
+Goal: fix the Round 6 regression (I1: any regression fails the round), make the reviewer's failing K20 probe pass (I2), close the release-gate and import-identity defects (I3–I7), then implement K17 (TODO → IN-PROGRESS).
 
 ## Ground rules
 - Work only in /workspace/kumgang. Do not edit driver.py, LOOP_LOG.md, GOAL.md, STATE/CHECKLIST.md or STATE/ALL_DONE. No git commit/tag/push. No network except public package installs. Fictional data only. Never commit a password.
-- H8 (driver tie-break and package gate) is owner-only. Do not touch driver.py.
-- If your sandbox cannot bind TCP, `bash walkthroughs/run.sh` returns 77; the driver can run it. Every new or changed Playwright selector must be in `REQUIRED_LABELS` and pass `test_walkthrough_labels_exist_in_rendered_pages` in-process. Do not overwrite the PNGs by hand.
+- H8 (driver tie-break and package gate in driver.py) is owner-only.
+- If your sandbox cannot bind TCP, `bash walkthroughs/run.sh` returns 77; the driver runs it. Every new or changed Playwright selector must be in `REQUIRED_LABELS` and pass `test_walkthrough_labels_exist_in_rendered_pages` in-process. Do not create or edit PNGs by hand. Add any new PNG name to the `screenshots` tuple in `tools/package.sh` and to the matrix row only as "awaiting Round 7 driver run".
 - Do not delete or weaken existing tests. If an assertion must change, say why in BUILD_REPORT.
-- New tests go in `prototype/tests/test_round6.py`. Run `nice -n 10 bash prototype/run_tests.sh` after each lettered step and keep exit 0.
-- Time box: A+B ≤ 40 min, C ≤ 15 min, D ≤ 15 min. If A or B overruns, ship A+B+C and leave D in BUILD_REPORT as not done.
+- New tests go in `prototype/tests/test_round7.py`. Run `nice -n 10 bash prototype/run_tests.sh` after each lettered step and keep exit 0.
+- Time box: A ≤ 45 min, B ≤ 20 min, C ≤ 10 min. If A overruns, finish A + C and record B as not done.
 
-## A. Regressions and restore structure (H1, H2, H5; K01 K02 K03; ≈20 min)
+## A. Must-fix defects from the Round 6 review
 
-### A0 · Real schema-4 fixture
-- Create `prototype/tests/fixtures/schema_v4.sql`: the `SCHEMA` string from Round 4 `db.py` (`git show ebbcaa8:prototype/kumgang/db.py`), plus `PRAGMA user_version = 4`. Text only, no data. Add a helper `make_v4_db(path)` in the test that builds it, inserts the `app_meta` `demo_seed` marker, one fictional admin (hash via `auth.hash_password`), two households, one family member and one audit row written with Round 4's audit hashing (use the current `auth.audit` if the chain format is unchanged since Round 4; check `git diff ebbcaa8 -- prototype/kumgang/auth.py`).
+### A1 · Restore over a damaged destination (I1 regression, I8; K01 K02 K03; DoD 3/4)
+- `maintenance.restore_over_current` (`maintenance.py:143-150`): stop calling `validate_snapshot` on the **destination**. Validate only what restore needs from it: it opens as SQLite, has `app_user` with the columns `authenticated_admin` reads, and the actor is an active 관리자 with the right password. Read destination audit hashes inside `try`; if `audit_log` is missing or unreadable, record `pre_restore_audit_count: null` and `destination_damaged: [reasons]` in the restore audit detail instead of refusing.
+- Run the full structure/integrity/audit-chain check on the destination only to **describe** damage (list of Korean reasons), never to refuse. Always save the pre-restore copy (`<db>.pre-restore-YYYYmmddHHMMSS`, 0600) before replacing.
+- Split messages: snapshot failures say `백업 파일의 …`, destination failures say `현재 자료 파일의 …`. `validate_integrity` takes a label argument; no message may blame the backup for a destination fault.
+- If the destination's `app_user` itself is unreadable, refuse with `현재 자료 파일에서 관리자를 확인할 수 없습니다. 자료 파일을 다른 이름으로 옮긴 뒤 --restore로 복구해 주세요.` (the documented missing-file route from Round 6), exit 1, destination unchanged.
+- Docs: fix `prototype/README.md:28` (backups below schema 4 are refused; schema 4–current backups restore onto any current destination). Add a "손상된 자료 파일 복구" section to docs/ADMIN_GUIDE.md with both routes (over the damaged file; move aside then missing-file recovery).
+- Tests (`test_round7.py`):
+  - `test_restore_healthy_backup_over_destination_missing_column` — current backup B; destination copy with `ALTER TABLE schedule DROP COLUMN title`; `python3 prototype/run.py --db D --restore B --actor admin` (password via `KUMGANG_ACTOR_PASSWORD`) → exit 0; `schedule.title` present; pre-restore file exists and equals the damaged bytes (sha256); last audit row `maintenance.restore` with `destination_damaged` naming `schedule.title`; `verify_audit_chain` is None; calendar page returns 200 through the handler.
+  - `test_restore_over_destination_with_broken_audit_chain` — tamper one destination audit row → restore exit 0, chain valid after restore.
+  - `test_restore_refuses_when_destination_admin_unreadable` — drop `app_user` on destination → exit 1, Korean message containing `현재 자료 파일`, destination sha256 unchanged.
+  - `test_restore_error_messages_name_the_failing_file` — damaged **backup** message contains `백업`; damaged destination never produces `백업의 … 실패`.
+  - Keep `test_restore_refuses_snapshot_missing_column_without_touching_destination` passing.
 
-### A1 · Version-aware snapshot validation (H1)
-- `maintenance.validate_snapshot(conn)` must not require tables or columns that the snapshot's own `user_version` predates. Implement: copy the snapshot to a temp file in the same directory, run `db.init` (migration) on the copy, then validate tables **and columns** (A3) of the migrated copy against the current schema. The backup file itself stays byte-for-byte the source schema (do not migrate the user's backup). Convert any exception from `db.init` on a damaged copy into the Korean `ValueError("백업 구조를 확인할 수 없습니다. …")`.
-- Restore of a schema-4 backup onto a schema-4 or schema-5 destination succeeds and leaves the destination at schema 5.
-- Update docs/ADMIN_GUIDE.md:28 (remove the "upgrade a copy first" workaround).
-- Tests: `test_backup_of_schema4_database_with_current_launcher` (CLI subprocess `python3 prototype/run.py --db V4 --backup OUT` → exit 0; OUT `user_version` 4; source unchanged by sha256), `test_restore_schema4_backup_onto_schema4_and_schema5_destinations` (both → exit 0, schema 5, household count 2, `verify_audit_chain` None, admin can sign in through the handler).
+### A2 · Donor statement identity (I2; K19 K20; DoD 1/5)
+- `services.donor_statement` (`services.py:970-991`): the grouping key becomes `(household_id, year, donor_name, donor_birth)` where `donor_birth` is the stored masked identifier (normalize whitespace; empty = unknown). Rules: two different non-empty identifiers → `RuleError("기부자 식별번호가 서로 다른 발급 내역은 한 명세서에 합칠 수 없습니다.")` (HTTP 422). Mixed known + empty → 422 with `식별번호가 없는 발급 내역이 있어 같은 기부자인지 확인할 수 없습니다. 발급 내역에서 기부자 정보를 정정한 뒤 다시 선택해 주세요.` All empty → allowed, and the statement shows `기부자 식별번호 미기재` in the header.
+- Household/year/donor entry path: add optional `birth=` parameter. Without it, when the matching receipts carry more than one identifier, return 422 listing the masked identifiers (escaped) as links, each re-requesting with `birth=`. History page checkbox form passes `ids=` as today.
+- Statement header prints the masked identifier.
+- Tests:
+  - `test_donor_statement_rejects_conflicting_identifiers_by_ids` — two receipts, household 1, 2026, name `가상동명`, `800101-*******` ₩20,000 and `900202-*******` ₩30,000; `GET /receipts/statement?ids=1,2` as clerk → 422, body has no `50,000`.
+  - `test_donor_statement_household_path_requires_identifier_choice` — same data via `household=&year=&donor=` → 422 with both masked IDs; with `birth=800101-*******` → 200, total `20,000원`.
+  - `test_donor_statement_mixed_known_and_unknown_identifier_rejected`.
+  - `test_donor_statement_void_and_reissue_total` — issue ₩40,000, void, reissue ₩45,000 for the same donor → statement total `45,000원`, cancelled section lists the voided number, `금 사만오천원정`.
+  - Keep `test_donor_statement_rejects_mixed_donors` passing.
+- Walkthrough D: after `d_donor_statement.png`, void the receipt from history, reissue it for the same rows, reopen the statement and assert the cancelled section shows the voided number and the total equals the reissued amount. Capture `d_statement_reissued.png`. Add labels to `REQUIRED_LABELS`, the PNG to package.sh and REPORT.md's D row, and to the K20 matrix row ("awaiting Round 7 driver run").
 
-### A2 · Authenticated recovery when the database is missing (H2)
-- `restore_database` with a missing destination: authenticate `--actor` against the active 관리자 **stored in the backup** (password via `KUMGANG_ACTOR_PASSWORD` or getpass). On success, create the destination (0600) from the validated, migrated snapshot and append `maintenance.restore` with `{"recovery": "missing_destination", "backup_sha256": …, "actor_username": …}`. A destination that exists but is unreadable or not a prototype DB keeps the current refusal. Only the missing-file case is new.
-- Wrong backup admin password → Korean error, exit 1, no destination file created.
-- Tests: `test_restore_into_missing_destination_with_backup_admin` (delete DB → `--restore B --actor admin` → exit 0; file mode 0600; sign-in via handler works; audit chain valid; last audit action `maintenance.restore` with recovery flag), `test_restore_into_missing_destination_rejects_wrong_password` (exit 1, destination absent).
+### A3 · Release gate (I3; D7; DoD 5/6)
+- `tools/package.sh`: fail (Korean message, nonzero) when the `<!-- RUN:BEGIN -->` block is missing, has no hash rows, reports `실패` > 0, `건너뜀` > 0 or `종료 코드` ≠ 0, or when the set of hashed PNGs differs from the required set. Remove the `if run_images and …` short-circuit.
+- Accept `--output PATH` (default `kumgang-deliverables.zip`). `walkthroughs/run.sh` builds to `$root/.release-candidate.zip`, runs the clean-extraction check (manifest hashes, `--reset --check --port 0`, packaged `bash prototype/run_tests.sh`) on the candidate, and only then `mv` it over `kumgang-deliverables.zip`. On any failure delete the candidate, keep the previous ZIP, exit nonzero.
+- Tests: `test_package_rejects_missing_run_block`, `test_package_rejects_empty_run_block`, `test_package_rejects_run_block_with_failures`, `test_package_rejects_hash_mismatch` (temp tree copies; assert nonzero exit and that no ZIP appears at `--output`), `test_release_wrapper_keeps_previous_zip_on_failed_check` (shell test of the wrapper's promote step with a forced failing check: previous ZIP sha256 unchanged; factor the promote step into a small function or script so it is testable without a browser).
 
-### A3 · Column-level validation (H5)
-- After migration in A1, compare `PRAGMA table_info` names for every table in the current schema against a reference built in memory from `db.SCHEMA` (plus migrations, i.e. `db.init` on `:memory:`). Missing columns → `ValueError("백업에 필요한 열이 없습니다. schedule.title")`. Extra columns are allowed.
-- Tests: `test_restore_refuses_snapshot_missing_column_without_touching_destination` (`ALTER TABLE schedule DROP COLUMN title` on a current backup → exit 1, destination sha256 unchanged, no pre-restore copy created), `test_backup_refuses_source_missing_column`.
+### A4 · Import identity review (I4, I5; K04 K05 K06; DoD 2/4)
+- Family rows (`transfer.py:509`): when `row.number` (가족번호) resolves to an existing member whose normalized name **or** relationship differs from the incoming row, classify the row `검토 필요` with reason `가족번호가 같은 다른 사람일 수 있습니다.` and choices `기존 가족 #n 갱신` / `새 가족으로 추가` / `건너뛰기` (no default; signed by the existing confirmation token). The dry-run diff table shows the current name/relationship and how many 영가 (복위) and 행사 참가 links point to that member.
+- Household rows (`number_collision`, `transfer.py:546-550`): when neither side corroborates by phone/mobile (either side has no contact digits) and the address changes, classify `검토 필요` with reason `연락처로 같은 세대인지 확인할 수 없습니다.` Same choices as the household collision.
+- Tests (CSV and XLSX for each): `test_import_family_number_collision_requires_choice_and_keeps_links` (영가 linked to member 2; import `가상다른사람,자,2` → 검토 필요, ready False; commit without choice → 409/422 no writes; choose 새 가족 → member 2 unchanged, 영가 still linked to member 2 and its name, new member added; rollback test via forced failure leaves counts unchanged), `test_import_address_change_without_contact_requires_choice`, `..._xlsx` variants. Keep `test_import_commit_reconciles_counts_and_is_idempotent` and G's expected counts passing (adjust the G fixture only if it hits the new review; say so in BUILD_REPORT).
 
-## B. Import identity and replay (H3, H4, H7; K01 K04 K05; ≈20 min)
+### A5 · WAL backup reuse and CLI actor (I6, I7; K01; DoD 3/4)
+- I6: restore opens the backup read-only through a temp copy (or `?mode=ro&immutable=1`) so no `-wal`/`-shm` appears beside the backup. Test `test_wal_origin_backup_restores_twice` (source in `journal_mode=WAL`, backup, restore to missing path twice → both exit 0, no sidecars beside the backup).
+- I7: `--add-user` on a database that already has an active 관리자 requires `--actor NAME` and the actor's password (`KUMGANG_ACTOR_PASSWORD` or getpass), records audit `user.create` with actor id/username, new username and role. Without `--actor` or with a wrong password → exit 1, no user created. Bootstrap (no users) keeps current behavior, logged as `actor: bootstrap`. Tests `test_cli_add_user_requires_admin_actor`, `test_cli_add_user_rejects_clerk_actor_and_wrong_password`, `test_cli_add_user_audit_records_actor_and_role`. Update ADMIN_GUIDE account section.
 
-### B1 · Re-import does not undo later corrections (H3)
-- `import_match` / `import_member_match` store, per applied group/row, a sha256 of the normalized values that were written (`applied_hash`; add the column with a schema-6 migration; bump `SCHEMA_VERSION` to 6 and keep A1's version-aware validation working for 4, 5 and 6).
-- In `assess_import`, when the file digest was seen before and a row's normalized incoming values equal its stored `applied_hash`, classify the row `변경 없음` with the note "이전에 반영된 행(이후 수정 유지)" and write nothing, regardless of current values.
-- Same file with a genuinely different row (edited file → new digest) still goes through normal matching.
-- Update docs/MIGRATION_NOTE.md:37 to describe this exactly.
-- Test: `test_reimport_same_file_keeps_later_correction` (import CSV with mobile 010-0000-1111 → commit → edit mobile to 010-0000-2222 through the household edit route → re-upload the same bytes → dry run reports 수정 0, 변경 없음 = row count → commit → mobile still 010-0000-2222; no new `import.commit` changes listed).
+## B. K17 동참금 기간 연장 / 미수 정정 (TODO → IN-PROGRESS; DoD 1/2)
+- Map K17 steps 1–3 (source data1 wr_id=68, 2021 term and arrears update): extension starts the day after prior expiry, lasts the configured event period, new unpaid = event fee; arrears correction offers 수정 / 0원 처리 / 취소; operator reviews regenerated dates and balance. Tag in WORKFLOW_GUIDE: steps **Observed** (wr_id=68), screen layout **Inferred**, month-end/leap rules **Needs confirmation** (add to QUESTIONS_FOR_TEMPLE_ADMIN.md).
+- Schema 7 migration: `registration.term_start`, `term_end` (nullable TEXT; backfill from `event.start_on/end_on`), `renewed_from_id` (FK registration, UNIQUE). Table `arrears_adjustment(id, registration_id, kind CHECK IN ('수정','0원','취소'), before_amount, after_amount, reason NOT NULL, actor_id, created_at)`. Keep A1 version-aware validation working for 4–7 (`test_restore_schema4_backup_onto_schema4_and_schema5_destinations` must still pass).
+- Registration detail: button `기간 연장` (동참금 only) → confirmation page showing new 시작일/종료일/동참금 → POST creates the next registration (same household, participants, slot kept if the event is the same, else none), unpaid = fee, audit `registration.extend`. Second extension of the same registration → 409.
+- `미수 정정` form: kind + amount (for 수정) + required reason; `0원` sets pledged = paid total; `취소` sets status 취소 only when no payments, else 422 `입금 내역이 있는 접수는 취소할 수 없습니다. 0원 처리를 사용해 주세요.` Ledger rows never change. Audit `registration.adjust` with before/after.
+- Term length = event `end_on − start_on + 1` days; new start = prior end + 1 day.
+- Tests: `test_extend_term_from_prior_expiry_creates_new_dues`, `test_extend_term_leap_year_and_month_end_boundaries` (2027-02-28 → starts 2027-03-01; 2028-02-29 boundary), `test_extend_twice_rejected`, `test_arrears_edit_zero_and_cancel_are_audited_and_keep_ledger` (ledger sha of rows unchanged), `test_arrears_correction_requires_reason_and_clerk_role` (viewer → 403).
+- Walkthrough B: after `b_paid.png`, open the registration, `기간 연장` → confirm → assert new dates and 미수 equal fee → `b_extend.png`. Add labels, PNG to package.sh, REPORT.md, matrix K17 ("awaiting Round 7 driver run"). Set K17 to IN-PROGRESS only with these tests passing.
 
-### B2 · Number collisions need an explicit decision; review shows the diff; audit names records (H4)
-- When an incoming row has `household_no` that exists but the current head name differs from the incoming head (after whitespace normalization), or the incoming head's phone/mobile digits share nothing with the current household, classify the row `검토 필요` with reason "축원번호가 같은 다른 세대일 수 있습니다." Choices: `기존 세대 #n 갱신` / `새 세대로 추가` / `건너뛰기`. No default; commit is blocked until chosen. The choice is covered by the existing signed confirmation token.
-- For every `수정` and `검토 필요` row, the dry-run page shows a field table "항목 · 현재 값 · 가져올 값" for changed fields only (escape every value; mask phone digits except the last 4 if the actor is not 관리자 — import is admin-only, so plain display is fine).
-- `import.commit` audit detail adds `households: [{id, chukwon_no, action, fields:[field names]}]` and `members: [{id, action, fields}]` (field names only, no values), capped at 500 entries plus a `truncated` count.
-- Tests: `test_import_number_collision_requires_choice_and_shows_current_head` (workspace has 000001 = 가상하나; CSV 000001 head 가상두리 with a different mobile → row 검토 필요, page contains both names; commit without choice → Korean 422/409 and no writes; choose 새 세대 → new number, 000001 unchanged, existing ledger row still linked to 000001), `test_import_commit_audit_lists_changed_record_ids_and_fields`, plus an XLSX variant of the collision test (`test_import_number_collision_xlsx`).
+## C. Bookkeeping (≈10 min, last; start by 17:20 KST)
+- C1 · PARITY_MATRIX.md: add Round 7 test names to K01 K02 K03 K04 K05 K06 K17 K19 K20; change each "Round 6 review (open):" item to "fixed in Round 7 (`test_name`)" only where that test passes. Keep 26 rows in map order; no VERIFIED. Check: `diff <(grep -oE '^\| K[0-9]{2}' PARITY_MATRIX.md | cut -c3-) <(grep -oE '^### K[0-9]{2}' /workspace/vendor-hunt/workflow-maps/KUMGANG_WORKFLOWS.md | cut -c5-)` exit 0.
+- C2 · W3 (only if time remains): per-ID table in docs/WORKFLOW_GUIDE.md, K01–K26: 담당 · 입력 · 저장 결과 · 출력 · 정정 방법 · 근거 tag (EV id). Must pass `prototype/tests/check_evidence.py`.
+- C3 · docs/MIGRATION_NOTE.md (family/address identity review, damaged-destination restore, WAL), ADMIN_GUIDE (restore, add-user actor), USER_GUIDE (기간 연장, 미수 정정, 명세서 identifier rule).
+- C4 · STATE/BUILD_REPORT.md: each step with command, exit code, test count; trace coverage (`nice -n 10 python3 -m trace --count --missing --summary --coverdir STATE/logs/trace --ignore-dir /usr/lib:/usr/local/lib:/workspace/venv --module unittest discover -s prototype/tests -p 'test_*.py'`) vs `prototype/tests/coverage_target.md`; what was not run and why.
 
-### B3 · Relationship validation matches the editor (H7)
-- Move the relationship rule to one function in services (non-empty, ≤40 chars, same `clean` call as `services.py:239`) and call it from `transfer.py:383`. Keep `RELATIONS` only as a suggestion list for the UI, if used.
-- Test: `test_export_reimport_round_trip_with_free_text_relationship` (save family member 관계 `외손녀` and `사촌형` via the family form → export CSV and XLSX → upload each to a fresh fictional database → dry run has 0 오류 → commit → relationship values equal).
+## Acceptance commands (all must hold at the end)
+1. `nice -n 10 bash prototype/run_tests.sh` → exit 0; test count > 150; `python3 -m unittest discover -s prototype/tests -p 'test_round7.py' -v` → all named tests above that were implemented pass.
+2. `bash walkthroughs/run.sh` → exit 0 (driver) or 77 (sandbox without TCP; state it). Driver captures expected: 17 existing + `d_statement_reissued.png` + `b_extend.png` (if B done).
+3. `bash tools/package.sh --output /tmp/k7.zip` with the current REPORT run block missing the new PNGs → nonzero (expected until the driver run); with the RUN block removed in a temp copy → nonzero.
+4. Matrix ID diff exit 0; `grep -oE '^\| K[0-9]{2} [^|]*\| [A-Z-]+ ' PARITY_MATRIX.md | awk -F'|' '{print $3}' | sort | uniq -c` shows K17 IN-PROGRESS only if B tests pass.
+5. `grep -rnIE "KUMGANG_(ADMIN|NEW|ACTOR)_PASSWORD=[^\"$ ]|password *= *['\"][^'\"]+['\"]" prototype/kumgang prototype/run.py prototype/README.md walkthroughs docs tools` → exit 1 (no matches).
+6. `grep -c 'Reviewers are Kiro Opus 5.5 and Codex Sol' GOAL.md STATE/PLAN.md` → ≥1 each.
 
-## C. One run binds screenshots, report and ZIP (H6, H9; D3 D7, DoD 5/6; ≈15 min)
-- C1 · `tools/package.sh`: require all 16 PNGs (remove the `g_` skip) plus every `walkthroughs/screenshots/*.png` linked from PARITY_MATRIX.md and walkthroughs/REPORT.md; fail with a Korean message listing the missing paths. Keep the existing vendor/secret/path guards.
-- C2 · `walkthroughs/run_walkthroughs.py`: after all scenarios pass, rewrite the block between `<!-- RUN:BEGIN -->` and `<!-- RUN:END -->` in walkthroughs/REPORT.md with the run start/end KST time, pass/fail/skip counts, exit code and a table of each PNG with its sha256 and size. Replace the hand-written Round 3/4/5 paragraphs with one historical line plus this generated block. Do not write the block on SKIP or failure.
-- C3 · `walkthroughs/run.sh`: after `run_walkthroughs.py` exits 0, run `bash ../tools/package.sh` and then a clean-extraction check (unzip to a `mktemp -d` dir, verify every `RELEASE_MANIFEST.json` sha256, `KUMGANG_ADMIN_PASSWORD=$(python3 -c 'import secrets;print(secrets.token_urlsafe(16))') python3 prototype/run.py --reset --check --port 0`, and `bash prototype/run_tests.sh` in that dir). Any failure → nonzero exit with a Korean message. SKIP (77) and failures skip packaging and keep their exit code. Append one line `[time] 패키지 | kumgang-deliverables.zip sha256=…` to output.log.
-- C4 · Add `prototype/tests/coverage_target.md` (or a section in prototype/README.md): risk-based statement-coverage targets measured with the trace command below — auth, maintenance, transfer ≥ 88%; services, web ≥ 90%; run.py ≥ 35% (CLI paths are covered by subprocess tests not seen by trace). Record measured values in BUILD_REPORT. Do not add a gate that fails on numbers you have not measured.
-- Tests: `test_package_requires_all_linked_screenshots` (temp copy of the tree without `g_reconciled.png` → package.sh exit nonzero naming the file), `test_report_run_block_lists_png_hashes` (call the report writer function on a temp dir with two fake PNGs).
+## Evidence to capture (driver run)
+- `d_statement_reissued.png`: statement with 취소된 발급 section and reissued total (K20).
+- `b_extend.png`: renewed registration with new 시작일/종료일 and 미수 = fee (K17).
+- Existing 17 captures re-taken by the same run; REPORT RUN block lists all hashes.
 
-## D. K20 기부자별 발급명세서 (DoD 1 and 5; ≈15 min)
-- Map K20 open steps: from 기부금발급내역 select a donor's issued entries, open 기부자별 발급명세서, verify the total; sort options on the history. Source: data1 wr_id=67 (statement), 77 (totals), 78 (history sorting). Tag in the guide: **Observed** that the statement and sort exist; layout and fields **Inferred**; void/reissue treatment **Needs confirmation** (add to QUESTIONS_FOR_TEMPLE_ADMIN.md).
-- Route `GET /receipts/statement?household=&year=&donor=` (종무원+): issued, non-void receipts for that donor and year, columns 발급번호 · 발급일 · 기부 기간 · 금액; total row in digits and in Korean (reuse the receipt's 금 …원정 helper); 직인 placeholder; voided receipts listed separately as "취소된 발급" and excluded from the total. Print-preview HTML in your own layout.
-- History page: sort select `발급일순 / 발급번호순 / 금액순` (`sort=date|no|amount`, default date desc, server-validated whitelist), checkbox per row and button "기부자별 발급명세서" that opens the statement for the checked rows (`ids=` list; all must belong to the same donor and year, else Korean 422).
-- Tests: `test_donor_statement_totals_exclude_voided_and_match_receipts`, `test_donor_statement_rejects_mixed_donors`, `test_receipt_history_sort_whitelist`, `test_donor_statement_escapes_donor_name`.
-- Walkthrough D: after `d_receipt_history.png`, check the issued row → "기부자별 발급명세서" → assert the total equals the issued amount (80,000원, 금 팔만원정) → `d_donor_statement.png`. Add labels to `REQUIRED_LABELS`, add the PNG to package.sh's list, REPORT.md's D row and the K20 matrix row (status stays IN-PROGRESS).
-
-## E. Bookkeeping (≈5 min, last)
-- E1: PARITY_MATRIX.md: add Round 6 test names to K01 K02 K03 K04 K05 K20; mark each "Round 5 review (open):" item as "fixed in Round 6 (`test_name`)" only when that test passes; add `d_donor_statement.png` to K20 marked "awaiting Round 6 driver run". Keep every status IN-PROGRESS or TODO and 26 rows matching the map.
-- E2: docs/MIGRATION_NOTE.md (replay, collision review, schema-4 backup/restore, missing-destination recovery); docs/ADMIN_GUIDE.md (restore/recovery commands with `--actor`).
-- E3: STATE/BUILD_REPORT.md: each step with exact command, exit code and test count; trace coverage numbers; what was not run and why; any changed assertion.
-
-## Stretch (only if A–E are done, in this order)
-- S1 · K17 기간 연장 / 미수 정정: on a 동참금 registration, action "기간 연장" creates the next term (start = prior end + 1 day, end = start + event period − 1 day, new unpaid = event fee) after a confirmation page; "미수 정정" offers 금액 수정 / 0원 처리 / 접수 취소, each requiring a reason and writing an audit row; closed ledger rows are never altered. Tests `test_extend_term_from_prior_expiry_creates_new_dues`, `test_extend_term_leap_year_and_month_end_boundaries`, `test_arrears_zero_and_cancel_are_audited_and_keep_ledger`. Matrix K17 TODO → IN-PROGRESS only with these passing.
-- S2 · K23 filtered ledger export in scenario C: after close, apply a date filter and download `ledger.xlsx` via `page.expect_download()`; parse with `transfer.read_xlsx`; assert row count and total equal the on-screen totals; screenshot `c_export.png`.
-- S3 · W3: per-ID table in docs/WORKFLOW_GUIDE.md (K01–K26: 담당 · 입력 · 저장 결과 · 출력 · 정정 방법 · 근거 tag).
+## Stretch (only if A–C are done before 17:20 KST, in this order)
+- S1 · K26 49재 일정: from a 영가 with 별세일, `49재 일정 만들기` → preview of 7 dates (초재 = death date + 6 days counting the death day as day 1, then every 7 days to 칠칠재 day 49; rule tagged **Needs confirmation**) → confirm saves 7 `schedule` rows linked to the 영가 → printable list. Tests `test_49jae_dates_counting_rule`, `test_49jae_requires_confirmation_and_is_idempotent`, `test_49jae_correction_regenerates_after_death_date_edit`. K26 → IN-PROGRESS only with these passing.
+- S2 · K23 filtered ledger export in scenario C → `c_export.png` (parse with `transfer.read_xlsx`; row count and total equal the screen).
+- S3 · I9 import audit: store all changed record IDs/field names in an `import_change` table linked to the audit row instead of capping at 500; test with 600 rows.
 
 ## Deferred (kept in checklist)
-K11 K18 K21 K26; K15 payment matching; K19 donor reconciliation and total modes; K23 closing queue; K24 month/year close, 계표, 결의서, 총계정원장; print variants K08 K12 K13; K02 calendar navigation; K25 recipient review/templates; operational-record CSV/XLSX import.
-
-## Acceptance commands (run from /workspace/kumgang; record exit codes)
-```bash
-nice -n 10 bash prototype/run_tests.sh; echo EXIT=$?                  # 0; ≥130 + every test_round6 name listed as ok
-nice -n 10 python3 -m unittest discover -s prototype/tests -p 'test_round6.py' -v 2>&1 | tail -3; echo EXIT=$?
-python3 -m py_compile prototype/kumgang/*.py prototype/tests/*.py prototype/run.py walkthroughs/run_walkthroughs.py; echo EXIT=$?
-node --check prototype/kumgang/static/app.js; bash -n walkthroughs/run.sh tools/package.sh; echo EXIT=$?
-# H1 by hand on a scratch copy of the schema-4 fixture:
-#   python3 prototype/run.py --db /tmp/kg6/v4.db --backup /tmp/kg6/v4.bak; echo EXIT=$?   → 0
-# H2 by hand: rm /tmp/kg6/live.db; KUMGANG_ACTOR_PASSWORD=<fixture pw> python3 prototype/run.py --db /tmp/kg6/live.db --restore /tmp/kg6/v4.bak --actor admin; echo EXIT=$?  → 0
-nice -n 10 bash walkthroughs/run.sh; echo EXIT=$?                     # builder sandbox may return 77; driver must get 0 with A–G 통과 + 패키지 line
-bash tools/package.sh; echo EXIT=$?                                   # 0 only when all linked PNGs exist
-unzip -l kumgang-deliverables.zip | grep -c 'walkthroughs/screenshots/.*\.png'   # 17 after D (16 before D)
-nice -n 10 python3 -m trace --count --missing --summary --coverdir /tmp/kg_trace --ignore-dir /usr/lib:/usr/local/lib:/workspace/venv --module unittest discover -s prototype/tests -p 'test_*.py' | grep -E 'kumgang\.(auth|db|services|maintenance|transfer|web)|run '
-grep -rnIE "KUMGANG_(ADMIN|NEW|ACTOR)_PASSWORD=[^\"$ ]|password *= *['\"][^'\"]+['\"]" prototype/kumgang prototype/run.py prototype/README.md walkthroughs docs tools; echo EXIT=$?   # expect 1 (no match)
-grep -c '^| K' PARITY_MATRIX.md                                      # 26
-git diff --check -- prototype walkthroughs docs PARITY_MATRIX.md STATE/BUILD_REPORT.md tools; echo EXIT=$?
-```
-
-## Evidence to capture
-- Screenshots (Round 6 driver run; all regenerated): a_*, b_*, c_*, d_receipt_preview, d_receipt_history, **d_donor_statement.png** (statement for the fictional donor with total 80,000원 / 금 팔만원정 and the 직인 placeholder), e_*, f_*, g_dryrun, g_reconciled. If you can run the browser, open d_donor_statement.png and g_dryrun.png with the image viewer and describe them; otherwise write "awaiting driver".
-- walkthroughs/REPORT.md generated run block with PNG sha256 values that match the files and the ZIP manifest.
-- BUILD_REPORT: per-step command/exit/test count; H1/H2 manual CLI transcripts (exit codes only, no passwords); trace coverage vs C4 targets; package.sh output and ZIP entry count.
+K11 K18 K21; K15 payment matching; K19 total modes and seal controls; K24 period reports; print variants K08/K12/K13; K02 calendar navigation; K25 recipient review/templates; operational-record CSV/XLSX import; H8 (owner).

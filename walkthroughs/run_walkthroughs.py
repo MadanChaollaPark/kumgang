@@ -61,6 +61,15 @@ REQUIRED_LABELS = tuple(
     ("/receipts?household=1", "기부자별 발급명세서", "button"),
     ("/receipts/statement?ids={receipt_id}", "기부자별 발급명세서 미리보기", "heading"),
     ("/receipts/statement?ids={receipt_id}", "발급 합계", "group"),
+    ("/receipts/statement?ids={receipt_id}", "돌아가기", "link"),
+    ("/receipts?household=1", "{receipt_no}", "link"),
+    ("/receipts/{receipt_id}/print", "취소 사유", None),
+    ("/receipts/{receipt_id}/print", "영수증 취소", "button"),
+    ("/receipts/{receipt_id}/print?notice=receipt-voided", "기부금영수증을 취소했습니다.", "status"),
+    ("/receipts/new?household=1&year=2026", "발급", "button"),
+    ("/receipts?household=1", "{reissued_no} 명세서 선택", None),
+    ("/receipts/statement?ids={receipt_id}&ids={reissued_id}", "취소된 발급", "heading"),
+    ("/receipts/statement?ids={receipt_id}&ids={reissued_id}", "{receipt_no}", "cell"),
 )
 
 
@@ -116,8 +125,9 @@ def local_app():
             )
         try:
             base_url = ready_url(server, startup_log)
-            subprocess.run([*entry, "--add-user", "viewer", "--role", "조회"], cwd=ROOT,
-                           env={**env, "KUMGANG_NEW_PASSWORD": viewer_password},
+            subprocess.run([*entry, "--add-user", "viewer", "--role", "조회", "--actor", "admin"], cwd=ROOT,
+                           env={**env, "KUMGANG_NEW_PASSWORD": viewer_password,
+                                "KUMGANG_ACTOR_PASSWORD": admin_password},
                            capture_output=True, text=True, check=True, timeout=10)
             yield base_url, admin_password, viewer_password
         finally:
@@ -288,6 +298,7 @@ def donation_receipt(page, expect, screenshots):
     expect(page.get_by_role("cell", name="기도", exact=True)).to_have_count(0)
     expect(page.get_by_role("cell", name="인등", exact=True)).to_have_count(0)
     expect(page.get_by_role("checkbox")).to_have_count(1)
+    issue_form = page.url
     page.get_by_label(f"{day} 시주금 선택", exact=True).check()
     page.get_by_role("button", name="발급", exact=True).click()
     expect(page.get_by_role("status")).to_have_text("기부금영수증을 발급했습니다.")
@@ -309,6 +320,27 @@ def donation_receipt(page, expect, screenshots):
     expect(page.get_by_role("group", name="발급 합계", exact=True)).to_have_text("합계 80,000원 금 팔만원정")
     expect(page.get_by_role("article")).to_contain_text("(직인)")
     page.screenshot(path=screenshots / "d_donor_statement.png", full_page=True)
+
+    first_no, next_no = f"{day[:4]}-0001", f"{day[:4]}-0002"
+    page.get_by_role("link", name="돌아가기", exact=True).click()
+    page.get_by_role("link", name=first_no, exact=True).click()
+    page.get_by_label("취소 사유", exact=True).fill("가상 재발급 검증")
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.get_by_role("button", name="영수증 취소", exact=True).click()
+    expect(page.get_by_role("status")).to_have_text("기부금영수증을 취소했습니다.")
+
+    page.goto(issue_form)
+    page.get_by_label(f"{day} 시주금 선택", exact=True).check()
+    page.get_by_role("button", name="발급", exact=True).click()
+    expect(page.get_by_role("status")).to_have_text("기부금영수증을 발급했습니다.")
+    page.get_by_role("link", name="돌아가기", exact=True).click()
+    for receipt_no in (first_no, next_no):
+        page.get_by_label(f"{receipt_no} 명세서 선택", exact=True).check()
+    page.get_by_role("button", name="기부자별 발급명세서", exact=True).click()
+    expect(page.get_by_role("heading", name="취소된 발급", exact=True)).to_be_visible()
+    expect(page.get_by_role("table").nth(1).get_by_role("cell", name=first_no, exact=True)).to_be_visible()
+    expect(page.get_by_role("group", name="발급 합계", exact=True)).to_have_text("합계 80,000원 금 팔만원정")
+    page.screenshot(path=screenshots / "d_statement_reissued.png", full_page=True)
 
 
 def print_households(page, expect, screenshots):
@@ -402,7 +434,7 @@ SCENARIOS = (
     ("B. 인등 접수·분납", lamp_intake, ("b_intake.png", "b_paid.png")),
     ("C. 수입·지출과 일일 결산", daily_close, ("c_ledger.png", "c_closed.png")),
     ("D. 기부금영수증", donation_receipt,
-     ("d_receipt_preview.png", "d_receipt_history.png", "d_donor_statement.png")),
+     ("d_receipt_preview.png", "d_receipt_history.png", "d_donor_statement.png", "d_statement_reissued.png")),
     ("E. 전체신도 인쇄", print_households, ("e_print_hub.png", "e_chukwon_preview.png")),
     ("F. 권한·감사", permissions_audit, ("f_login.png", "f_denied.png", "f_audit.png")),
     ("G. 가져오기·내보내기", import_export, ("g_dryrun.png", "g_reconciled.png")),

@@ -967,7 +967,27 @@ def receipts(conn, household_id=None, *, sort="date"):
     """, (household_id, household_id)).fetchall()
 
 
-def donor_statement(conn, *, ids=(), household_id=None, year=None, donor=None):
+DONOR_ID_MISMATCH = "기부자 식별번호가 서로 다른 발급 내역은 한 명세서에 합칠 수 없습니다."
+DONOR_ID_UNKNOWN = (
+    "식별번호가 없는 발급 내역이 있어 같은 기부자인지 확인할 수 없습니다. "
+    "발급 내역에서 기부자 정보를 정정한 뒤 다시 선택해 주세요."
+)
+
+
+class DonorIdentifierChoice(RuleError):
+    def __init__(self, message, identifiers):
+        super().__init__(message)
+        self.identifiers = sorted(identifiers)
+
+
+def statement_identifier(value):
+    value = (value or "").strip()
+    if value in ("", MASKED_DONOR_ID):
+        return ""
+    return masked_donor_id(value)
+
+
+def donor_statement(conn, *, ids=(), household_id=None, year=None, donor=None, birth=None):
     if ids:
         if len(ids) > 500:
             raise RuleError("명세서에는 한 번에 500건까지 선택할 수 있습니다.")
@@ -984,10 +1004,19 @@ def donor_statement(conn, *, ids=(), household_id=None, year=None, donor=None):
         FROM receipt r JOIN household h ON h.id = r.household_id
         WHERE {condition} ORDER BY r.issued_on DESC, r.id DESC
     """, params).fetchall()
+    if not ids and birth is not None:
+        selected = statement_identifier(birth)
+        rows = [row for row in rows if statement_identifier(row["donor_birth"]) == selected]
     if (ids and len(rows) != len(params)) or not rows:
         raise RuleError("명세서에 표시할 발급 내역을 선택해 주세요.")
     if len({(row["household_id"], row["year"], row["donor_name"]) for row in rows}) != 1:
         raise RuleError("같은 축원, 기부자 및 기부 연도의 발급 내역만 선택해 주세요.")
+    identifiers = {statement_identifier(row["donor_birth"]) for row in rows}
+    if len(identifiers) > 1:
+        message = DONOR_ID_MISMATCH if len(identifiers - {""}) > 1 else DONOR_ID_UNKNOWN
+        if not ids and birth is None:
+            raise DonorIdentifierChoice(message, identifiers - {""})
+        raise RuleError(message)
     return rows
 
 
