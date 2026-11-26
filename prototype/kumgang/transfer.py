@@ -40,6 +40,10 @@ MEMBER_HEADERS = ("축원번호", "대주", *HOUSEHOLD_FIELDS, "성명", "관계
 MEMBER_CONTACT_HEADERS = set(HOUSEHOLD_FIELDS) - {"신도 구분"} | {"가족 휴대전화"}
 LEDGER_HEADERS = ("날짜", "수입/지출", "계정", "금액", "구분", "입금자명", "축원번호", "결산 여부")
 NEW, UPDATE, SAME, AMBIGUOUS, ERROR, SKIP = ("신규", "수정", "변경 없음", "검토 필요", "오류", "건너뛰기")
+APPLIED = "반영"
+REPLAYED_APPLIED = (SAME, "이전에 반영된 행(이후 수정 유지)")
+REPLAYED_FAMILY_SKIP = (SKIP, "이전에 건너뛴 가족입니다. 파일에서 가족 정보를 수정한 뒤 다시 올려 주세요.")
+AUDIT_PREVIEW_LIMIT = 500
 IMPORT_LABELS = {
     **{name: label for label, name in HOUSEHOLD_FIELDS.items()},
     "head_name": "대주", "name": "성명", "relation": "관계", "calendar": "음양",
@@ -504,13 +508,14 @@ def family_candidate(conn, member):
     return {key: member[key] for key in ("id", "name", "relation")} | dict(links)
 
 
-def plan_group(conn, group, members, prior_members, choices):
+def plan_group(conn, group, members, prior_members, choices, *, replaying=False, skipped=()):
     first = group.rows[0]
     if any(row.head != first.head or row.household != first.household for row in group.rows):
         raise svc.RuleError("같은 축원번호의 대주 또는 세대 정보가 서로 다릅니다.")
-    group.household = {**(HOUSEHOLD_DEFAULTS if not group.target else {}), **first.household}
-    if group.target and group.target["flags_review"]:
-        group.household["flags_review"] = 1
+    if not replaying:
+        group.household = {**(HOUSEHOLD_DEFAULTS if not group.target else {}), **first.household}
+        if group.target and group.target["flags_review"]:
+            group.household["flags_review"] = 1
     head_id = group.target["head_member_id"] if group.target else None
     head_rows = [row for row in group.rows if row.is_head]
     if len(head_rows) > 1:
@@ -521,20 +526,32 @@ def plan_group(conn, group, members, prior_members, choices):
         if person["id"] != head_id:
             by_identity.setdefault((person["name"], person["relation"]), []).append(person)
     used = {head_id}
+    if replaying:
+        used.update(prior_members[row.number] for row in group.rows
+                    if row.number not in skipped and row.number in prior_members)
     next_order = max((person["ord"] for person in members), default=1)
     outcomes = {}
     for row in group.rows:
+        choice = choices.get(f"family_{row.number}")
+        retry_family = row.number in skipped
+        if retry_family and choice in (None, "skip"):
+            outcomes[row.number] = REPLAYED_FAMILY_SKIP
+            continue
+        if replaying and not retry_family:
+            outcomes[row.number] = REPLAYED_APPLIED
+            continue
         if row.is_head:
             previous = by_id.get(head_id)
         else:
             previous = by_id.get(prior_members.get(row.number, row.member_id))
-            if previous and previous["id"] == head_id:
+            if retry_family and choice == "new":
+                previous = None
+            elif previous and previous["id"] == head_id:
                 raise svc.RuleError("대주의 가족번호를 다른 가족에게 사용할 수 없습니다.")
-            if (previous and row.member_id == previous["id"]
-                    and any(normalized_name(previous[key]) != normalized_name(row.member[key])
-                            for key in ("name", "relation"))):
+            elif (previous and row.member_id == previous["id"]
+                  and (retry_family or any(normalized_name(previous[key]) != normalized_name(row.member[key])
+                                           for key in ("name", "relation")))):
                 group.family_candidates[row.number] = family_candidate(conn, previous)
-                choice = choices.get(f"family_{row.number}")
                 if choice is None:
                     outcomes[row.number] = (AMBIGUOUS, "가족번호가 같은 다른 사람일 수 있습니다.")
                     continue
@@ -546,6 +563,9 @@ def plan_group(conn, group, members, prior_members, choices):
                 elif choice != str(previous["id"]):
                     outcomes[row.number] = (ERROR, "목록에 있는 가족 검토 선택지를 골라 주세요.")
                     continue
+            elif retry_family:
+                outcomes[row.number] = (ERROR, "목록에 있는 가족 검토 선택지를 골라 주세요.")
+                continue
             elif previous is None:
                 matches = by_identity.get((row.member["name"], row.member["relation"]), ())
                 if len(matches) > 1:
@@ -561,7 +581,7 @@ def plan_group(conn, group, members, prior_members, choices):
                                   next_order=1 if row.is_head else next_order,
                                   mobile=first.household.get("mobile", "") if row.is_head else "")
         group.people.append((previous["id"] if previous else None, change))
-    if group.people and not head_rows:
+    if group.people and not head_rows and not replaying:
         group.people.insert(0, (head_id, resulting_person(by_id.get(head_id), None,
                             {"name": first.head}, head=True, next_order=1,
                             mobile=first.household.get("mobile", ""))))
@@ -613,26 +633,37 @@ def assess_import(conn, filename, data, choices):
         SELECT row_number, member_id, applied_hash FROM import_member_match WHERE file_sha256 = ?
     """, (digest,))}
     prior_member_ids = {number: match["member_id"] for number, match in previous_members.items()}
+    skipped_hashes = dict(conn.execute("""
+        SELECT row_number, applied_hash FROM import_row_outcome WHERE file_sha256 = ? AND outcome = ?
+    """, (digest, SKIP)))
     used = {}
     allowed_choices = set()
     for group in groups:
         row = group.rows[0]
         applied = prior.get(group.key)
+        replaying = False
+        skipped = {item.number for item in group.rows if not item.is_head and item.number in skipped_hashes
+                   and skipped_hashes[item.number] == item.applied_hash}
         ambiguity = ""
         if applied is not None:
             if applied["household_id"] is None and applied["applied_hash"] is None:
                 group.replayed = True
                 group.results = [(item.number, SKIP, "이전에 건너뛴 행") for item in group.rows]
                 continue
-            # A v5 match also represents a previously accepted group of these exact bytes.
-            if applied["applied_hash"] in (None, digest, group.applied_hash) and all(
+            # Keep exact-byte matches from older imports, where a missing member match can also mean deletion.
+            replaying = applied["applied_hash"] in (None, digest, group.applied_hash) and all(
                 item.number not in previous_members
                 or previous_members[item.number]["applied_hash"] in (None, item.applied_hash)
                 for item in group.rows
-            ):
-                group.replayed = True
-                group.results = [(item.number, SAME, "이전에 반영된 행(이후 수정 유지)") for item in group.rows]
-                continue
+            )
+        if (replaying or len(skipped) == len(group.rows)) and all(
+            choices.get(f"family_{number}") in (None, "skip") for number in skipped
+        ):
+            group.replayed = True
+            group.results = [(item.number, *(REPLAYED_FAMILY_SKIP if item.number in skipped else REPLAYED_APPLIED))
+                             for item in group.rows]
+            allowed_choices.update(f"family_{number}" for number in skipped)
+            continue
         if applied is not None and applied["household_id"] is not None:
             group.target = by_id[applied["household_id"]]
         elif row.household_no:
@@ -681,11 +712,13 @@ def assess_import(conn, filename, data, choices):
             target_id = group.target["id"] if group.target else None
             if target_id and target_id in used:
                 raise svc.RuleError(f"{used[target_id]}행과 같은 세대를 지정했습니다. 한 축원번호로 묶어 주세요.")
-            plan_group(conn, group, svc.members(conn, target_id) if target_id else (), prior_member_ids, choices)
+            plan_group(conn, group, svc.members(conn, target_id) if target_id else (), prior_member_ids, choices,
+                       replaying=replaying, skipped=skipped)
             if target_id:
                 used[target_id] = row.number
         except svc.RuleError as exc:
             group.results = [(item.number, ERROR, str(exc)) for item in group.rows]
+        allowed_choices.update(f"family_{number}" for number in skipped)
         allowed_choices.update(f"family_{number}" for number in group.family_candidates)
     for number in choices.keys() - allowed_choices:
         if isinstance(number, str):
@@ -771,59 +804,76 @@ def commit_import(conn, filename, data, choices, actor, token):
         before = table_counts(conn)
         expected = dict(before)
         changed = []
-        audit_records = {"households": [], "members": [], "truncated": 0}
+        change_rows = []
+        preview = {"households": [], "members": []}
         ordered = sorted(review.groups,
                          key=lambda group: (group.reassign_number or not group.rows[0].household_no, group.number))
         for group in ordered:
             if group.replayed:
                 continue
-            household_id = None
-            applied_hash = None
+            # An all-skipped family group still has a selected household for a later retry.
+            household_id = group.target["id"] if group.target else None
+            hashes = {row.number: row.applied_hash for row in group.rows}
             if group.people:
                 expected["household"] += int(group.target is None)
                 expected["member"] += sum(change.previous is None for _, change in group.people)
                 household_id, number, members = save_group(conn, group)
-                hashes = {row.number: row.applied_hash for row in group.rows}
                 conn.executemany("""
                     INSERT INTO import_member_match (file_sha256, row_number, member_id, applied_hash)
                     VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING
                 """, [(review.digest, row_number, member_id, hashes[row_number])
                       for row_number, member_id in members.items() if row_number is not None])
-                applied_hash = group.applied_hash
-                if group.changed or any(change.changed for _, change in group.people):
+                changes = list(import_changes(group, household_id, number, members))
+                if changes:
                     changed.append(number)
-                    record_import_changes(audit_records, group, household_id, number, members)
+                for entity, record in changes:
+                    change_rows.append((entity, record["id"], auth.canonical_json(record["fields"])))
+                    if len(change_rows) <= AUDIT_PREVIEW_LIMIT:
+                        preview[entity + "s"].append(record)
             conn.execute("""
                 INSERT INTO import_match (file_sha256, group_key, household_id, applied_hash)
                 VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING
-            """, (review.digest, group.key, household_id, applied_hash))
+            """, (review.digest, group.key, household_id, group.applied_hash if household_id is not None else None))
+            conn.executemany("""
+                INSERT INTO import_row_outcome (file_sha256, row_number, outcome, applied_hash)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (file_sha256, row_number) DO UPDATE
+                SET outcome = excluded.outcome, applied_hash = excluded.applied_hash
+                WHERE import_row_outcome.outcome IS NOT excluded.outcome
+                   OR import_row_outcome.applied_hash IS NOT excluded.applied_hash
+            """, [(review.digest, row_number, SKIP if status == SKIP else APPLIED, hashes[row_number])
+                  for row_number, status, _ in group.results])
         actual = table_counts(conn)
         if actual != expected:
             raise svc.RuleError("저장 건수가 검토 결과와 달라 전체 가져오기를 취소했습니다.")
         if any(not group.replayed for group in review.groups):
             auth.audit(conn, actor, "import.commit", "household", None, {
-                "sha256": review.digest, "counts": review.counts, **audit_records,
+                "sha256": review.digest, "counts": review.counts, **preview,
+                "truncated": max(0, len(change_rows) - AUDIT_PREVIEW_LIMIT),
                 "household_added": actual["household"] - before["household"],
                 "member_added": actual["member"] - before["member"],
             })
+            audit_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+            conn.executemany("""
+                INSERT INTO import_change (audit_id, entity, entity_id, fields_json) VALUES (?, ?, ?, ?)
+            """, ((audit_id, *record) for record in change_rows))
         return {"counts": review.counts, "before": before, "expected": expected, "actual": actual,
                 "household_numbers": sorted(changed)}
 
 
-def record_import_changes(audit, group, household_id, number, members):
-    def append(kind, record):
-        if len(audit["households"]) + len(audit["members"]) < 500:
-            audit[kind].append(record)
-        else:
-            audit["truncated"] += 1
-
-    if group.changed:
-        append("households", {"id": household_id, "chukwon_no": number,
-                              "action": UPDATE if group.target else NEW, "fields": group.changed_fields})
+def import_changes(group, household_id, number, members):
+    household_fields = group.changed_fields
+    if not group.target:
+        household_fields.append("chukwon_no")
+    if any(change.head and change.previous is None for _, change in group.people):
+        household_fields.append("head_member_id")
+    if household_fields:
+        yield "household", {"id": household_id, "chukwon_no": number,
+                            "action": UPDATE if group.target else NEW, "fields": sorted(household_fields)}
     for _, change in group.people:
         if change.changed:
-            append("members", {"id": members[change.row_number], "action": UPDATE if change.previous else NEW,
-                               "fields": field_changes(change.previous, change.values)})
+            yield "member", {"id": members[change.row_number], "action": UPDATE if change.previous else NEW,
+                             "fields": field_changes(change.previous, change.values)}
 
 
 def cli_choices(entries):

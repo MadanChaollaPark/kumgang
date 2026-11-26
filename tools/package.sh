@@ -24,6 +24,7 @@ required = {
     "prototype/run_tests.sh", "walkthroughs/REPORT.md", "walkthroughs/output.log",
     "walkthroughs/run.sh", "walkthroughs/run_walkthroughs.py", "tools/package.sh", "tools/check_release.sh",
     "docs/lanes/k17-term.md", "docs/lanes/k26-49jae.md",
+    "docs/lanes/foundation-import.md", "docs/lanes/k11-sinsu.md",
 }
 paths = set(required)
 patterns = (

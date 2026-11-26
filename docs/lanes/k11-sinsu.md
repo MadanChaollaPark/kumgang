@@ -1,17 +1,40 @@
-# Lane k11-sinsu · K11
+# K11 · 신수보기
 
-Lane builder report and documentation notes. See STATE/PLAN.md for the package and docs/CONTRACTS.md for the frozen interfaces.
+## Workflow notes
 
-## Workflow notes (tag each claim Observed / Inferred / Needs confirmation with source and locator)
+- **Observed** 공식 영상 07의 00:06–00:21에 조회 연도, 성명, 생년·월·일, 생시, 음력·윤달·양력, 성별을 받는 화면이 나온다. 영상 01의 00:39에는 가족 화면의 신수보기 진입 항목이 나온다. [EV-052–054](../EVIDENCE_INDEX.md#L60), [영상 01 관찰 기록](../../work/notes/01.md#L16)
+- **Observed** 공식 영상 07의 00:30–00:42에 성명과 조회 연도를 표시하는 인쇄 미리보기, 월별 결과 화면, 본사람 다시보기 목록이 나온다. [EV-055–057](../EVIDENCE_INDEX.md#L63)
+- **Inferred** 이 시제품에서는 종무원이 작성한 원문을 신수 내용으로 저장한다. 조회 연도와 년신수·평생신수 선택은 기록 및 인쇄 범위를 지정한다. **전통 연도 참고**는 기록된 생년과 조회 연도로 띠, 세는나이, 삼재를 표시한다. 괘나 월별 풀이를 생성하지 않으며 운세를 예측하지 않는다.
+- **Traditional source** 뱀·닭·소띠는 돼지해, 원숭이·쥐·용띠는 호랑이해, 돼지·토끼·양띠는 뱀해, 호랑이·말·개띠는 원숭이해에 첫해가 온다. 첫해부터 들삼재, 누울삼재, 날삼재 순이다. [한국학중앙연구원 한국민족문화대백과사전 「삼재」](https://encykorea.aks.ac.kr/Article/E0026787)
+- **Inferred** 저장 시 성명, 음양, 생년월일과 생시를 읽기용 사본으로 보관한다. `result_json`에는 원문 `text`와 버전이 있는 `year_reference`를 함께 저장한다. 가족 자료가 바뀌거나 연결이 해제된 뒤에도 저장한 기록을 열 수 있다. 기존 `result_json`의 `text` 항목과 JSON 문자열 본문을 읽는다. 기존 기록은 열거나 인쇄할 때 갱신되지 않으며, 편집에서 저장을 완료하면 해당 사본과 조회 연도로 참고 정보를 다시 계산한다. 지원하지 않는 버전이나 유효하지 않은 입력의 참고 정보는 표시하지 않는다. 본문을 읽을 수 없는 기록은 편집 화면에서 수기 내용을 보완할 수 있다.
 
-## User guide steps
+## User guide
+
+1. **Inferred** **신수보기** 또는 `Alt+N`으로 저장 목록을 연다. 새 기록은 **축원에서 신수 입력**을 눌러 세대를 찾고, **가족사항**에서 해당 가족의 **신수 입력**을 누른다. 직접 주소는 `/sinsu/new?member=<m>`이다.
+2. **Inferred** 성명, 음양, 생년·월·일과 생시의 가족 자료를 확인한다. 비어 있는 항목은 **미입력**으로 표시된다. 생년은 필수이며 생월·일, 생시와 성별은 비워 둘 수 있다. 음력은 **평달** 또는 **윤달**을 선택한다. 양력에 윤달을 제출하면 422로 거절된다.
+3. **Inferred** 기본 조회 연도는 한국 시간 기준 올해다. **년신수** 또는 **평생신수**를 선택하고 담당자가 작성한 **신수 내용**을 입력한 뒤 **저장**을 누른다. 내용은 2,000자까지 입력할 수 있다. 가족사항은 해당 세대 화면에서 관리한다.
+4. **Inferred** **전통 연도 참고**의 띠와 삼재는 연도만으로 분류하므로 음력 설이나 입춘을 기준으로 한 출생 경계는 판단할 수 없다. 세는나이는 조회 연도에서 기록된 생년을 빼고 1을 더한다. 만 나이는 양력 생년월일이 모두 있고 조회 연도 1월 1일까지 출생한 경우에 그 날짜 기준으로 표시한다. 음력 날짜의 양력 변환은 하지 않는다.
+5. **Inferred** **저장된 신수** 목록에서 해당 기록을 열어 수기 내용이나 범위를 정정하고 다시 저장한다. **인쇄 미리보기**는 그 기록의 성명과 본문, 저장된 전통 연도 참고를 표시한다. 년신수 제목에는 조회 연도가 포함되며, 평생신수에는 범위 제목이 표시된다. 인쇄에는 `(직인)` 자리 표시자가 나온다.
+6. **Inferred** 종무원과 관리자는 저장과 정정을 할 수 있다. 조회 계정은 목록, 기록, 인쇄 미리보기를 열 수 있다. 삭제는 관리자가 **신수 삭제**를 누르고 확인한다. 성공한 저장과 삭제는 각각 `sinsu.editor`, `sinsu.remove`로 감사 기록에 남는다. 감사 값에는 범위와 연결된 기록 ID가 포함되고 원문과 생년월일은 제외된다.
 
 ## Questions for the temple administrator or 투투컴퓨터
 
-## Proposed map appendix entries (do not edit the shared map)
+- **Needs confirmation** 수기 문구의 작성과 검토를 누가 맡는가? 기록과 인쇄물의 열람 및 보관 기간은 어떻게 정하는가?
+- **Needs confirmation** 영상 07의 00:42에 나온 본사람 다시보기는 어떤 기준으로 보관하고 삭제하는가? 평생신수 인쇄와 가족 화면 진입에서 필요한 항목은 무엇인가?
 
-## Proposed parity matrix row update
+## Proposed map appendix and parity update
+
+- **Inferred** K11 지도 부록에 가족사항에서 읽기용 사본을 확인하고, 년신수·평생신수의 수기 원문을 저장·정정·인쇄한 뒤 관리자가 삭제하는 경로를 추가한다.
+- **Inferred** 제안 매트릭스 행은 K11 `IN-PROGRESS`이며 `test_lane_k11_sinsu.py`와 `k11_reading.png`를 연결한다. 통합 실행에서 공식 캡처를 생성한다.
 
 ## Contract requests
 
-## Build report (commands, exit codes, test counts)
+- **Inferred** 계약 변경 요청 없음. 기존 스키마, 경로, 역할, 가족 링크와 시나리오 검색을 사용한다. 공통 키보드 처리에 메뉴가 표시하던 `Alt+N`을 연결했다.
+
+## Build report
+
+- 지정된 번들 Windows Python으로 `-m unittest discover -s prototype/tests -p test_lane_k11_sinsu.py -v` 실행 · 종료 0, 10건 통과. 삼재 네 그룹의 12개 띠와 단계 순서, 양력 기준일의 나이 경계, 기존 기록의 열람과 저장을 검증했다.
+- 같은 Python으로 `-m unittest discover -s prototype/tests -p test_contracts.py -k RouteContractTests -k test_lane_scenarios_follow_discovery_contract -v` 실행 · 종료 0, 6건 통과.
+- 같은 Python으로 `walkthroughs/run_walkthroughs.py --only k11 --out <임시_폴더>` 실행 · 종료 77, Python Playwright 미설치로 1건 건너뜀. 같은 Python에서 임시 브리지로 번들 Node Playwright와 설치된 Chrome을 연결해 K11 시나리오 실행 · 종료 0, 1건 통과. `k11_reading.png`는 임시 폴더에서 생성과 PNG 형식을 확인한 뒤 정리했다.
+- `tools/package.sh`의 기존 비밀번호 패턴 검사는 변경 없이 K11 시나리오를 통과시켰으며 고정 비밀번호 할당을 감지했다.
+- 네이티브 Ubuntu 전체 테스트와 통합 Chromium 실행은 통합 작업자가 수행한다.
