@@ -1,17 +1,47 @@
-# Lane k17-term · K17
+# K17 동참금 기간 연장과 미수 정정
 
-Lane builder report and documentation notes. See STATE/PLAN.md for the package and docs/CONTRACTS.md for the frozen interfaces.
+## 업무 근거
 
-## Workflow notes (tag each claim Observed / Inferred / Needs confirmation with source and locator)
+- **Observed** · 2021-12-21 업데이트는 기존 만료일 다음 날을 새 시작일로 하고 행사 기간을 더한 뒤 동참금만큼 미납금을 생성한다고 안내한다. 미납금 우클릭 메뉴의 취소, 0으로 수정, 수정도 안내한다. [투투컴퓨터 자료실 68](https://www.twotwocom.co.kr/bbs/board.php?bo_table=data1&wr_id=68) · [EV-113](../EVIDENCE_INDEX.md#L121) · [수집 기록](../../work/notes/sources.md#L37)
+- **Inferred** · 시제품은 연장을 같은 행사의 새 접수로 저장한다. 다음 접수번호를 부여하고 축원, 신청자, 동참자를 이어 받는다. 등 위치는 새 접수로 옮긴다. 기존 접수의 납부 내역은 기존 접수에 보관한다. 새 접수의 동참금과 미수는 현재 행사 금액으로 시작한다. [구현 계획 3.2](../../STATE/PLAN.md#32-k17-term--k17-동참금-기간-연장--미수-정정)
+- **Needs confirmation** · 시제품은 기존 기간이 1일부터 월말까지이면 같은 개월 수를 적용한다. 그 외의 기간은 시작일과 종료일을 포함한 같은 일수를 적용한다. 예를 들어 2028-02-01~2028-02-29는 2028-03-01~2028-03-31, 2028-02-20~2028-02-29는 2028-03-01~2028-03-10으로 연장한다. [구현 계획 3.2](../../STATE/PLAN.md#32-k17-term--k17-동참금-기간-연장--미수-정정)
 
-## User guide steps
+## 종무원 절차
 
-## Questions for the temple administrator or 투투컴퓨터
+1. **Inferred** · **행사접수**의 접수 내역에서 행사명을 눌러 대상 접수를 연다. 진행 중인 동참금 접수는 **기간 연장**에서 기존 기간과 새 시작일, 종료일, 동참금을 확인할 수 있다. 연장이 완료된 접수에서 **기간 연장**을 열면 이미 저장된 연장 접수로 이동할 수 있다.
+2. **Inferred** · **새 기간과 동참금을 확인했습니다**를 선택하고 **기간 연장 저장**을 확인한다. 저장 결과의 **접수 정보**에서 새 기간, 미수, 등 위치를 확인한다. **이전 접수 …번 보기**로 기존 접수를 열거나 **돌아가기**로 새 접수의 상세를 열어 입금을 받을 수 있다.
+3. **Inferred** · 접수 상세에서 **미수 정정**을 연다. **수정**은 동참금을 입금 합계 이상으로 입력한다. **0원 처리**는 동참금을 입금 합계로 맞춰 미수만 0원으로 만든다. **취소**는 입금 기록이 없는 접수에 사용하며 배정된 등 위치가 있으면 비운다. 원장에서 삭제된 입금 기록이 있는 경우에도 취소 대신 **0원 처리**를 사용한다.
+4. **Inferred** · **정정 사유**를 적고 **미수 정정 저장**을 확인한다. **미수 정정 이력**에서 이전 금액, 정정 금액과 사유를 대조한다. 관리자는 **감사 기록**에서 `term.extend`와 `term.adjust`의 작업자와 대상 번호를 확인할 수 있다. 미수 정정은 입금 및 원장 내역을 보존한다.
 
-## Proposed map appendix entries (do not edit the shared map)
+## 관리자·투투컴퓨터 확인 사항
 
-## Proposed parity matrix row update
+- **Needs confirmation** · 같은 개월 수와 같은 일수의 구분, 월말·윤일 처리, 연장 시 동참금 단가 기준을 실제 운영 사례로 확인한다.
+- **Needs confirmation** · 등 위치를 옮기는 시점과 연장 후 기존 접수의 운영 상태, 삭제된 입금이 있는 접수의 취소 정책을 확인한다.
 
-## Contract requests
+## 기존 K17에 대한 부록 제안
 
-## Build report (commands, exit codes, test counts)
+- **Observed** · 자료실 68의 동참금 기간 연장 및 미납금 메뉴 안내를 K17 근거에 연결한다. [수집 기록](../../work/notes/sources.md#L37)
+- **Inferred** · 같은 행사에서 다음 접수번호로 연장하고 등 위치를 인계한다. 수정·0원 처리·취소는 별도 이력으로 남기며 입금과 원장을 보존한다.
+
+## 패리티 매트릭스 행 제안
+
+| ID | 상태 | 자동 검증 | 브라우저 증거 및 확인 사항 |
+| --- | --- | --- | --- |
+| K17 | IN-PROGRESS | `test_lane_k17_term.py`의 기간 경계, 등 위치 이동, 동참자, 확인, 권한, 감사, 금융 보존, 중복·동시 저장 | `k17_extended.png`, `k17_adjusted.png`는 드라이버 실행과 검토 대기. 날짜·등 인계·취소 기준의 운영 확인 대기. |
+
+## 공통 계약 요청
+
+- **Inferred** · 현재 접수 상세는 공통 진입 링크를 표시하고, K17 화면이 작업 가능 여부를 확인한다. 추후 공통 화면에 접수별 링크 표시 조건과 이전 접수·정정 이력 표시 지점을 추가하면 일반 접수 상세에서도 바로 확인할 수 있다. 현재 저장 결과와 정정 이력은 기존 **미수 정정** 경로에서 제공한다.
+
+## 빌드 검증
+
+Windows 번들 Python 3.12로 실행했다.
+
+| 실행 | 종료 코드 | 결과 |
+| --- | --- | --- |
+| `python -m unittest discover -s prototype/tests -p test_lane_k17_term.py -v` | 0 | 12개 통과 |
+| `python -m unittest discover -s prototype/tests -p test_web.py -v` | 0 | 12개 통과 |
+| `python -m unittest discover -s prototype/tests -p test_services.py -v` | 0 | 17개 통과 |
+| `python -m unittest discover -s prototype/tests -p test_contracts.py -v -k domain -k core_pages -k lane_scenarios -k term_columns` | 0 | 7개 통과 |
+| `python walkthroughs/run_walkthroughs.py --only k17 --out <임시폴더>` | 77 | Python Playwright 미설치로 1개 건너뜀 |
+| Chrome 158과 번들 Node Playwright로 임시 서버에서 같은 종무원 흐름 실행 | 0 | 연장 확인·등 위치 이동·일부 입금·0원 처리 확인, 임시 캡처 2개 생성 |

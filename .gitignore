@@ -50,8 +50,7 @@ work/contact/
 work/archive_txt/*
 !work/archive_txt/BINARIES.md
 
-# Local prototype databases
-prototype/data/
+# The runtime directory has its own ignore file.
 *.db
 
 # Local databases, credentials, downloads, and driver artifacts

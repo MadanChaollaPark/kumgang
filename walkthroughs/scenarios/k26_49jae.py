@@ -1,8 +1,160 @@
-"""Lane walkthrough for k26_49jae. See STATE/PLAN.md and walkthroughs/run_walkthroughs.py:discover_scenarios.
+"""K26 browser walkthrough from 축원검색 through cancellation."""
 
-SCENARIOS entries: (name, function(page, expect, screenshots, ctx), ("k26_<outcome>.png", ...)).
-LABELS entries: (path, label, role_or_None) checked by this lane's own unit test.
-"""
+PLAN = "/chukwon/{household}/spirit/{spirit}/49jae"
+LABELS = (
+    ("/chukwon", "검색어", None),
+    ("/chukwon/new", "대주 성명", None),
+    ("/chukwon/{household}/spirit/new", "영가명", None),
+    ("/chukwon/{household}/spirit/new", "사망일", None),
+    ("/chukwon/{household}", "영가입력", "link"),
+    ("/chukwon/{household}", "49재 일정", "link"),
+    (PLAN, "별세일 (양력)", None),
+    (PLAN, "일정 미리보기", "button"),
+    (PLAN, "저장된 확정 일정", "heading"),
+    (PLAN, "일정관리에서 보기", "link"),
+    (PLAN, "인쇄 미리보기", "link"),
+    (PLAN, "49재 일정 취소", "button"),
+    (PLAN + "?death_date={draft_date}", "저장 전 일정 미리보기", "heading"),
+    (PLAN + "?death_date={draft_date}", "확정 저장", "button"),
+    (PLAN + "/print", "49재 일정표 미리보기", "heading"),
+    (PLAN + "/print", "인쇄", "button"),
+    (PLAN + "/print", "돌아가기", "link"),
+    ("/schedule?month={month}", "조회할 달", None),
+    ("/schedule?month={month}", "조회", "button"),
+)
 
-SCENARIOS = ()
-LABELS = ()
+
+def memorial_journey(page, expect, screenshots, ctx):
+    def role(kind, name):
+        return page.get_by_role(kind, name=name, exact=True)
+
+    def label(name):
+        return page.get_by_label(name, exact=True)
+
+    def menu(text):
+        page.get_by_role("navigation", name="업무 메뉴").get_by_text(text, exact=True).click()
+
+    def confirm(button, accept=True):
+        page.once("dialog", lambda dialog: dialog.accept() if accept else dialog.dismiss())
+        role("button", button).click()
+
+    clerk = "k26-clerk"
+    clerk_name = "가상 49재 종무원"
+    password = "Fictional-K26-clerk-local"
+    menu("계정 관리")
+    label("아이디").fill(clerk)
+    label("이름").fill(clerk_name)
+    label("역할").select_option("종무원")
+    label("비밀번호").fill(password)
+    role("button", "계정 추가").click()
+    expect(page.get_by_role("status")).to_have_text("계정을 저장했습니다.")
+    role("button", "로그아웃").click()
+    ctx.login(clerk, password)
+
+    head, spirit = "가상한연꽃", "가상솔연꽃"
+    entry = spirit + " 49재 일정"
+    initial, revision = "2027-12-26", "2027-12-28"
+    revised_dates = ("2028-01-03", "2028-01-10", "2028-01-17", "2028-01-24", "2028-01-31",
+                     "2028-02-07", "2028-02-14")
+    menu("축원검색")
+    role("link", "축원입력").click()
+    label("대주 성명").fill(head)
+    label("대주 성명").press("Enter")
+    expect(page.get_by_role("status")).to_have_text("축원을 저장했습니다.")
+    role("link", "영가입력").click()
+    label("영가명").fill(spirit)
+    label("사망일").fill(initial)
+    role("button", "저장").click()
+    expect(page.get_by_role("status")).to_have_text("영가 정보를 저장했습니다.")
+
+    menu("축원검색")
+    label("검색어").fill(head)
+    label("검색어").press("Enter")
+    role("link", head).click()
+    role("link", entry).click()
+    death = label("별세일 (양력)")
+    expect(death).to_be_focused()
+    expect(death).to_have_value(initial)
+    expect(role("heading", "저장 전 일정 미리보기")).to_be_visible()
+    expect(role("cell", "2028-01-01")).to_be_visible()
+    expect(role("cell", "2028-02-12")).to_be_visible()
+    confirm("확정 저장", accept=False)
+    expect(role("heading", "저장 전 일정 미리보기")).to_be_visible()
+    expect(role("heading", "저장된 확정 일정")).to_have_count(0)
+    confirm("확정 저장")
+    expect(page.get_by_role("status")).to_have_text("49재 일정을 저장했습니다.")
+    expect(role("heading", "저장된 확정 일정")).to_be_visible()
+    expect(role("heading", "저장 전 일정 미리보기")).to_have_count(0)
+
+    first_title, last_title = spirit + " 영가 초재", spirit + " 영가 칠칠재(49재)"
+    role("link", "일정관리에서 보기").click()
+    expect(label("조회할 달")).to_have_value("2028-01")
+    first_row = page.get_by_role("row").filter(has=role("link", first_title))
+    expect(first_row.get_by_role("cell", name="2028-01-01", exact=True)).to_be_visible()
+    first_link = role("link", first_title).get_attribute("href")
+    role("link", first_title).click()
+    expect(role("heading", "저장된 확정 일정")).to_be_visible()
+
+    death.fill(revision)
+    death.press("Enter")
+    expect(role("heading", "저장 전 일정 미리보기")).to_be_visible()
+    expect(role("cell", "2028-01-01")).to_be_visible()
+    expect(role("cell", revised_dates[0])).to_be_visible()
+    confirm("확정 저장")
+    expect(page.get_by_role("status")).to_have_text("49재 일정을 저장했습니다.")
+    expect(role("cell", "2028-01-01")).to_have_count(0)
+    expect(death).to_have_value(revision)
+
+    role("link", "인쇄 미리보기").click()
+    expect(role("heading", "49재 일정표 미리보기")).to_be_visible()
+    paper = page.locator(".print-paper")
+    expect(paper).to_contain_text(spirit + " 영가")
+    expect(paper).to_contain_text("일정 기준 별세일 (양력) " + revision)
+    expect(paper).to_contain_text("현지 운영 가정")
+    expect(paper).to_contain_text("(직인)")
+    expect(paper.locator("tbody tr")).to_have_count(7)
+    for day in revised_dates:
+        expect(paper.get_by_role("cell", name=day, exact=True)).to_be_visible()
+    page.evaluate("window.print = () => { window.k26PrintInvoked = true; }")
+    role("button", "인쇄").click()
+    assert page.evaluate("window.k26PrintInvoked") is True
+    page.emulate_media(media="print")
+    expect(paper).to_be_visible()
+    expect(role("button", "인쇄")).to_be_hidden()
+    page.emulate_media(media="screen")
+    page.screenshot(path=screenshots / "k26_plan_print.png", full_page=True)
+
+    role("link", "돌아가기").click()
+    role("link", "일정관리에서 보기").click()
+    expect(role("link", first_title)).to_have_attribute("href", first_link)
+    expect(first_row.get_by_role("cell", name=revised_dates[0], exact=True)).to_be_visible()
+    expect(role("link", first_title)).to_have_count(1)
+    label("조회할 달").fill("2028-02")
+    role("button", "조회").click()
+    expect(role("link", last_title)).to_have_count(1)
+    expect(role("cell", revised_dates[-1])).to_be_visible()
+    role("link", last_title).click()
+    confirm("49재 일정 취소", accept=False)
+    expect(role("heading", "저장된 확정 일정")).to_be_visible()
+    confirm("49재 일정 취소")
+    expect(page.get_by_role("status")).to_have_text("49재 일정을 삭제했습니다.")
+    expect(role("link", "인쇄 미리보기")).to_have_count(0)
+    expect(page.get_by_text("저장된 49재 일정이 없습니다.", exact=True)).to_be_visible()
+    role("link", "돌아가기").click()
+    expect(role("link", entry)).to_be_visible()
+
+    menu("일정관리")
+    for month, title in (("2028-01", first_title), ("2028-02", last_title)):
+        label("조회할 달").fill(month)
+        role("button", "조회").click()
+        expect(role("link", title)).to_have_count(0)
+    role("button", "로그아웃").click()
+    ctx.login("admin", ctx.admin_password)
+    for action, count in (("jae49.plan", 2), ("jae49.remove", 1)):
+        page.goto("/admin/audit?action=" + action)
+        expect(role("cell", action)).to_have_count(count)
+        expect(role("cell", clerk_name)).to_have_count(count)
+        expect(page.get_by_role("status")).to_have_text("감사 기록 연결이 정상입니다.")
+
+
+SCENARIOS = (("K26. 49재 일정 미리보기·확정·정정·인쇄·취소", memorial_journey, ("k26_plan_print.png",)),)

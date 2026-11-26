@@ -1204,6 +1204,11 @@ class Page:
         today = db.today()
         if schedule_id is not None:
             values = dict(svc.get_schedule(self.conn, schedule_id))
+            if values["memorial_plan_id"] is not None:
+                if self.fields is not None:
+                    raise svc.RuleError("연결된 일정은 영가의 49재 일정에서 수정해 주세요.")
+                from .domains.jae49 import schedule_plan_path
+                return self.redirect(schedule_plan_path(self.conn, values["memorial_plan_id"]))
             month = values["date"][:7]
             path = f"/schedule/{schedule_id}"
         else:
@@ -1237,6 +1242,8 @@ class Page:
                             status=self.error_status())
 
     def schedule_delete(self, schedule_id):
+        if svc.get_schedule(self.conn, schedule_id)["memorial_plan_id"] is not None:
+            raise svc.RuleError("연결된 일정은 영가의 49재 일정에서 취소해 주세요.")
         day = svc.delete_schedule(self.conn, schedule_id)
         self.record_write("schedule", schedule_id, "deleted")
         return self.redirect("/schedule", "schedule-deleted", month=day[:7])
