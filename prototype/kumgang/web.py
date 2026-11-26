@@ -206,7 +206,7 @@ def domain_links(kind, *, subject="", **ids):
     """
     return "".join(link(label, path.format(**ids), class_="button quiet",
                         aria_label=f"{subject} {label}" if subject else None)
-                   for label, path in domains.LINKS.get(kind, ()))
+                   for label, path in domains.LINKS.get(kind, ()) if domains.path_ready(path.format(**ids)))
 
 
 def bulk_fields(data, names):
@@ -232,6 +232,8 @@ class Page:
         stamp = f"{today.year}년 {today.month}월 {today.day}일 {days[today.weekday()]}요일"
         nav = []
         for path, label, key in NAV:
+            if not domains.path_ready(path):
+                continue
             active = self.path == path or (path != "/" and self.path.startswith(path + "/")
                                            and self.path != "/ledger/report")
             nav.append(
@@ -892,7 +894,11 @@ class Page:
             body += (f'<p class="receipt-cancel">취소일 {h(receipt["voided_at"][:10])}'
                      f' · 취소 사유 {h(receipt["void_reason"])}</p>')
         body += "</article>"
-        if not receipt["voided_at"]:
+        voided = bool(receipt["voided_at"])
+        if voided:
+            # Round 9 contract: a cancelled receipt stays viewable but cannot be printed (K21 guard).
+            body = f'<div class="print-stack no-print">{body}</div>'
+        if not voided:
             controls = (
                 field("취소 사유", input_box, "reason", (self.fields or {}).get("reason"), required=True, maxlength=200)
                 + buttons(button("영수증 취소", class_="danger"))
@@ -901,7 +907,8 @@ class Page:
                 f"/receipts/{receipt_id}/void", controls, class_="filters",
                 data_confirm="이 영수증을 취소하시겠습니까?"
             )) + "</div>"
-        return self.print_document("기부금영수증 미리보기", body, target, status=self.error_status())
+        return self.print_document("기부금영수증 미리보기", body, target, status=self.error_status(),
+                                   printable=not voided)
 
     def receipt_void(self, receipt_id):
         previous = svc.get_receipt(self.conn, receipt_id)

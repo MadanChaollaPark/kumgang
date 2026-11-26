@@ -97,12 +97,12 @@ class RouteContractTests(WebFixture):
         self.assertIn(f'aria-label="{member["name"]} 개인 기부금영수증"', body)
         self.assertIn('href="/rites/new?household=1"', body)
         for path, label, key in domains.NAV:
-            self.assertIn(f'href="{path}" data-shortcut="{key}"', body)
-            self.assertIn(label, body)
+            self.assertEqual(f'href="{path}" data-shortcut="{key}"' in body, domains.path_ready(path), path)
         status, _, body = self.request(f"/intake/{registration}")
         self.assertEqual(status, 200)
-        self.assertIn(f'href="/intake/{registration}/extend"', body)
-        self.assertIn(f'href="/intake/{registration}/adjust"', body)
+        for suffix in ("extend", "adjust"):
+            path = f"/intake/{registration}/{suffix}"
+            self.assertEqual(f'href="{path}"' in body, domains.path_ready(path), path)
         shortcuts = [key for _, _, key in web.NAV]
         self.assertEqual(len(shortcuts), len(set(map(str, shortcuts))))
 
@@ -112,6 +112,98 @@ class RouteContractTests(WebFixture):
         for path in sorted((PROTOTYPE / "kumgang" / "domains").glob("*.py")):
             with self.subTest(path=path.name):
                 self.assertIsNone(pattern.search(path.read_text(encoding="utf-8")))
+
+
+class CoreGuardContractTests(WebFixture):
+    """Round 9 planner fixes for the Round 8 review must-fix items."""
+
+    in_process = True
+
+    def test_unready_lane_handlers_are_hidden_from_menus_and_record_buttons(self):
+        from kumgang.domains import term
+
+        def placeholder(page, registration_id):
+            return domains.not_ready(page, "기간 연장")
+
+        with closing(db.connect(self.db_path)) as conn:
+            registration = conn.execute("SELECT id FROM registration ORDER BY id LIMIT 1").fetchone()["id"]
+        original = term.extend
+        term.extend = placeholder
+        try:
+            self.assertFalse(domains.path_ready(f"/intake/{registration}/extend"))
+            status, _, body = self.request(f"/intake/{registration}")
+            self.assertEqual(status, 200)
+            self.assertNotIn(f'href="/intake/{registration}/extend"', body)
+            self.assertEqual(self.request(f"/intake/{registration}/extend")[0], 501)
+        finally:
+            term.extend = original
+        self.assertTrue(domains.path_ready("/chukwon/1"))
+
+    def test_lane_menu_shortcuts_are_wired_in_shared_script(self):
+        script = (PROTOTYPE / "kumgang" / "static" / "app.js").read_text(encoding="utf-8")
+        pattern = re.search(r"/\^\(Digit\[0-9\]\|Key\[([A-Z]+)\]\)\$/", script)
+        self.assertIsNotNone(pattern)
+        for _, _, key in web.NAV:
+            if isinstance(key, str):
+                self.assertIn(key, pattern[1], key)
+
+    def test_household_delete_refused_while_living_rite_exists(self):
+        with closing(db.connect(self.db_path)) as conn, db.atomic(conn):
+            household = svc.create_household(conn, "가상 위패대주")
+            head = svc.get_household(conn, household)["head_member_id"]
+            conn.execute("""INSERT INTO living_rite (household_id, member_id, kind, patron_name, calendar,
+                            rite_y, rite_m, rite_d, created_at, updated_at)
+                            VALUES (?, ?, '생전위패', '가상 위패대주', '양', 2041, 2, 1, '2041-01-01', '2041-01-01')""",
+                         (household, head))
+        before = self.audit_count()
+        status, _, body = self.request(f"/chukwon/{household}/delete", {"confirm": "1"})
+        self.assertEqual(status, 422, body)
+        self.assertIn("생전예수재·위패 기록이 있는 축원은 삭제할 수 없습니다.", body)
+        with closing(db.connect(self.db_path)) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM living_rite WHERE household_id = ?",
+                                          (household,)).fetchone()[0], 1)
+            self.assertIsNotNone(svc.get_household(conn, household))
+        self.assertEqual(self.audit_count(), before)
+
+    def test_household_and_spirit_delete_refused_while_49jae_plan_exists(self):
+        with closing(db.connect(self.db_path)) as conn, db.atomic(conn):
+            household = svc.create_household(conn, "가상 사십구재대주")
+            spirit = svc.save_spirit(conn, household, name="가상 영가")
+            conn.execute("""INSERT INTO memorial_plan (spirit_id, death_date, rule, created_at, updated_at)
+                            VALUES (?, '2041-01-01', '7일 간격', '2041-01-01', '2041-01-01')""", (spirit,))
+        for path in (f"/chukwon/{household}/spirit/{spirit}/delete", f"/chukwon/{household}/delete"):
+            status, _, body = self.request(path, {"confirm": "1"})
+            self.assertEqual(status, 422, f"{path}\n{body}")
+            self.assertIn("49재 일정이 있는", body)
+        with closing(db.connect(self.db_path)) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM memorial_plan WHERE spirit_id = ?",
+                                          (spirit,)).fetchone()[0], 1)
+
+    def test_voided_core_receipt_preview_disables_print(self):
+        from test_round2 import RoundTwoHTTP
+
+        ledger_id = RoundTwoHTTP.add_donation(self)
+        location = RoundTwoHTTP.issue(self, ledger_id, donor_name="가상 기부자", donor_addr="가상시 연꽃로 88",
+                                      donor_confirmed=1)
+        path = location.split("?")[0]
+        status, _, body = self.request(path)
+        self.assertEqual(status, 200)
+        self.assertNotRegex(body, r"<button[^>]*data-print-button[^>]*disabled")
+        self.submit(path.removesuffix("/print") + "/void", {"reason": "가상 정정"}, "receipt-voided")
+        status, _, body = self.request(path)
+        self.assertEqual(status, 200)
+        self.assertRegex(body, r"<button[^>]*data-print-button[^>]*disabled|<button[^>]*disabled[^>]*data-print-button")
+        self.assertIn('class="print-stack no-print"', body)
+        self.assertIn("void-watermark", body)
+
+    def connection(self):
+        from test_round2 import RoundTwoHTTP
+
+        return RoundTwoHTTP.connection(self)
+
+    def audit_count(self):
+        with closing(db.connect(self.db_path)) as conn:
+            return conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0]
 
 
 class SchemaContractTests(unittest.TestCase):
@@ -146,18 +238,51 @@ class SchemaContractTests(unittest.TestCase):
         self.assertEqual(tables, required.keys())
         self.assertEqual(columns, required)
 
-    def test_term_columns_backfill_from_event_on_upgrade(self):
+    def test_upgraded_registration_term_follows_event_edit_like_new_registration(self):
+        """Round 8 review must-fix: schema 7 upgrades must not freeze the event dates."""
         path = self.root / "v4-registration.db"
         make_v4_db(path)
+        effective = """SELECT COALESCE(r.term_start, e.start_on), COALESCE(r.term_end, e.end_on)
+                       FROM registration r JOIN event e ON e.id = r.event_id WHERE r.id = ?"""
         with closing(db.connect(path)) as conn:
             conn.execute("""INSERT INTO event (year, category, name, start_on, end_on, intake_type, fee_type,
-                            amount, lamp_count) VALUES (2026, '인등행사', '가상 인등', '2026-01-01', '2026-12-31',
+                            amount, lamp_count) VALUES (2041, '인등행사', '가상 인등', '2041-01-01', '2041-02-28',
                             '일반접수', '동참금', 10000, 0)""")
             conn.execute("""INSERT INTO registration (event_id, household_id, reg_no, applicant, pledged, created_on)
-                            VALUES (1, 1, 1, '가상', 10000, '2026-01-02')""")
+                            VALUES (1, 1, 1, '가상', 10000, '2041-01-02')""")
             db.init(conn)
+            migrated = conn.execute("SELECT id FROM registration").fetchone()[0]
             row = conn.execute("SELECT term_start, term_end, renewed_from_id FROM registration").fetchone()
-            self.assertEqual(tuple(row), ("2026-01-01", "2026-12-31", None))
+            self.assertEqual(tuple(row), (None, None, None))
+            conn.execute("""INSERT INTO registration (event_id, household_id, reg_no, applicant, pledged, created_on)
+                            VALUES (1, 1, 2, '가상 새 접수', 10000, '2041-01-03')""")
+            fresh = conn.execute("SELECT MAX(id) FROM registration").fetchone()[0]
+            conn.execute("UPDATE event SET end_on = '2041-03-31' WHERE id = 1")
+            for registration in (migrated, fresh):
+                self.assertEqual(tuple(conn.execute(effective, (registration,)).fetchone()),
+                                 ("2041-01-01", "2041-03-31"), registration)
+            march = {row[0] for row in conn.execute(
+                "SELECT r.id FROM registration r JOIN event e ON e.id = r.event_id "
+                "WHERE COALESCE(r.term_end, e.end_on) BETWEEN '2041-03-01' AND '2041-03-31'")}
+            self.assertEqual(march, {migrated, fresh})
+
+    def test_round8_backfilled_terms_are_cleared_but_renewals_keep_dates(self):
+        with closing(db.connect(self.root / "v7.db")) as conn:
+            db.init(conn)
+            household = svc.create_household(conn, '가상 갱신대주')
+            conn.execute("""INSERT INTO event (year, category, name, start_on, end_on, intake_type, fee_type,
+                            amount, lamp_count) VALUES (2041, '인등행사', '가상 인등', '2041-01-01', '2041-02-28',
+                            '일반접수', '동참금', 10000, 0)""")
+            conn.execute("""INSERT INTO registration (event_id, household_id, reg_no, applicant, pledged, created_on,
+                            term_start, term_end) VALUES (1, ?, 1, '가상', 10000, '2041-01-02',
+                            '2041-01-01', '2041-02-28')""", (household,))
+            first = conn.execute("SELECT MAX(id) FROM registration").fetchone()[0]
+            conn.execute("""INSERT INTO registration (event_id, household_id, reg_no, applicant, pledged, created_on,
+                            term_start, term_end, renewed_from_id) VALUES (1, ?, 2, '가상', 10000, '2041-01-02',
+                            '2041-01-01', '2041-02-28', ?)""", (household, first))
+            db.init(conn)
+            rows = conn.execute("SELECT term_start, term_end FROM registration ORDER BY id").fetchall()
+            self.assertEqual([tuple(row) for row in rows], [(None, None), ("2041-01-01", "2041-02-28")])
 
 
 class RestoreContractTests(unittest.TestCase):
@@ -235,6 +360,7 @@ class DiscoveryContractTests(unittest.TestCase):
             self.assertNotRegex(source, r"^(?:import|from)\s+playwright", path.name)
 
     def test_package_rejects_pass_count_below_scenario_count(self):
+        (PROTOTYPE / "data").mkdir(exist_ok=True)
         with TemporaryDirectory(dir=PROTOTYPE / "data") as temporary:
             root = Path(temporary)
             for name in ("tools/package.sh", "PARITY_MATRIX.md", "walkthroughs/REPORT.md",

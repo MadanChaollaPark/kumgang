@@ -210,6 +210,14 @@ def delete_household(conn, household_id):
         raise RuleError("진행 중인 행사 접수가 있는 축원은 삭제할 수 없습니다.")
     if conn.execute("SELECT 1 FROM receipt WHERE household_id = ?", (household_id,)).fetchone():
         raise RuleError("기부금영수증 발급 내역이 있는 축원은 삭제할 수 없습니다.")
+    # Round 9 contract: linked K18/K26 records must not disappear silently with the household.
+    if conn.execute("SELECT 1 FROM living_rite WHERE household_id = ?", (household_id,)).fetchone():
+        raise RuleError("생전예수재·위패 기록이 있는 축원은 삭제할 수 없습니다. 해당 기록을 먼저 정리해 주세요.")
+    if conn.execute("""
+        SELECT 1 FROM memorial_plan JOIN spirit ON spirit.id = memorial_plan.spirit_id
+        WHERE spirit.household_id = ?
+    """, (household_id,)).fetchone():
+        raise RuleError("49재 일정이 있는 축원은 삭제할 수 없습니다. 해당 일정을 먼저 정리해 주세요.")
     conn.execute("""
         UPDATE import_match SET household_id = NULL, applied_hash = COALESCE(applied_hash, file_sha256)
         WHERE household_id = ?
@@ -333,6 +341,8 @@ def delete_spirit(conn, household_id, spirit_id):
     """, (spirit_id,)).fetchone()
     if linked:
         raise RuleError("행사에 동참 중인 영가는 삭제할 수 없습니다.")
+    if conn.execute("SELECT 1 FROM memorial_plan WHERE spirit_id = ?", (spirit_id,)).fetchone():
+        raise RuleError("49재 일정이 있는 영가는 삭제할 수 없습니다. 해당 일정을 먼저 정리해 주세요.")
     conn.execute("DELETE FROM spirit WHERE id = ?", (spirit_id,))
 
 

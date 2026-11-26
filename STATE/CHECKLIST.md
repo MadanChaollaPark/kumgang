@@ -1,43 +1,47 @@
 # STATE/CHECKLIST.md — living checklist (orchestrator owns)
-Updated 2026-11-26 07:25 KST at Round 8 planning (next-run round 1; contract-first, 8 lanes in `STATE/logs/iter08_lanes.json`). Inputs: STATE/REVIEW.md (Round 7: FAIL, both reviewers; Tests PASS; restore regression), `STATE/logs/iter08_review_sol.log` (first Round 8 attempt: no plan produced, PARTIAL, no code change), driver pre-review runs 2026-11-25 (unit/API 174 OK; walkthroughs A–G passed 08:46:32–47 KST, 18 captures, ZIP `a1422951…e976`), map K01–K26 (revision 2026-11-22 09:40, unchanged; ID diff exit 0), PARITY_MATRIX.md (21 IN-PROGRESS, 5 TODO, 0 VERIFIED). Planner baseline after freezing contracts: `bash prototype/run_tests.sh` exit 0 (187 tests); `bash walkthroughs/run.sh` exit 0 in a scratch copy (07:17:17–27 KST).
+Updated 2026-11-26 11:20 KST at Round 9 planning (next-run round 2; contract-first, 8 lanes in `STATE/logs/iter09_lanes.json`). Inputs: STATE/REVIEW.md (iter08: driver FAIL, "Sol review missing"), the complete raw review in `STATE/logs/iter08_review_sol.log` (FAIL, Tests PASS, Regressions FOUND), driver pre-review runs 2026-11-26 10:39–10:40 KST (unit/API exit 0, 223 tests + 4 evidence checks; walkthroughs exit 0, 11 scenarios), `LOOP_LOG.md` (four lanes dropped 09:04–10:10; VERIFIED=0 IN-PROGRESS=23 TODO=3), map K01–K26 unchanged.
 
 Reviewer policy (GOAL.md): Kiro Opus 5.5 and Codex Sol audit at high reasoning effort every third next-run round and in packaging mode; a single reviewer otherwise.
 
-## Round 7 review findings → Round 8 status
+## Round 8 review findings → Round 9 status
 | # | Finding | Map/DoD | Status | Evidence / plan |
 |---|---|---|---|---|
-| J1 | REGRESSION: restore replaced a newer-schema destination (`maintenance.py` destination_damage) | K01, DoD 4 | FIXED by planner, awaiting driver run | `test_restore_refuses_newer_schema_destination_without_changes` passes (planner run) |
-| J2 | Import replay reports a skipped family row as applied (`transfer.py:627-634`) | K04–K06, DoD 2/4 | TODO | PLAN 3.1 lane foundation-import |
-| J3 | Refused `--add-user` still migrated the file (`run.py`) | K01, DoD 3 | FIXED by planner, awaiting driver run | `test_refused_add_user_leaves_older_schema_files_unchanged` |
-| J4 | Release gate accepted any positive pass count (`tools/package.sh:53`) | D7, DoD 5/6 | FIXED by planner, awaiting driver run | `test_package_rejects_pass_count_below_scenario_count`; gate now uses discovered scenario count and PNG list |
-| J5 | `a_spirit.png` full-page capture shows the skip link (cosmetic) | WT-a | OPEN (frozen walkthrough; next planner) | — |
-| J6 | Matrix provenance stale; K20 reissue capture unlinked | DoD 1 | VERIFIED (planner) | Header cites 2026-11-25 08:46 driver run; K20 links `d_statement_reissued.png`; ID diff exit 0 |
-| J7 | First Round 8 attempt produced no plan; reviewer-policy check stale | process | VERIFIED (planner) | Fresh STATE/PLAN.md; acceptance 7 greps the current GOAL.md phrase |
-| I9 | Import audit lists record IDs only for the first 500 | DoD 3 | TODO | PLAN 3.1 (`import_change`) |
+| R9-1 | REGRESSION: schema 7 upgrade froze event dates in `registration.term_*` (event edit not reflected; K25 expiry missed migrated row) | K15–K17, K25, DoD 4 | FIXED by planner, awaiting driver run | `test_upgraded_registration_term_follows_event_edit_like_new_registration`, `test_round8_backfilled_terms_are_cleared_but_renewals_keep_dates` |
+| R9-2 | Household deletion silently removed 생전위패 records | K18, DoD 3/4 | FIXED by planner, awaiting driver run | `test_household_delete_refused_while_living_rite_exists`, `test_household_and_spirit_delete_refused_while_49jae_plan_exists` |
+| R9-3 | Core `/receipts/<id>/print` printable after void | K20, K21 | FIXED by planner, awaiting driver run | `test_voided_core_receipt_preview_disables_print` |
+| R9-4 | Four lanes missing; 501 placeholders reachable from menus/links; Alt N/Y/K/T unwired | K11, K17, K26, FOUNDATION, DoD 5 | Hook + shortcuts FIXED by planner; lanes re-queued | `test_unready_lane_handlers_are_hidden_from_menus_and_record_buttons`, `test_lane_menu_shortcuts_are_wired_in_shared_script`; PLAN 3.1–3.4 |
+| R9-5 | Matrix/build report must cite the Nov 26 run and omitted lanes | DoD 1 | TODO (lane proposals → driver) | PLAN §3 report rule |
+| J5 | `a_spirit.png` full-page capture shows the skip link (cosmetic) | WT-a | OPEN (frozen core capture) | — |
 | H8 | Driver tie-break / package-currency gate | DoD 6 | TODO (owner only) | Not agent work |
 
-Round 7 plan items I1–I8 are VERIFIED within their named Round 7 tests (both reviewers reran 174 tests, exit 0). The exceptions are I1, whose newer-destination part is J1, I3, whose count part is J4, and I7, whose side-effect part is J3.
+## Round 9 lanes (VERIFIED only after the driver run and reviewer check)
+| Lane | Workflow | Package | Status | Named scenario / capture |
+|---|---|---|---|---|
+| foundation-import | FOUNDATION | apply saved patch + 4 named tests | TODO | PLAN 3.1 · `foundation_skip_replay.png` |
+| k17-term | K17 | apply saved patch + 2 named tests | TODO | PLAN 3.2 · `k17_extended.png`, `k17_adjusted.png` |
+| k26-49jae | K26 | apply saved patch + 2 named tests | TODO | PLAN 3.3 · `k26_plan_print.png` |
+| k11-sinsu | K11 | apply saved patch + 2 named tests | TODO | PLAN 3.4 · `k11_reading.png` |
+| k18-rites | K18 | close open items | TODO | PLAN 3.5 · `k18_rite_print.png`, `k18_rite_list.png` |
+| k21-member-receipt | K21 | close open items | TODO | PLAN 3.6 · `k21_two_copies.png`, `k21_voided.png` |
+| k24-accounting | K24 | 계정과목관리 + named tests | TODO | PLAN 3.7 · `k24_closed.png`, `k24_schedule.png`, `k24_accounts.png` |
+| k25-messaging | K25 | named tests + recapture | TODO | PLAN 3.8 · `k25_review.png`, `k25_archived.png` |
 
-## Round 8 lanes (TODO → IN-PROGRESS when the lane's named tests pass; VERIFIED only after the driver run and reviewer check)
-| Lane | Workflow | Status | Named tests / capture |
-|---|---|---|---|
-| foundation-import | FOUNDATION (K04–K06, I9) | TODO | PLAN 3.1 · `foundation_skip_replay.png` |
-| k17-term | K17 | TODO | PLAN 3.2 · `k17_extended.png`, `k17_adjusted.png` |
-| k26-49jae | K26 | TODO | PLAN 3.3 · `k26_plan_print.png` |
-| k11-sinsu | K11 | TODO | PLAN 3.4 · `k11_reading.png` |
-| k18-rites | K18 | TODO | PLAN 3.5 · `k18_rite_print.png` |
-| k21-member-receipt | K21 | TODO | PLAN 3.6 · `k21_two_copies.png` |
-| k24-accounting | K24 | TODO | PLAN 3.7 · `k24_closed.png`, `k24_schedule.png` |
-| k25-messaging | K25 | TODO | PLAN 3.8 · `k25_review.png`, `k25_archived.png` |
+Required named-test themes this round: stale confirmation tied to the reviewed revision (all lanes with a confirm step), exclusion of removed/inactive members (foundation, K11, K18, K21, K24, K25), export→import round trip keeping lunar dates and status (foundation), schema compatibility before restore (foundation).
 
-## Shared contracts (frozen at Round 8 planning)
+## Shared contracts (frozen at Round 9 planning)
 | # | Contract | Status | Evidence |
 |---|---|---|---|
-| C1 | Schema 7 + version-aware snapshot structure | VERIFIED (planner) | `test_schema7_*`, `test_snapshot_structure_does_not_require_schema7_parts_from_older_files`, `test_term_columns_backfill_from_event_on_upgrade`; Round 6/7 restore tests still pass |
-| C2 | Lane routes, roles, audit, menus, entry links | VERIFIED (planner) | `test_domain_routes_have_roles_handlers_and_no_core_overlap`, `test_anonymous_domain_requests_redirect_or_401`, `test_denied_domain_requests_are_403_and_audited`, `test_core_pages_render_lane_entry_links_and_menu` |
-| C3 | Print interface (`print_document`, `(직인)`) | Documented | docs/CONTRACTS.md |
-| C4 | Test + walkthrough discovery, `--only` builder runs, release count gate | VERIFIED (planner) | `test_lane_scenarios_follow_discovery_contract`, `test_package_rejects_pass_count_below_scenario_count`; scratch `--only k17` probe exit 0 |
+| C1 | Schema 7; NULL term columns follow the event | VERIFIED (planner) | `test_schema7_*`, R9-1 tests |
+| C2 | Lane routes, roles, audit, menus, entry links, readiness hook, K24 account routes | VERIFIED (planner) | `test_domain_routes_have_roles_handlers_and_no_core_overlap`, `test_denied_domain_requests_are_403_and_audited`, `test_core_pages_render_lane_entry_links_and_menu`, `test_unready_lane_handlers_are_hidden_from_menus_and_record_buttons` |
+| C3 | Print interface; voided core receipt non-printable | VERIFIED (planner) | `test_voided_core_receipt_preview_disables_print` |
+| C4 | Discovery, `--only`, release count gate; screenshots frozen only for the 18 A–G PNGs | VERIFIED (planner) | `test_lane_scenarios_follow_discovery_contract`, `test_package_rejects_pass_count_below_scenario_count` |
 | C5 | No network clients in lane modules | VERIFIED (planner) | `test_domain_modules_have_no_network_clients` |
+| C6 | Core deletion guards for K18/K26 records | VERIFIED (planner) | R9-2 tests |
+
+## Round 9 planner baseline
+Scratch copies of the working tree (tracked files, read-only link to `work/frames`), 2026-11-26 KST:
+- Contract tree as committed for builders: `bash prototype/run_tests.sh` exit 0 (4 evidence checks, 229 tests, 11:22); `bash walkthroughs/run.sh` exit 0, 11 scenarios passed, clean-install check 229 tests OK (11:21). A first parallel unit run hit a 10-second subprocess timeout in `test_bootstrap_password_from_env_not_logged` under CPU load; the serial rerun passed.
+- Same tree with all four saved patches applied: `bash walkthroughs/run.sh` exit 0, 15 scenarios passed (A–G, FOUNDATION, K11, K17, K18, K21, K24, K25, K26, 11:13–11:14), clean-install check 263 tests OK (11:15). A parallel unit run hit one load-related login timeout in `test_print_returns_to_hub_with_selected_households_and_format`; the clean-install run inside `walkthroughs/run.sh` passed all tests.
 
 ## Definition of Done (expanded)
 | DoD | Requirement | Status | Evidence or remaining work |

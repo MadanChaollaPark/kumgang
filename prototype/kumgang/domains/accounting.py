@@ -448,3 +448,15 @@ def general_ledger(page):
         body += f'<h3>{h(account_path(accounts[aid]))}</h3>' + table(("거래일", "내역", "세입", "세출", "잔액"), rows)
     body += signature_block(page.conn, "총계정원장")
     return print_report(page, "총계정원장", period, f'<article class="print-paper receipt-sheet">{body}</article>')
+
+
+# Round 9 planner stubs (lane k24-accounting replaces them). Hidden from menus while they return 501.
+from . import not_ready  # noqa: E402
+
+
+def accounts(page):
+    return not_ready(page, "계정과목관리")
+
+
+def account(page, account_id):
+    return not_ready(page, "계정과목 수정")

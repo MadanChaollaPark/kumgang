@@ -225,3 +225,86 @@
 - `2026-11-26 10:40:35 KST` START iter08_review_sol (900.0s limit)
 - `2026-11-26 10:45:29 KST` END iter08_review_sol ok (/workspace/kumgang/STATE/logs/iter08_review_sol.log)
 - `2026-11-26 10:45:29 KST` iter08 verdict: FAIL (review findings or invalid output)
+- `2026-11-26 10:45:35 KST` push rc=0 v08-round08 attempt 1 To https://github.com/MadanChaollaPark/kumgang.git
+   c48f298..6671e13  main -> main
+ * [new tag]         v08-round08 -> v08-round08
+- `2026-11-26 10:45:35 KST` iter08 timing round_s=6661.9 plan_s=1104.1 build_s=1133.5 integrate_s=4123.1 review_s=294.5 publish_s=6.2 VERIFIED=0 IN-PROGRESS=23 TODO=3 DEFERRED=0
+- `2026-11-26 10:45:35 KST` === iter09 === kumgang round 9 (next-run round 2). At round entry 249.0 box-running minutes remained. Finish this round even if the cutoff passes. Review: round diff.
+- `2026-11-26 10:45:35 KST` START iter09_plan (1800.0s limit)
+- `2026-11-26 10:55:31 KST` NEXT RUN DRIVER STARTED pid=1640034
+- `2026-11-26 10:55:31 KST` === iter09 === kumgang round 9 (next-run round 2). At round entry 239.0 box-running minutes remained. Finish this round even if the cutoff passes. Review: round diff.
+- `2026-11-26 10:55:31 KST` START iter09_plan (1800.0s limit)
+- `2026-11-26 11:04:40 KST` [RESUMED after VM pause: wall +170.0s vs mono +3.0s]
+- `2026-11-26 11:08:17 KST` [RESUMED after VM pause: wall +76.7s vs mono +76.7s]
+- `2026-11-26 11:11:46 KST` [RESUMED after VM pause: wall +73.3s vs mono +73.3s]
+- `2026-11-26 11:15:43 KST` [RESUMED after VM pause: wall +40.5s vs mono +40.5s]
+- `2026-11-26 11:18:58 KST` [RESUMED after VM pause: wall +167.2s vs mono +3.0s]
+- `2026-11-26 11:23:32 KST` END iter09_plan ok (/workspace/kumgang/STATE/logs/iter09_plan.log)
+- `2026-11-26 11:24:34 KST` [RESUMED after VM pause: wall +31.6s vs mono +31.6s]
+- `2026-11-26 11:26:52 KST` [RESUMED after VM pause: wall +75.7s vs mono +3.0s]
+- `2026-11-26 11:26:58 KST` iter09_contract_smoke driver tests: unit_api exit=1 (/workspace/kumgang/STATE/logs/iter09_contract_smoke_unit_api_tests.txt); walkthrough exit=1 (/workspace/kumgang/STATE/logs/iter09_contract_smoke_walkthrough_tests.txt)
+- `2026-11-26 11:26:58 KST` START iter09_baseline_fix (720.0s limit)
+- `2026-11-26 11:32:40 KST` END iter09_baseline_fix ok (/workspace/kumgang/STATE/logs/iter09_baseline_fix.log)
+- `2026-11-26 11:34:58 KST` iter09_contract_smoke_post_fix driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter09_contract_smoke_post_fix_unit_api_tests.txt); walkthrough exit=0 (/workspace/kumgang/STATE/logs/iter09_contract_smoke_post_fix_walkthrough_tests.txt)
+- `2026-11-26 11:34:59 KST` START iter09_foundation-import_build (2700.0s limit)
+- `2026-11-26 11:35:02 KST` START iter09_k17-term_build (2700.0s limit)
+- `2026-11-26 11:35:05 KST` START iter09_k26-49jae_build (2700.0s limit)
+- `2026-11-26 11:35:08 KST` START iter09_k11-sinsu_build (2700.0s limit)
+- `2026-11-26 11:35:11 KST` START iter09_k18-rites_build (2700.0s limit)
+- `2026-11-26 11:35:14 KST` START iter09_k21-member-receipt_build (2700.0s limit)
+- `2026-11-26 11:35:17 KST` START iter09_k24-accounting_build (2700.0s limit)
+- `2026-11-26 11:35:20 KST` START iter09_k25-messaging_build (2700.0s limit)
+- `2026-11-26 11:42:08 KST` END iter09_foundation-import_build ok (/workspace/kumgang/STATE/logs/iter09_foundation-import_build.log)
+- `2026-11-26 11:42:08 KST` iter09 foundation-import matrix proposal ignored: proposed unassigned matrix changes
+- `2026-11-26 11:42:50 KST` END iter09_k11-sinsu_build ok (/workspace/kumgang/STATE/logs/iter09_k11-sinsu_build.log)
+- `2026-11-26 11:43:29 KST` END iter09_k25-messaging_build ok (/workspace/kumgang/STATE/logs/iter09_k25-messaging_build.log)
+- `2026-11-26 11:43:38 KST` END iter09_k24-accounting_build ok (/workspace/kumgang/STATE/logs/iter09_k24-accounting_build.log)
+- `2026-11-26 11:44:34 KST` END iter09_k17-term_build ok (/workspace/kumgang/STATE/logs/iter09_k17-term_build.log)
+- `2026-11-26 11:44:34 KST` iter09 k17-term dropped: lane k17-term moved its HEAD
+- `2026-11-26 11:44:43 KST` END iter09_k26-49jae_build ok (/workspace/kumgang/STATE/logs/iter09_k26-49jae_build.log)
+- `2026-11-26 12:55:57 KST` [RESUMED after VM pause: wall +4271.0s vs mono +14.4s]
+- `2026-11-26 12:56:00 KST` [RESUMED after VM pause: wall +4259.8s vs mono +3.1s]
+- `2026-11-26 18:45:49 KST` [RESUMED after VM pause: wall +20838.9s vs mono +9.1s]
+- `2026-11-26 18:45:52 KST` [RESUMED after VM pause: wall +20833.1s vs mono +3.2s]
+- `2026-11-26 20:42:42 KST` [RESUMED after VM pause: wall +6852.9s vs mono +11.1s]
+- `2026-11-26 20:42:42 KST` [RESUMED after VM pause: wall +6853.2s vs mono +11.4s]
+- `2026-11-26 20:56:49 KST` [RESUMED after VM pause: wall +696.7s vs mono +12.5s]
+- `2026-11-26 20:56:49 KST` [RESUMED after VM pause: wall +696.6s vs mono +12.5s]
+- `2026-11-26 21:00:52 KST` [RESUMED after VM pause: wall +117.5s vs mono +117.5s]
+- `2026-11-26 21:00:52 KST` [RESUMED after VM pause: wall +117.6s vs mono +117.6s]
+- `2026-11-26 21:12:41 KST` [RESUMED after VM pause: wall +678.3s vs mono +14.2s]
+- `2026-11-26 21:12:44 KST` [RESUMED after VM pause: wall +667.5s vs mono +3.4s]
+- `2026-11-26 21:19:27 KST` [RESUMED after VM pause: wall +271.1s vs mono +271.1s]
+- `2026-11-26 21:19:27 KST` [RESUMED after VM pause: wall +271.3s vs mono +271.3s]
+- `2026-11-26 21:26:06 KST` END iter09_k18-rites_build ok (/workspace/kumgang/STATE/logs/iter09_k18-rites_build.log)
+- `2026-11-26 21:26:30 KST` END iter09_k21-member-receipt_build ok (/workspace/kumgang/STATE/logs/iter09_k21-member-receipt_build.log)
+- `2026-11-26 21:30:51 KST` [RESUMED after VM pause: wall +143.8s vs mono +143.8s]
+- `2026-11-26 21:38:07 KST` [RESUMED after VM pause: wall +400.6s vs mono +14.0s]
+- `2026-11-26 21:38:28 KST` iter09_int_foundation-import driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter09_int_foundation-import_unit_api_tests.txt); walkthrough exit=0 (/workspace/kumgang/STATE/logs/iter09_int_foundation-import_walkthrough_tests.txt)
+- `2026-11-26 21:38:28 KST` iter09 foundation-import integrated
+- `2026-11-26 21:42:38 KST` [RESUMED after VM pause: wall +129.3s vs mono +129.3s]
+- `2026-11-27 00:06:58 KST` [RESUMED after VM pause: wall +8626.9s vs mono +15.7s]
+- `2026-11-27 00:07:16 KST` iter09_int_k26-49jae driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter09_int_k26-49jae_unit_api_tests.txt); walkthrough exit=1 (/workspace/kumgang/STATE/logs/iter09_int_k26-49jae_walkthrough_tests.txt)
+- `2026-11-27 00:07:16 KST` iter09_int_k26-49jae only the walkthrough failed; retrying both test steps once
+- `2026-11-27 00:11:23 KST` iter09_int_k26-49jae_walkthrough_retry driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter09_int_k26-49jae_walkthrough_retry_unit_api_tests.txt); walkthrough exit=0 (/workspace/kumgang/STATE/logs/iter09_int_k26-49jae_walkthrough_retry_walkthrough_tests.txt)
+- `2026-11-27 00:11:23 KST` iter09 k26-49jae integrated
+- `2026-11-27 00:14:29 KST` iter09_int_k11-sinsu driver tests: unit_api exit=1 (/workspace/kumgang/STATE/logs/iter09_int_k11-sinsu_unit_api_tests.txt); walkthrough exit=0 (/workspace/kumgang/STATE/logs/iter09_int_k11-sinsu_walkthrough_tests.txt)
+- `2026-11-27 00:14:29 KST` iter09 k11-sinsu failing test is a frozen contract (prototype/tests/test_contracts.py); skipping intfix and flagging lane for the integrator
+- `2026-11-27 00:17:23 KST` iter09_int_k18-rites driver tests: unit_api exit=1 (/workspace/kumgang/STATE/logs/iter09_int_k18-rites_unit_api_tests.txt); walkthrough exit=0 (/workspace/kumgang/STATE/logs/iter09_int_k18-rites_walkthrough_tests.txt)
+- `2026-11-27 00:17:24 KST` iter09 k18-rites failing test is a frozen contract (prototype/tests/test_contracts.py, prototype/tests/test_round6.py); skipping intfix and flagging lane for the integrator
+- `2026-11-27 00:20:09 KST` iter09_int_k21-member-receipt driver tests: unit_api exit=1 (/workspace/kumgang/STATE/logs/iter09_int_k21-member-receipt_unit_api_tests.txt); walkthrough exit=0 (/workspace/kumgang/STATE/logs/iter09_int_k21-member-receipt_walkthrough_tests.txt)
+- `2026-11-27 00:20:09 KST` iter09 k21-member-receipt failing test is a frozen contract (prototype/tests/test_contracts.py, prototype/tests/test_round6.py); skipping intfix and flagging lane for the integrator
+- `2026-11-27 00:22:48 KST` iter09_int_k24-accounting driver tests: unit_api exit=1 (/workspace/kumgang/STATE/logs/iter09_int_k24-accounting_unit_api_tests.txt); walkthrough exit=0 (/workspace/kumgang/STATE/logs/iter09_int_k24-accounting_walkthrough_tests.txt)
+- `2026-11-27 00:22:48 KST` iter09 k24-accounting failing test is a frozen contract (prototype/tests/test_contracts.py, prototype/tests/test_round6.py); skipping intfix and flagging lane for the integrator
+- `2026-11-27 00:25:45 KST` iter09_int_k25-messaging driver tests: unit_api exit=1 (/workspace/kumgang/STATE/logs/iter09_int_k25-messaging_unit_api_tests.txt); walkthrough exit=0 (/workspace/kumgang/STATE/logs/iter09_int_k25-messaging_walkthrough_tests.txt)
+- `2026-11-27 00:25:45 KST` iter09 k25-messaging failing test is a frozen contract (prototype/tests/test_contracts.py, prototype/tests/test_round6.py); skipping intfix and flagging lane for the integrator
+- `2026-11-27 00:28:31 KST` iter09_pre_review driver tests: unit_api exit=1 (/workspace/kumgang/STATE/logs/iter09_pre_review_unit_api_tests.txt); walkthrough exit=0 (/workspace/kumgang/STATE/logs/iter09_pre_review_walkthrough_tests.txt)
+- `2026-11-27 00:28:31 KST` START iter09_fix (720.0s limit)
+- `2026-11-27 00:39:11 KST` [RESUMED after VM pause: wall +502.0s vs mono +502.0s]
+- `2026-11-27 00:42:35 KST` END iter09_fix ok (/workspace/kumgang/STATE/logs/iter09_fix.log)
+- `2026-11-27 00:45:20 KST` iter09_post_fix driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter09_post_fix_unit_api_tests.txt); walkthrough exit=0 (/workspace/kumgang/STATE/logs/iter09_post_fix_walkthrough_tests.txt)
+- `2026-11-27 00:45:20 KST` START iter09_review_sol (900.0s limit)
+- `2026-11-27 00:49:16 KST` [RESUMED after VM pause: wall +236.0s vs mono +236.0s]
+- `2026-11-27 00:52:34 KST` END iter09_review_sol ok (/workspace/kumgang/STATE/logs/iter09_review_sol.log)
+- `2026-11-27 00:52:35 KST` Per-row review kept VERIFIED for none; withheld K26
+- `2026-11-27 00:52:35 KST` iter09 verdict: FAIL (review findings or invalid output)

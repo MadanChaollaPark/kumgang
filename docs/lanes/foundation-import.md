@@ -1,17 +1,33 @@
-# Lane foundation-import · FOUNDATION (K04–K06 import replay, I9)
+# 신도 자료 가져오기 · K04–K06
 
-Lane builder report and documentation notes. See STATE/PLAN.md for the package and docs/CONTRACTS.md for the frozen interfaces.
+## 근거와 적용 범위
 
-## Workflow notes (tag each claim Observed / Inferred / Needs confirmation with source and locator)
+- **Observed** — 3.0 축원 화면에서 대주·연락처·주소를 저장한다. 저장 직후 가족수정 화면에는 대주 이름과 휴대전화가 채워져 있다. [공식 영상 01 00:03, 00:36–00:39, `work/frames/01_8U9fRTqueiw/f_00002.jpg`, `f_00013.jpg`, `f_00014.jpg`](https://www.youtube.com/watch?v=8U9fRTqueiw&t=39s)
+- **Observed** — 같은 축원에서 가족사항의 새 가족을 저장한다. 영가 입력 화면에는 복위명과 복위 필드가 있다. [공식 영상 01 00:57–01:30, 01:54–02:33, `work/frames/01_8U9fRTqueiw/f_00020.jpg`, `f_00031.jpg`, `f_00039.jpg`, `f_00052.jpg`](https://www.youtube.com/watch?v=8U9fRTqueiw&t=114s)
+- **Observed** — 과거 백업 변환 문의에서 수신 업체는 단일 백업만으로 변환하기 어렵다고 답했다. 2012년 조계종 안내문은 가람지기Ⅱ의 관리자용 데이터변환 메뉴를 기록한다. [공개 근거 K12, `PUBLIC_SOURCES_KUMGANG.md`](/workspace/vendor-hunt/workflow-maps/PUBLIC_SOURCES_KUMGANG.md)
+- **Inferred** — 이 프로그램의 로컬 신도 CSV/XLSX 검토는 축원·가족 입력을 이어 주고, 가족번호가 충돌할 때 기존 영가와 행사 참가 연결을 확인할 수 있게 한다. 같은 파일은 바이트 단위로 식별한다.
+- **Needs confirmation** — 3.0에서 반출할 수 있는 파일 형식, 축원번호와 가족번호의 범위, 복위와 행사 연결을 포함한 변환 절차는 승인된 샘플과 확인이 필요하다.
 
-## User guide steps
+## 관리자 사용 순서
 
-## Questions for the temple administrator or 투투컴퓨터
+1. **Inferred** — `자료 가져오기`에서 `신도 CSV 내보내기` 또는 `신도 Excel 내보내기`의 머리글을 기준으로 파일을 준비한다. `가져올 파일 (CSV 또는 XLSX)`에서 파일을 골라 `검토 시작`을 누른다.
+2. **Inferred** — 가족번호 충돌이 있으면 해당 행의 기존 이름, 관계, 영가 복위 수와 행사 참가 수를 확인한다. `건너뛰기`를 선택하고 `선택 검토`를 누른다. 집계를 확인한 뒤 `확정`하고 `가져오기 대조 결과`의 예상 건수와 실제 건수를 비교한다.
+3. **Inferred** — 같은 파일을 올리면 건너뛴 가족은 `건너뛰기`, 저장된 행은 `변경 없음`으로 표시된다. 재검토만으로는 자료가 바뀌지 않는다.
+4. **Inferred** — 웹에서는 건너뛴 행의 가족번호를 확인해 정정한 파일을 올리고 다시 검토와 확정을 진행한다. 새 가족에게 기존 가족번호를 배정한 오류라면 정정 파일에서 그 번호를 비운다. 수정한 파일은 별도 파일로 처리되므로 파일의 나머지 행과 변경 집계도 확인한다. 원본을 그대로 재검토하면 원본에서 건너뛴 이력이 표시된다.
+5. **Inferred** — 가족번호 충돌이 남아 있으면 관리자는 같은 원본에서 건너뛴 가족을 새 가족으로 확정할 수 있다. 로컬 CLI에서 `--import <파일> --actor <관리자> --choice family_3=new`로 검토한 뒤, 같은 인수와 `--commit --review-token <검토 확인값>`으로 적용한다. `3`은 해당 자료 행 번호다. 해당 행 이력이 `반영`으로 바뀌며 앞서 반영한 행과 세대 정보의 이후 수정을 유지한다.
 
-## Proposed map appendix entries (do not edit the shared map)
+## 운영 기록
 
-## Proposed parity matrix row update
+- **Inferred** — `import_row_outcome`은 파일 SHA-256, 행 번호, 정규화한 행 해시와 `건너뛰기` 또는 `반영` 결과를 기록한다. 이전 스키마에서 행별 결과를 남기지 않은 가져오기는 기존 결과 조회 방식을 따른다.
+- **Inferred** — `import_change`는 실제로 변경한 축원과 가족마다 `import.commit` 식별자, 레코드 식별자 및 필드 이름을 저장한다. `import.commit`의 집계와 처음 500건 미리보기를 유지한다. 행 결과, 변경 기록, 감사 기록, 축원과 가족 변경은 한 트랜잭션에서 저장한다.
+- **Inferred** — 신도 CSV/XLSX는 가족의 음양과 생년월일을 담는다. 영가·복위 연결, 의식의 윤달 여부, 행사 접수 상태까지 복구하려면 로컬 SQLite 백업을 사용한다. 복원은 백업 스키마를 검사한 뒤 현재 자료를 교체한다.
 
-## Contract requests
+## 업무 지도 부록 제안
 
-## Build report (commands, exit codes, test counts)
+- **Observed**, K04–K05 보충 — 축원 저장 직후 가족수정 화면에 대주의 이름과 휴대전화가 입력되어 있다. [공식 영상 01 00:39, `work/frames/01_8U9fRTqueiw/f_00014.jpg`](https://www.youtube.com/watch?v=8U9fRTqueiw&t=39s)
+- **Observed**, K06 보충 — 영가 입력 화면에서 복위와의 관계를 고른 뒤 `복위명`과 `복위` 필드에 값이 표시된다. [공식 영상 01 02:06, `work/frames/01_8U9fRTqueiw/f_00043.jpg`](https://www.youtube.com/watch?v=8U9fRTqueiw&t=126s)
+- **Inferred**, K04–K06 보충 — 로컬 신도 가져오기에서 가족번호 충돌을 건너뛰고 확정한 뒤 동일 파일을 검토하면 행별 건너뛰기 결과를 확인할 수 있다. 가족번호를 정정한 파일을 확인하면 기존 복위·행사 참가 연결을 유지하며 가족을 추가할 수 있다.
+
+## 계약 변경 제안
+
+- **Needs confirmation** — CSV/XLSX로 의식의 윤달과 행사 접수 상태를 이관하려면 행사·의식·가족 사이의 연결 키와 상태 매핑 계약이 필요하다. 스키마 7의 가족 레코드는 음양과 생년월일을 담고, 윤달은 의식·신수 레코드에 있다.

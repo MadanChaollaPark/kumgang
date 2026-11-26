@@ -1,4 +1,4 @@
-"""업무 영역 모듈의 경로, 권한, 메뉴 및 연결 계약 (Round 8 frozen contract).
+"""업무 영역 모듈의 경로, 권한, 메뉴 및 연결 계약 (Round 8 frozen contract, Round 9 readiness hook).
 
 The planner owns this file. Builders implement the handler functions named here in their own
 module under ``kumgang/domains/`` and must not change routes, roles, menus or link hooks.
@@ -20,6 +20,7 @@ Handler contract
 
 from dataclasses import dataclass, field
 from importlib import import_module
+import re
 
 ADMIN, CLERK, VIEWER = "관리자", "종무원", "조회"
 ALL = (ADMIN, CLERK, VIEWER)
@@ -77,6 +78,9 @@ ROUTES = (
     _r(r"/accounting/resolution", "accounting", "resolution", GET=ALL),
     _r(r"/accounting/general-ledger", "accounting", "general_ledger", GET=ALL),
     _r(r"/accounting/signers", "accounting", "signers", GET=ALL, POST=ONLY_ADMIN),
+    # Round 9: 계정과목관리 (account-name correction, K24 step 4). Stubs until lane k24 implements them.
+    _r(r"/accounting/accounts", "accounting", "accounts", GET=ALL),
+    _r(rf"/accounting/accounts/{ID}", "accounting", "account", GET=ALL, POST=ONLY_ADMIN),
     # K25 · lane k25-messaging · messaging.py
     _r(r"/messages", "messaging", "compose", GET=STAFF, POST=STAFF),
     _r(r"/messages/templates", "messaging", "templates", GET=STAFF, POST=STAFF),
@@ -117,6 +121,7 @@ NOTICES = {
     "period-closed": "기간 결산을 완료했습니다.",
     "period-reopened": "기간 결산을 다시 열었습니다.",
     "signers-saved": "결재란 설정을 저장했습니다.",
+    "account-renamed": "계정과목 이름을 바꿨습니다.",
     "message-archived": "문자 보관함에 기록했습니다. 실제로 보내지 않았습니다.",
     "template-saved": "문구를 저장했습니다.",
     "template-deleted": "문구를 삭제했습니다.",
@@ -138,6 +143,29 @@ def audited_names():
 def handler(name):
     module, function = name.split(".", 1)
     return getattr(import_module(f"{__name__}.{module}"), function)
+
+
+def is_ready(name):
+    """False while a lane handler is still the 501 placeholder (its code calls ``not_ready``).
+
+    Round 9 contract: the shell hides menu entries and record buttons whose target handler is not
+    ready, so operators never reach an HTTP 501 page from the normal UI. Direct requests still get 501.
+    """
+    try:
+        function = handler(name)
+    except (ImportError, AttributeError):
+        return False
+    code = getattr(function, "__code__", None)
+    return code is not None and "not_ready" not in code.co_names
+
+
+def path_ready(path):
+    """Readiness of the lane route that serves ``path`` (query ignored); core paths are always ready."""
+    bare = path.split("?", 1)[0]
+    for route in ROUTES:
+        if "GET" in route.roles and re.fullmatch(route.pattern, bare):
+            return is_ready(route.name)
+    return True
 
 
 def not_ready(page, title):

@@ -11,7 +11,7 @@ import secrets
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from time import monotonic, sleep
+from time import monotonic, sleep, time
 from types import SimpleNamespace
 from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
@@ -77,6 +77,10 @@ REQUIRED_LABELS = tuple(
 
 
 class EnvironmentUnavailable(RuntimeError):
+    pass
+
+
+class ScenarioInterrupted(RuntimeError):
     pass
 
 
@@ -493,6 +497,7 @@ del names
 def run_scenario(scenario, screenshots, base_url, admin_password, viewer_password):
     try:
         from playwright.sync_api import Error as BrowserError, expect, sync_playwright
+        from playwright.sync_api import TimeoutError as BrowserTimeout
     except ModuleNotFoundError as exc:
         if exc.name != "playwright":
             raise
@@ -506,6 +511,8 @@ def run_scenario(scenario, screenshots, base_url, admin_password, viewer_passwor
             if any(reason in str(exc) for reason in unavailable):
                 raise EnvironmentUnavailable("이 실행 환경에서 Chromium을 시작할 수 없습니다.") from exc
             raise
+        wall_started = time()
+        monotonic_started = monotonic()
         try:
             page = browser.new_page(base_url=base_url, viewport={"width": 1440, "height": 1000}, locale="ko-KR")
             page.set_default_timeout(10000)
@@ -519,6 +526,12 @@ def run_scenario(scenario, screenshots, base_url, admin_password, viewer_passwor
             else:
                 login(page, "admin", admin_password)
                 scenario(page, expect, screenshots)
+        except BrowserTimeout as exc:
+            # On resume, elapsed wall time can jump while the monotonic clock was stopped.
+            clock_gap = (time() - wall_started) - (monotonic() - monotonic_started)
+            if clock_gap >= 5:
+                raise ScenarioInterrupted(f"시계 차이 {clock_gap:.1f}초 · {' '.join(str(exc).splitlines())}") from exc
+            raise
         finally:
             browser.close()
 
@@ -542,13 +555,31 @@ def report_run(report, screenshots, names, started, finished, passed, failed=0, 
     report.write_text(before + begin + "\n".join(lines) + end + after, encoding="utf-8")
 
 
+def capture_scenario(name, scenario, files, screenshots):
+    for attempt in (1, 2):
+        try:
+            with TemporaryDirectory(prefix=".scenario-", dir=screenshots) as temporary:
+                captures = Path(temporary)
+                with local_app() as app:
+                    run_scenario(scenario, captures, *app)
+                missing = [file for file in files if not (captures / file).is_file()]
+                if missing:
+                    raise RuntimeError(f"필요한 화면 캡처가 없습니다. {', '.join(missing)}")
+                for file in files:
+                    (captures / file).replace(screenshots / file)
+            return
+        except ScenarioInterrupted as exc:
+            if attempt == 2:
+                raise
+            log(f"재시도 | {name} | {exc}")
+
+
 def capture_scenarios(screenshots, scenarios=None):
     passed = 0
     failed = skipped = 0
     for name, scenario, files in SCENARIOS if scenarios is None else scenarios:
         try:
-            with local_app() as app:
-                run_scenario(scenario, screenshots, *app)
+            capture_scenario(name, scenario, files, screenshots)
         except EnvironmentUnavailable as exc:
             skipped += 1
             log(f"SKIP | {name} | {exc}")

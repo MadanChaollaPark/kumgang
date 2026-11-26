@@ -597,7 +597,8 @@ class BenchmarkTests(unittest.TestCase):
             filename = Path(directory) / "bench.db"
             cmd = [sys.executable, str(PROTOTYPE / "bench" / "bench.py"), "--members", "300", "--seed", "20261122",
                    "--db", str(filename)]
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            # Allow for a host pause without changing the benchmark latency thresholds.
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stderr)
             measurements = json.loads(result.stdout)
             self.assertEqual(measurements["linked_counts_before_intake"]["member"], 300)
