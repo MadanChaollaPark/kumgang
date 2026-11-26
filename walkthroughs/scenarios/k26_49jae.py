@@ -1,5 +1,7 @@
 """K26 browser walkthrough from 축원검색 through cancellation."""
 
+from secrets import token_urlsafe
+
 PLAN = "/chukwon/{household}/spirit/{spirit}/49jae"
 LABELS = (
     ("/chukwon", "검색어", None),
@@ -40,7 +42,7 @@ def memorial_journey(page, expect, screenshots, ctx):
 
     clerk = "k26-clerk"
     clerk_name = "가상 49재 종무원"
-    password = "Fictional-K26-clerk-local"
+    password = token_urlsafe(16)
     menu("계정 관리")
     label("아이디").fill(clerk)
     label("이름").fill(clerk_name)
