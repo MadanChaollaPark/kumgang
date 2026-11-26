@@ -1,0 +1,24 @@
+name: Temple CRM baseline
+on:
+  push:
+    branches: ['codex/temple-crm-baseline-20261127']
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - name: Install spreadsheet dependency
+        run: python -m pip install openpyxl==3.1.5
+      - name: Run application suite
+        run: python -m unittest discover -s prototype/tests -v
+      - name: Check workflow evidence
+        if: always()
+        run: python prototype/tests/check_evidence.py
