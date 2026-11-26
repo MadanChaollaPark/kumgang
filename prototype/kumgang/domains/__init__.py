@@ -1,0 +1,146 @@
+"""업무 영역 모듈의 경로, 권한, 메뉴 및 연결 계약 (Round 8 frozen contract).
+
+The planner owns this file. Builders implement the handler functions named here in their own
+module under ``kumgang/domains/`` and must not change routes, roles, menus or link hooks.
+Propose changes in the lane report instead.
+
+Handler contract
+- ``def handler(page, *args)`` returns ``(status, body)`` exactly like the methods of ``web.Page``.
+  Use ``page.content(...)``, ``page.redirect(...)``, ``page.print_document(...)`` and the HTML
+  helpers in ``kumgang.web`` (``h``, ``field``, ``form``, ``table`` ...). Escape every value with ``h``.
+- ``page.fields`` is the parsed POST form (``None`` on GET). ``page.query`` is the query string.
+- Every route listed with ``audited`` methods runs inside one write transaction. A successful
+  audited POST must return ``page.redirect(...)`` (303) after calling ``page.record_write`` or
+  ``page.record_update``; the shell then appends the hash-chained audit row with action
+  ``<module>.<handler>``. Validation failures set ``page.error`` (or raise ``services.RuleError``)
+  and render with status 422; nothing is committed or audited for them.
+- Roles are enforced by the shell before the handler runs. Denied requests get 403 and an
+  ``access.denied`` audit row. Handlers must not re-implement or widen role checks.
+"""
+
+from dataclasses import dataclass, field
+from importlib import import_module
+
+ADMIN, CLERK, VIEWER = "관리자", "종무원", "조회"
+ALL = (ADMIN, CLERK, VIEWER)
+STAFF = (ADMIN, CLERK)
+ONLY_ADMIN = (ADMIN,)
+ID = "([0-9]{1,18})"
+
+
+@dataclass(frozen=True)
+class DomainRoute:
+    pattern: str
+    module: str
+    handler: str
+    roles: dict = field(default_factory=dict)
+    audited: tuple = ("POST",)
+
+    @property
+    def name(self):
+        return f"{self.module}.{self.handler}"
+
+
+def _r(pattern, module, handler, **roles):
+    return DomainRoute(pattern, module, handler, roles)
+
+
+# Lane ownership: module file kumgang/domains/<module>.py
+ROUTES = (
+    # K17 · lane k17-term · term.py
+    _r(rf"/intake/{ID}/extend", "term", "extend", GET=STAFF, POST=STAFF),
+    _r(rf"/intake/{ID}/adjust", "term", "adjust", GET=STAFF, POST=STAFF),
+    # K26 · lane k26-49jae · jae49.py
+    _r(rf"/chukwon/{ID}/spirit/{ID}/49jae", "jae49", "plan", GET=ALL, POST=STAFF),
+    _r(rf"/chukwon/{ID}/spirit/{ID}/49jae/delete", "jae49", "remove", POST=STAFF),
+    _r(rf"/chukwon/{ID}/spirit/{ID}/49jae/print", "jae49", "print_plan", GET=ALL),
+    # K11 · lane k11-sinsu · sinsu.py
+    _r(r"/sinsu", "sinsu", "index", GET=ALL),
+    _r(r"/sinsu/new", "sinsu", "editor", GET=ALL, POST=STAFF),
+    _r(rf"/sinsu/{ID}", "sinsu", "editor", GET=ALL, POST=STAFF),
+    _r(rf"/sinsu/{ID}/delete", "sinsu", "remove", POST=ONLY_ADMIN),
+    _r(rf"/sinsu/{ID}/print", "sinsu", "print_reading", GET=ALL),
+    # K18 · lane k18-rites · rites.py
+    _r(r"/rites", "rites", "index", GET=ALL),
+    _r(r"/rites/new", "rites", "editor", GET=ALL, POST=STAFF),
+    _r(rf"/rites/{ID}", "rites", "editor", GET=ALL, POST=STAFF),
+    _r(rf"/rites/{ID}/delete", "rites", "remove", POST=ONLY_ADMIN),
+    _r(rf"/rites/{ID}/print", "rites", "print_rite", GET=ALL),
+    # K21 · lane k21-member-receipt · member_receipt.py
+    _r(rf"/chukwon/{ID}/member/{ID}/receipt", "member_receipt", "issue", GET=STAFF, POST=STAFF),
+    _r(rf"/member-receipts/{ID}/print", "member_receipt", "print_copies", GET=STAFF),
+    # K24 · lane k24-accounting · accounting.py
+    _r(r"/accounting", "accounting", "index", GET=ALL),
+    _r(r"/accounting/close", "accounting", "close", GET=ALL, POST=ONLY_ADMIN),
+    _r(rf"/accounting/close/{ID}/reopen", "accounting", "reopen", POST=ONLY_ADMIN),
+    _r(r"/accounting/schedule", "accounting", "account_schedule", GET=ALL),
+    _r(r"/accounting/resolution", "accounting", "resolution", GET=ALL),
+    _r(r"/accounting/general-ledger", "accounting", "general_ledger", GET=ALL),
+    _r(r"/accounting/signers", "accounting", "signers", GET=ALL, POST=ONLY_ADMIN),
+    # K25 · lane k25-messaging · messaging.py
+    _r(r"/messages", "messaging", "compose", GET=STAFF, POST=STAFF),
+    _r(r"/messages/templates", "messaging", "templates", GET=STAFF, POST=STAFF),
+    _r(rf"/messages/templates/{ID}", "messaging", "template", GET=STAFF, POST=STAFF),
+    _r(rf"/messages/templates/{ID}/delete", "messaging", "remove_template", POST=ONLY_ADMIN),
+    _r(r"/messages/history", "messaging", "history", GET=ALL),
+)
+
+# Extra sidebar entries after the core menu: (path, label, Alt shortcut key).
+NAV = (
+    ("/sinsu", "신수보기", "N"),
+    ("/rites", "생전예수재·위패", "Y"),
+    ("/accounting", "회계관리", "K"),
+    ("/messages", "문자 발송 준비", "T"),
+)
+
+# Buttons the frozen core pages render for lane workflows. Placeholders come from the record.
+LINKS = {
+    "registration": (("기간 연장", "/intake/{registration}/extend"), ("미수 정정", "/intake/{registration}/adjust")),
+    "member": (("개인 기부금영수증", "/chukwon/{household}/member/{member}/receipt"),
+               ("신수 입력", "/sinsu/new?member={member}")),
+    "spirit": (("49재 일정", "/chukwon/{household}/spirit/{spirit}/49jae"),),
+    "household": (("생전예수재·위패", "/rites/new?household={household}"),
+                  ("이 축원 문자 준비", "/messages?household={household}")),
+}
+
+# Notice keys lane handlers may pass to page.redirect(path, notice).
+NOTICES = {
+    "term-extended": "기간을 연장하고 새 동참금을 등록했습니다.",
+    "arrears-adjusted": "미수 금액을 정정했습니다.",
+    "jae49-saved": "49재 일정을 저장했습니다.",
+    "jae49-deleted": "49재 일정을 삭제했습니다.",
+    "sinsu-saved": "신수 자료를 저장했습니다.",
+    "sinsu-deleted": "신수 자료를 삭제했습니다.",
+    "rite-saved": "생전예수재·위패 자료를 저장했습니다.",
+    "rite-deleted": "생전예수재·위패 자료를 삭제했습니다.",
+    "member-receipt-issued": "개인 기부금영수증을 발급했습니다.",
+    "period-closed": "기간 결산을 완료했습니다.",
+    "period-reopened": "기간 결산을 다시 열었습니다.",
+    "signers-saved": "결재란 설정을 저장했습니다.",
+    "message-archived": "문자 보관함에 기록했습니다. 실제로 보내지 않았습니다.",
+    "template-saved": "문구를 저장했습니다.",
+    "template-deleted": "문구를 삭제했습니다.",
+}
+
+
+def role_policy():
+    by_name = {}
+    for route in ROUTES:
+        if by_name.setdefault(route.name, route.roles) != route.roles:
+            raise ValueError(f"{route.name}: 같은 처리 함수의 경로는 같은 권한을 가져야 합니다.")
+    return {(route.name, method): roles for route in ROUTES for method, roles in route.roles.items()}
+
+
+def audited_names():
+    return tuple(sorted({route.name for route in ROUTES if "POST" in route.audited and "POST" in route.roles}))
+
+
+def handler(name):
+    module, function = name.split(".", 1)
+    return getattr(import_module(f"{__name__}.{module}"), function)
+
+
+def not_ready(page, title):
+    """Placeholder response for a lane handler that is not implemented yet (HTTP 501)."""
+    page.error = "이 기능은 아직 준비 중입니다."
+    return page.content(title, "", back="/", status=501)

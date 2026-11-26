@@ -29,6 +29,7 @@ patterns = (
     "docs/*.md", "prototype/kumgang/*.py", "prototype/kumgang/static/*.css",
     "prototype/kumgang/static/*.js", "prototype/tests/*.py", "prototype/tests/*.md",
     "prototype/tests/fixtures/*.sql", "prototype/bench/*.py",
+    "prototype/kumgang/domains/*.py", "walkthroughs/scenarios/*.py",
 )
 for pattern in patterns:
     paths.update(path.relative_to(root).as_posix() for path in root.glob(pattern))
@@ -78,6 +79,17 @@ if missing:
     raise SystemExit("배포에 필요한 화면 캡처가 없습니다.\n" + "\n".join(missing))
 if set(run_images) != image_paths:
     raise SystemExit("배포 화면 목록과 브라우저 실행 기록이 일치하지 않습니다.")
+# Every discovered scenario (core A-G plus walkthroughs/scenarios/*.py) must have passed in this run.
+from importlib.util import module_from_spec, spec_from_file_location
+spec = spec_from_file_location("kumgang_release_walkthroughs", root / "walkthroughs/run_walkthroughs.py")
+walkthroughs = module_from_spec(spec)
+spec.loader.exec_module(walkthroughs)
+scenario_count = len(walkthroughs.SCENARIOS)
+if int(summaries[0][0]) != scenario_count:
+    raise SystemExit(f"브라우저 실행 기록의 통과 수가 시나리오 수({scenario_count})와 다릅니다.")
+expected_images = {f"walkthroughs/screenshots/{name}" for _, _, files in walkthroughs.SCENARIOS for name in files}
+if expected_images != set(run_images):
+    raise SystemExit("브라우저 실행 기록의 화면 목록이 시나리오 화면 목록과 다릅니다.")
 
 guards = re.compile(
     rb"""KUMGANG_(?:ADMIN|NEW|ACTOR)_PASSWORD=[^"\$\s]+|\bpassword\s*=\s*['"][^'"]+['"]"""

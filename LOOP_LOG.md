@@ -142,3 +142,86 @@
 - `2026-11-24 21:47:01 KST` END iter07_review sol attempt 2 rc=0 log=STATE/logs/iter07_review_sol_attempt2.log
 - `2026-11-24 21:47:01 KST` iter07 review attempt 2/3: Opus=FAIL Sol=FAIL
 - `2026-11-24 21:47:01 KST` iter07 parity verdict: FAIL (agreement on attempt 2)
+- `2026-11-24 21:47:06 KST` push rc=0 v07-round07 (try 1) To https://github.com/MadanChaollaPark/kumgang.git
+   f6110c3..c48f298  main -> main
+ * [new tag]         v07-round07 -> v07-round07
+- `2026-11-24 21:47:06 KST` DRIVER ENDED at 2026-11-24 21:47:06 KST; rounds=7; failed_calls=0
+- `2026-11-24 22:21:33 KST` NEXT RUN DRIVER STARTED pid=1136748
+- `2026-11-24 22:21:33 KST` === iter08 === kumgang round 8 (next-run round 1). At round entry 2880.0 box-running minutes remained. Finish this round even if the cutoff passes. Review: round diff.
+- `2026-11-24 22:21:33 KST` START iter08_plan
+- `2026-11-25 08:45:34 KST` END iter08_plan failed (/workspace/kumgang/STATE/logs/iter08_plan.log)
+- `2026-11-25 08:47:22 KST` iter08_pre_review driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter08_pre_review_unit_api_tests.txt); walkthrough exit=0 (/workspace/kumgang/STATE/logs/iter08_pre_review_walkthrough_tests.txt)
+- `2026-11-25 08:47:22 KST` START iter08_review_sol
+- `2026-11-25 08:49:28 KST` END iter08_review_sol ok (/workspace/kumgang/STATE/logs/iter08_review_sol.log)
+- `2026-11-25 08:49:28 KST` NEXT RUN DRIVER ENDED pid=1136748
+- `2026-11-26 07:05:53 KST` NEXT RUN DRIVER STARTED pid=1337249
+- `2026-11-26 07:05:53 KST` === iter08 === kumgang round 8 (next-run round 1). At round entry 360.0 box-running minutes remained. Finish this round even if the cutoff passes. Review: round diff.
+- `2026-11-26 07:05:53 KST` START iter08_plan (1800.0s limit)
+- `2026-11-26 07:23:29 KST` END iter08_plan ok (/workspace/kumgang/STATE/logs/iter08_plan.log)
+- `2026-11-26 07:24:17 KST` iter08_baseline driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter08_baseline_unit_api_tests.txt)
+- `2026-11-26 07:24:17 KST` START iter08_foundation-import_build (2700.0s limit)
+- `2026-11-26 07:24:20 KST` START iter08_k17-term_build (2700.0s limit)
+- `2026-11-26 07:24:23 KST` START iter08_k26-49jae_build (2700.0s limit)
+- `2026-11-26 07:24:26 KST` START iter08_k11-sinsu_build (2700.0s limit)
+- `2026-11-26 07:24:29 KST` START iter08_k18-rites_build (2700.0s limit)
+- `2026-11-26 07:24:32 KST` START iter08_k21-member-receipt_build (2700.0s limit)
+- `2026-11-26 07:24:35 KST` START iter08_k24-accounting_build (2700.0s limit)
+- `2026-11-26 07:24:38 KST` START iter08_k25-messaging_build (2700.0s limit)
+- `2026-11-26 07:33:12 KST` END iter08_k26-49jae_build ok (/workspace/kumgang/STATE/logs/iter08_k26-49jae_build.log)
+- `2026-11-26 08:46:53 KST` [RESUMED after VM pause: wall +4388.0s vs mono +5.8s]
+- `2026-11-26 08:46:53 KST` [RESUMED after VM pause: wall +4388.0s vs mono +5.8s]
+- `2026-11-26 08:46:53 KST` [RESUMED after VM pause: wall +4388.3s vs mono +6.1s]
+- `2026-11-26 08:46:53 KST` [RESUMED after VM pause: wall +4388.3s vs mono +6.1s]
+- `2026-11-26 08:46:53 KST` [RESUMED after VM pause: wall +4388.3s vs mono +6.1s]
+- `2026-11-26 08:46:53 KST` [RESUMED after VM pause: wall +4388.3s vs mono +6.1s]
+- `2026-11-26 08:46:53 KST` [RESUMED after VM pause: wall +4388.4s vs mono +6.2s]
+- `2026-11-26 08:52:18 KST` END iter08_foundation-import_build ok (/workspace/kumgang/STATE/logs/iter08_foundation-import_build.log)
+- `2026-11-26 08:52:36 KST` END iter08_k21-member-receipt_build ok (/workspace/kumgang/STATE/logs/iter08_k21-member-receipt_build.log)
+- `2026-11-26 08:53:01 KST` END iter08_k17-term_build ok (/workspace/kumgang/STATE/logs/iter08_k17-term_build.log)
+- `2026-11-26 08:53:08 KST` END iter08_k18-rites_build ok (/workspace/kumgang/STATE/logs/iter08_k18-rites_build.log)
+- `2026-11-26 08:55:30 KST` END iter08_k25-messaging_build ok (/workspace/kumgang/STATE/logs/iter08_k25-messaging_build.log)
+- `2026-11-26 08:56:06 KST` END iter08_k24-accounting_build ok (/workspace/kumgang/STATE/logs/iter08_k24-accounting_build.log)
+- `2026-11-26 08:56:12 KST` END iter08_k11-sinsu_build ok (/workspace/kumgang/STATE/logs/iter08_k11-sinsu_build.log)
+- `2026-11-26 08:58:31 KST` iter08_int_foundation-import driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter08_int_foundation-import_unit_api_tests.txt); walkthrough exit=1 (/workspace/kumgang/STATE/logs/iter08_int_foundation-import_walkthrough_tests.txt)
+- `2026-11-26 08:58:31 KST` START iter08_intfix_foundation-import (720.0s limit)
+- `2026-11-26 09:03:04 KST` END iter08_intfix_foundation-import ok (/workspace/kumgang/STATE/logs/iter08_intfix_foundation-import.log)
+- `2026-11-26 09:04:16 KST` iter08_int_foundation-import_post_fix driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter08_int_foundation-import_post_fix_unit_api_tests.txt); walkthrough exit=1 (/workspace/kumgang/STATE/logs/iter08_int_foundation-import_post_fix_walkthrough_tests.txt)
+- `2026-11-26 09:04:16 KST` iter08 foundation-import dropped: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter08_int_foundation-import_post_fix_unit_api_tests.txt); walkthrough exit=1 (/workspace/kumgang/STATE/logs/iter08_int_foundation-import_post_fix_walkthrough_tests.txt)
+- `2026-11-26 09:05:25 KST` iter08_int_k17-term driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter08_int_k17-term_unit_api_tests.txt); walkthrough exit=1 (/workspace/kumgang/STATE/logs/iter08_int_k17-term_walkthrough_tests.txt)
+- `2026-11-26 09:05:25 KST` START iter08_intfix_k17-term (720.0s limit)
+- `2026-11-26 09:22:08 KST` [RESUMED after VM pause: wall +840.3s vs mono +6.4s]
+- `2026-11-26 09:27:59 KST` END iter08_intfix_k17-term ok (/workspace/kumgang/STATE/logs/iter08_intfix_k17-term.log)
+- `2026-11-26 09:29:23 KST` iter08_int_k17-term_post_fix driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter08_int_k17-term_post_fix_unit_api_tests.txt); walkthrough exit=1 (/workspace/kumgang/STATE/logs/iter08_int_k17-term_post_fix_walkthrough_tests.txt)
+- `2026-11-26 09:29:23 KST` iter08 k17-term dropped: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter08_int_k17-term_post_fix_unit_api_tests.txt); walkthrough exit=1 (/workspace/kumgang/STATE/logs/iter08_int_k17-term_post_fix_walkthrough_tests.txt)
+- `2026-11-26 09:31:24 KST` iter08_int_k26-49jae driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter08_int_k26-49jae_unit_api_tests.txt); walkthrough exit=1 (/workspace/kumgang/STATE/logs/iter08_int_k26-49jae_walkthrough_tests.txt)
+- `2026-11-26 09:31:24 KST` START iter08_intfix_k26-49jae (720.0s limit)
+- `2026-11-26 09:47:38 KST` [RESUMED after VM pause: wall +746.2s vs mono +7.4s]
+- `2026-11-26 09:52:35 KST` [RESUMED after VM pause: wall +161.8s vs mono +161.8s]
+- `2026-11-26 09:56:48 KST` END iter08_intfix_k26-49jae ok (/workspace/kumgang/STATE/logs/iter08_intfix_k26-49jae.log)
+- `2026-11-26 09:56:49 KST` iter08 k26-49jae dropped: the repair produced no in-lane changes or modified protected paths
+- `2026-11-26 09:58:50 KST` iter08_int_k11-sinsu driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter08_int_k11-sinsu_unit_api_tests.txt); walkthrough exit=1 (/workspace/kumgang/STATE/logs/iter08_int_k11-sinsu_walkthrough_tests.txt)
+- `2026-11-26 09:58:50 KST` START iter08_intfix_k11-sinsu (720.0s limit)
+- `2026-11-26 10:02:48 KST` [RESUMED after VM pause: wall +235.3s vs mono +235.3s]
+- `2026-11-26 10:08:06 KST` END iter08_intfix_k11-sinsu ok (/workspace/kumgang/STATE/logs/iter08_intfix_k11-sinsu.log)
+- `2026-11-26 10:10:00 KST` iter08_int_k11-sinsu_post_fix driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter08_int_k11-sinsu_post_fix_unit_api_tests.txt); walkthrough exit=1 (/workspace/kumgang/STATE/logs/iter08_int_k11-sinsu_post_fix_walkthrough_tests.txt)
+- `2026-11-26 10:10:00 KST` iter08 k11-sinsu dropped: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter08_int_k11-sinsu_post_fix_unit_api_tests.txt); walkthrough exit=1 (/workspace/kumgang/STATE/logs/iter08_int_k11-sinsu_post_fix_walkthrough_tests.txt)
+- `2026-11-26 10:12:16 KST` iter08_int_k18-rites driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter08_int_k18-rites_unit_api_tests.txt); walkthrough exit=0 (/workspace/kumgang/STATE/logs/iter08_int_k18-rites_walkthrough_tests.txt)
+- `2026-11-26 10:12:16 KST` iter08 k18-rites integrated
+- `2026-11-26 10:14:19 KST` iter08_int_k21-member-receipt driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter08_int_k21-member-receipt_unit_api_tests.txt); walkthrough exit=0 (/workspace/kumgang/STATE/logs/iter08_int_k21-member-receipt_walkthrough_tests.txt)
+- `2026-11-26 10:14:19 KST` iter08 k21-member-receipt integrated
+- `2026-11-26 10:17:53 KST` [RESUMED after VM pause: wall +157.0s vs mono +14.3s]
+- `2026-11-26 10:18:35 KST` iter08_int_k24-accounting driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter08_int_k24-accounting_unit_api_tests.txt); walkthrough exit=1 (/workspace/kumgang/STATE/logs/iter08_int_k24-accounting_walkthrough_tests.txt)
+- `2026-11-26 10:18:35 KST` START iter08_intfix_k24-accounting (720.0s limit)
+- `2026-11-26 10:22:30 KST` END iter08_intfix_k24-accounting ok (/workspace/kumgang/STATE/logs/iter08_intfix_k24-accounting.log)
+- `2026-11-26 10:24:39 KST` iter08_int_k24-accounting_post_fix driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter08_int_k24-accounting_post_fix_unit_api_tests.txt); walkthrough exit=0 (/workspace/kumgang/STATE/logs/iter08_int_k24-accounting_post_fix_walkthrough_tests.txt)
+- `2026-11-26 10:24:39 KST` iter08 k24-accounting integrated
+- `2026-11-26 10:30:00 KST` [RESUMED after VM pause: wall +223.7s vs mono +3.0s]
+- `2026-11-26 10:30:27 KST` iter08_int_k25-messaging driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter08_int_k25-messaging_unit_api_tests.txt); walkthrough exit=1 (/workspace/kumgang/STATE/logs/iter08_int_k25-messaging_walkthrough_tests.txt)
+- `2026-11-26 10:30:28 KST` START iter08_intfix_k25-messaging (720.0s limit)
+- `2026-11-26 10:35:34 KST` END iter08_intfix_k25-messaging ok (/workspace/kumgang/STATE/logs/iter08_intfix_k25-messaging.log)
+- `2026-11-26 10:38:07 KST` iter08_int_k25-messaging_post_fix driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter08_int_k25-messaging_post_fix_unit_api_tests.txt); walkthrough exit=0 (/workspace/kumgang/STATE/logs/iter08_int_k25-messaging_post_fix_walkthrough_tests.txt)
+- `2026-11-26 10:38:07 KST` iter08 k25-messaging integrated
+- `2026-11-26 10:40:34 KST` iter08_pre_review driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter08_pre_review_unit_api_tests.txt); walkthrough exit=0 (/workspace/kumgang/STATE/logs/iter08_pre_review_walkthrough_tests.txt)
+- `2026-11-26 10:40:35 KST` START iter08_review_sol (900.0s limit)
+- `2026-11-26 10:45:29 KST` END iter08_review_sol ok (/workspace/kumgang/STATE/logs/iter08_review_sol.log)
+- `2026-11-26 10:45:29 KST` iter08 verdict: FAIL (review findings or invalid output)

@@ -118,7 +118,9 @@ class ReleaseEvidenceChecks(unittest.TestCase):
             if not path.is_file() or path.suffix.lower() not in MEDIA:
                 continue
             relative = path.relative_to(ROOT).as_posix()
-            self.assertRegex(relative, r'^walkthroughs/screenshots/[a-g]_[a-z_]+\.png$')
+            # Only our generated walkthrough PNGs: <letter-or-id>_<slug>.png
+            # (e.g. a_family.png, k17_adjusted.png, foundation_skip_replay.png).
+            self.assertRegex(relative, r'^walkthroughs/screenshots/[a-z0-9]+_[a-z0-9_]+\.png$')
         self.assertFalse((ROOT / 'sources').exists())
         self.assertFalse((ROOT / 'work').exists())
 

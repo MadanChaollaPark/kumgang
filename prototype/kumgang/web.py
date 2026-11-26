@@ -16,7 +16,7 @@ import re
 import sqlite3
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import auth, db, transfer
+from . import auth, db, domains, transfer
 from . import services as svc
 
 
@@ -29,7 +29,7 @@ NAV = (
     ("/receipts", "기부금영수증", 7), ("/print", "전체신도 인쇄", 8),
     ("/birthdays", "생일관리", 9), ("/modum", "모듬관리", 0),
     ("/sms", "문자 보관함", "M"), ("/schedule", "일정관리", "S"),
-)
+) + domains.NAV
 NOTICE = {
     "household-saved": "축원을 저장했습니다.", "household-deleted": "축원을 삭제했습니다.",
     "member-saved": "가족 정보를 저장했습니다.", "member-deleted": "가족 정보를 삭제했습니다.",
@@ -43,6 +43,7 @@ NOTICE = {
     "schedule-deleted": "일정을 삭제했습니다.",
     "user-saved": "계정을 저장했습니다.",
     "flags-reviewed": "수신 동의와 주소불명 값을 확인했습니다.",
+    **domains.NOTICES,
 }
 COUNT_NOTICES = {"modum-changed": "{count}세대의 모듬 소속을 변경했습니다.",
                  "sms-archived": "{count}건을 문자 보관함에 기록했습니다."}
@@ -196,6 +197,16 @@ def print_name(row):
     year = row["birth_y"]
     year_label = "" if year is None else f' · {year}년 {"갑을병정무기경신임계"[(year - 4) % 10]}{"자축인묘진사오미신유술해"[(year - 4) % 12]}'
     return f'{row["relation"]} {row["name"]}{year_label}'
+
+
+def domain_links(kind, *, subject="", **ids):
+    """Buttons for lane workflows on frozen core pages (domains.LINKS).
+
+    `subject` (a person's name) makes the accessible name unique per table row, e.g. "가상봄나리 개인 기부금영수증".
+    """
+    return "".join(link(label, path.format(**ids), class_="button quiet",
+                        aria_label=f"{subject} {label}" if subject else None)
+                   for label, path in domains.LINKS.get(kind, ()))
 
 
 def bulk_fields(data, names):
@@ -528,13 +539,16 @@ class Page:
             family_rows.append((
                 h(row["ord"]), h(row["relation"]), h(row["name"]) + (" " + badge("대주") if is_head else ""),
                 h(format_birth(row)), h(row["mobile"] or "—"),
-                buttons(link("수정", edit_path, class_="button quiet", aria_label=f'{row["name"]} 가족 수정'), change),
+                buttons(link("수정", edit_path, class_="button quiet", aria_label=f'{row["name"]} 가족 수정'), change,
+                        domain_links("member", subject=row["name"], household=household_id, member=row["id"])),
             ))
         spirit_rows = [
             (h(row["ord"]), h(row["name"]), h(row["bongwan"] or "—"), h(row["gender"] or "—"),
              h(row["bokwi_name"] or "—"), h(row["relation_to_bokwi"] or "—"),
              h(f'{row["jesa_month"]}월 {row["jesa_day"]}일' if row["jesa_month"] else "—"),
-             link("수정", f'{path}/spirit/{row["id"]}', class_="button quiet", aria_label=f'{row["name"]} 영가 수정'))
+             buttons(link("수정", f'{path}/spirit/{row["id"]}', class_="button quiet",
+                          aria_label=f'{row["name"]} 영가 수정'),
+                     domain_links("spirit", subject=row["name"], household=household_id, spirit=row["id"])))
             for row in deceased
         ]
         overview = (
@@ -563,6 +577,7 @@ class Page:
             + link("기부금영수증 발급", url("/receipts/new", household=household_id), class_="button secondary")
             + link("기부금발급내역", url("/receipts", household=household_id), class_="button secondary")
             + link("동참/시주 조회", f"{path}/history", class_="button secondary")
+            + domain_links("household", household=household_id)
             + link("행사접수", url("/intake", household=household_id), class_="button primary")
         )
         return self.content("축원문", body, actions=actions, back="/chukwon", status=status or self.error_status())
@@ -1449,7 +1464,7 @@ class Page:
             ("신청자", h(record["applicant"])),
             ("축원", link(f'{record["chukwon_no"]} · {record["head_name"]}', f'/chukwon/{record["household_id"]}')),
             ("동참자", h(participant_names or "—")),
-            ("기간", h(f'{record["start_on"]} ~ {record["end_on"]}')),
+            ("기간", h(f'{record["term_start"] or record["start_on"]} ~ {record["term_end"] or record["end_on"]}')),
         ]
         if record["location_label"]:
             details.append(("등 위치", h(f'{record["slot_no"]}번 · {record["location_label"]}')))
@@ -1488,6 +1503,8 @@ class Page:
                 body += panel("등 위치 변경", form(f"{base}/slot", controls, class_="form-grid"))
             else:
                 actions += link("등 위치 변경", f"{base}/slot", class_="button secondary")
+        if not action:
+            actions += domain_links("registration", registration=registration_id)
         back = base if action else url("/intake", household=record["household_id"], event=record["event_id"])
         title = "회비입력" if action == "pay" else "등 위치 변경" if action == "slot" else "행사접수 상세"
         return self.content(title, body, back=back, actions=actions, status=self.error_status())
@@ -1941,7 +1958,9 @@ ROUTES = (
     (r"/schedule/([0-9]{1,18})", "schedule_editor", "GET POST"),
     (r"/schedule/([0-9]{1,18})/delete", "schedule_delete", "POST"),
 )
-ROUTES = tuple((re.compile(pattern), name, methods.split()) for pattern, name, methods in ROUTES)
+ROUTES = tuple((re.compile(pattern), name, methods.split()) for pattern, name, methods in ROUTES) + tuple(
+    (re.compile(route.pattern), route.name, list(route.roles)) for route in domains.ROUTES
+)
 
 
 def parse_form(data, *, max_fields=2048, extra_multiple=()):
@@ -2112,7 +2131,8 @@ class Handler(BaseHTTPRequestHandler):
             error, page.error = form_error
             return page.content("요청 확인", "", status=error)
         status, body = self.route(page, name, args)
-        if self.command == "POST" and status == HTTPStatus.SEE_OTHER and name in (*auth.CLERK_POST, *auth.ADMIN_POST):
+        if self.command == "POST" and status == HTTPStatus.SEE_OTHER and name in (
+                *auth.CLERK_POST, *auth.ADMIN_POST, *auth.DOMAIN_POST):
             entity, entity_id, detail = page.write_record
             auth.audit(page.conn, page.user, name, entity, entity_id, {"route": name, **detail})
         return status, body
@@ -2126,6 +2146,8 @@ class Handler(BaseHTTPRequestHandler):
         return None, (), ()
 
     def route(self, page, name, args):
+        if "." in name:
+            return domains.handler(name)(page, *args)
         return getattr(page, name)(*args)
 
     def send_text(self, status, text):

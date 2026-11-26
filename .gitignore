@@ -89,3 +89,8 @@ walkthroughs/run.log
 
 # Raw OCR of source screenshots can include personal data
 work/ocr_preliminary/
+.coverage
+.coverage.*
+htmlcov/
+*.cover
+.pytest_cache/

@@ -1,32 +1,51 @@
 # STATE/CHECKLIST.md — living checklist (orchestrator owns)
-Updated 2026-11-24 13:45 KST at Round 7 planning (next-round cutoff 2026-11-24 18:50:17 KST; packaging mode from 17:50:17). Inputs: STATE/REVIEW.md (Round 6: FAIL, both reviewers agree on attempt 3; Tests PASS; merged Regressions NONE, but Sol reproduced a damaged-destination restore regression vs Round 5 `c1c7988`, treated here as a regression), driver gate (unit_api exit 0, 4 evidence checks + 150 tests, `STATE/logs/iter06_unit_api_tests.txt`; walkthrough exit 0, A–G passed 19:31:32–44 KST, 17 captures, ZIP `effdb4fa…e164`, `STATE/logs/iter06_walkthrough_tests.txt`), Opus reviewer re-run 22:12:14–29 KST replaced PNGs and ZIP (`40c59166…47a1`, 17/17 hashes match REPORT.md), map K01–K26 (revision 2026-11-22 09:40, unchanged; ID `diff` vs matrix exit 0), PARITY_MATRIX.md (21 IN-PROGRESS, 5 TODO, 0 VERIFIED; orchestrator applied the Round 6 reviewer updates at 13:40). Background jobs finished: work/media.log ends TRANSCRIBE_DONE, work/archive.log ends ARCHIVE_DONE 2339. Statuses apply to the scope of each row.
+Updated 2026-11-26 07:25 KST at Round 8 planning (next-run round 1; contract-first, 8 lanes in `STATE/logs/iter08_lanes.json`). Inputs: STATE/REVIEW.md (Round 7: FAIL, both reviewers; Tests PASS; restore regression), `STATE/logs/iter08_review_sol.log` (first Round 8 attempt: no plan produced, PARTIAL, no code change), driver pre-review runs 2026-11-25 (unit/API 174 OK; walkthroughs A–G passed 08:46:32–47 KST, 18 captures, ZIP `a1422951…e976`), map K01–K26 (revision 2026-11-22 09:40, unchanged; ID diff exit 0), PARITY_MATRIX.md (21 IN-PROGRESS, 5 TODO, 0 VERIFIED). Planner baseline after freezing contracts: `bash prototype/run_tests.sh` exit 0 (187 tests); `bash walkthroughs/run.sh` exit 0 in a scratch copy (07:17:17–27 KST).
 
-Reviewers are Kiro Opus 5.5 and Codex Sol, both at high reasoning effort, by owner decision 2026-11-21; do not revert
+Reviewer policy (GOAL.md): Kiro Opus 5.5 and Codex Sol audit at high reasoning effort every third next-run round and in packaging mode; a single reviewer otherwise.
 
-## Round 6 review findings → Round 7 status
-| # | Finding (STATE/REVIEW.md, Round 6) | Map/DoD | Status | Round 7 plan step |
+## Round 7 review findings → Round 8 status
+| # | Finding | Map/DoD | Status | Evidence / plan |
 |---|---|---|---|---|
-| I1 | REGRESSION (Sol): valid backup cannot be restored over a damaged destination (missing `schedule.title`); Round 5 exit 0, Round 6 exit 1, message blames the backup (`maintenance.py:147`, `validate_integrity` wording) | K01 K02 K03, DoD 4 | TODO | PLAN A1 |
-| I2 | Donor statement aggregates receipts with different `donor_birth` under one name (`services.py:970-991`); reviewer probes on `ids=` and household/year/donor both returned 200 with a combined total | K19 K20, DoD 1/5 | TODO | PLAN A2 |
-| I3 | `tools/package.sh` passes with missing/empty RUN block (`run_images` empty skips checks); ZIP replaced before clean-extraction check in `walkthroughs/run.sh` | D7, DoD 5/6 | TODO | PLAN A3 |
-| I4 | Import: family row with an existing 가족번호 but different name/relationship overwrites a linked person without review (`transfer.py:509`) | K05 K06, DoD 2/4 | TODO | PLAN A4 |
-| I5 | Import: same number + same head, no contact columns, address change classified 수정 without match choice (`transfer.py:546-550`) | K04, DoD 2/4 | TODO | PLAN A4 |
-| I6 | WAL-origin backup leaves `-wal`/`-shm` beside the backup after restore; second restore refused | K01, DoD 4 | TODO | PLAN A5 |
-| I7 | Post-bootstrap `--add-user` creates accounts (incl. 관리자) without an authenticated actor; audit actor empty | K01, DoD 3 | TODO | PLAN A5 |
-| I8 | README restore text ("newer destination cannot be used") stale; ADMIN_GUIDE lacks damaged-destination recovery | D8, DoD 5 | TODO | PLAN A1 docs |
-| I9 | Import audit lists record IDs/fields only for the first 500 records, then a count | DoD 3 | TODO (stretch S3) | Open; record in matrix |
-| I10 | Matrix header and screenshot provenance stale (Round 5) | DoD 1 | VERIFIED (orchestrator, 13:40) | `grep -c '09:10 KST' PARITY_MATRIX.md` → 0; `grep -c 'Round 6 review (open)' PARITY_MATRIX.md` → 8; 26 rows, ID `diff` exit 0; 21 IN-PROGRESS / 5 TODO; every linked PNG exists |
-| H8 | Driver tie-break / package-currency gate | DoD 6 | TODO (owner only) | Not agent work: only the owner may change driver.py |
+| J1 | REGRESSION: restore replaced a newer-schema destination (`maintenance.py` destination_damage) | K01, DoD 4 | FIXED by planner, awaiting driver run | `test_restore_refuses_newer_schema_destination_without_changes` passes (planner run) |
+| J2 | Import replay reports a skipped family row as applied (`transfer.py:627-634`) | K04–K06, DoD 2/4 | TODO | PLAN 3.1 lane foundation-import |
+| J3 | Refused `--add-user` still migrated the file (`run.py`) | K01, DoD 3 | FIXED by planner, awaiting driver run | `test_refused_add_user_leaves_older_schema_files_unchanged` |
+| J4 | Release gate accepted any positive pass count (`tools/package.sh:53`) | D7, DoD 5/6 | FIXED by planner, awaiting driver run | `test_package_rejects_pass_count_below_scenario_count`; gate now uses discovered scenario count and PNG list |
+| J5 | `a_spirit.png` full-page capture shows the skip link (cosmetic) | WT-a | OPEN (frozen walkthrough; next planner) | — |
+| J6 | Matrix provenance stale; K20 reissue capture unlinked | DoD 1 | VERIFIED (planner) | Header cites 2026-11-25 08:46 driver run; K20 links `d_statement_reissued.png`; ID diff exit 0 |
+| J7 | First Round 8 attempt produced no plan; reviewer-policy check stale | process | VERIFIED (planner) | Fresh STATE/PLAN.md; acceptance 7 greps the current GOAL.md phrase |
+| I9 | Import audit lists record IDs only for the first 500 | DoD 3 | TODO | PLAN 3.1 (`import_change`) |
+| H8 | Driver tie-break / package-currency gate | DoD 6 | TODO (owner only) | Not agent work |
 
-Round 5 findings H1, H2, H3, H5, H7: VERIFIED within their named Round 6 tests (Sol, Round 6 review; 150 tests pass in driver run). H4: household-number review VERIFIED (`test_import_number_collision_requires_choice_and_shows_current_head`, `_xlsx`); family-number collision still open → I4; no-contact address case → I5. H6/H9: 17 PNGs bound to the REPORT run block and ZIP (driver 19:31 run; reviewer 22:12 run, 17/17 match); release failure handling still open → I3.
+Round 7 plan items I1–I8 are VERIFIED within their named Round 7 tests (both reviewers reran 174 tests, exit 0). The exceptions are I1, whose newer-destination part is J1, I3, whose count part is J4, and I7, whose side-effect part is J3.
+
+## Round 8 lanes (TODO → IN-PROGRESS when the lane's named tests pass; VERIFIED only after the driver run and reviewer check)
+| Lane | Workflow | Status | Named tests / capture |
+|---|---|---|---|
+| foundation-import | FOUNDATION (K04–K06, I9) | TODO | PLAN 3.1 · `foundation_skip_replay.png` |
+| k17-term | K17 | TODO | PLAN 3.2 · `k17_extended.png`, `k17_adjusted.png` |
+| k26-49jae | K26 | TODO | PLAN 3.3 · `k26_plan_print.png` |
+| k11-sinsu | K11 | TODO | PLAN 3.4 · `k11_reading.png` |
+| k18-rites | K18 | TODO | PLAN 3.5 · `k18_rite_print.png` |
+| k21-member-receipt | K21 | TODO | PLAN 3.6 · `k21_two_copies.png` |
+| k24-accounting | K24 | TODO | PLAN 3.7 · `k24_closed.png`, `k24_schedule.png` |
+| k25-messaging | K25 | TODO | PLAN 3.8 · `k25_review.png`, `k25_archived.png` |
+
+## Shared contracts (frozen at Round 8 planning)
+| # | Contract | Status | Evidence |
+|---|---|---|---|
+| C1 | Schema 7 + version-aware snapshot structure | VERIFIED (planner) | `test_schema7_*`, `test_snapshot_structure_does_not_require_schema7_parts_from_older_files`, `test_term_columns_backfill_from_event_on_upgrade`; Round 6/7 restore tests still pass |
+| C2 | Lane routes, roles, audit, menus, entry links | VERIFIED (planner) | `test_domain_routes_have_roles_handlers_and_no_core_overlap`, `test_anonymous_domain_requests_redirect_or_401`, `test_denied_domain_requests_are_403_and_audited`, `test_core_pages_render_lane_entry_links_and_menu` |
+| C3 | Print interface (`print_document`, `(직인)`) | Documented | docs/CONTRACTS.md |
+| C4 | Test + walkthrough discovery, `--only` builder runs, release count gate | VERIFIED (planner) | `test_lane_scenarios_follow_discovery_contract`, `test_package_rejects_pass_count_below_scenario_count`; scratch `--only k17` probe exit 0 |
+| C5 | No network clients in lane modules | VERIFIED (planner) | `test_domain_modules_have_no_network_clients` |
 
 ## Definition of Done (expanded)
 | DoD | Requirement | Status | Evidence or remaining work |
 | --- | --- | --- | --- |
-| 1 | Full workflow parity (K01–K26) | IN-PROGRESS | 0/26 VERIFIED, 21 IN-PROGRESS, 5 TODO (K11 K17 K18 K21 K26). A–G pass (Round 6 driver). I2 open on K20. Round 7 adds K17 (PLAN B) and K26 stretch. |
+| 1 | Full workflow parity (K01–K26) | IN-PROGRESS | 0/26 VERIFIED, 21 IN-PROGRESS, 5 TODO (K11 K17 K18 K21 K26). A–G pass (2026-11-25 driver). Round 8 lanes target all five TODO rows plus K24 and K25. |
 | 2 | Eliminate copy-paste | IN-PROGRESS | Intake→ledger, receipt-line reuse, group→print/outbox, import with ambiguity review tested. Open: I4 I5; the map's **Manual** handoffs (K03 K05 K06 K15 K19 K21 K23 K24 first). |
 | 3 | Access and audit | IN-PROGRESS | Scrypt hashes, hashed expiring sessions, server roles, role-change invalidation, hash-chained audit, direct-request denial, missing-file recovery with backup admin (Round 6 tests). Open: I7, I9. |
-| 4 | Data reliability | FAIL (Round 6, I1) → TODO | Open: I1 I4 I5 I6; operational-record (ledger/registration) CSV/XLSX import with reconciliation and rollback; legacy formats unconfirmed (docs/MIGRATION_NOTE.md). |
+| 4 | Data reliability | FAIL (Round 7, J1) → fix awaiting driver | Open: I1 I4 I5 I6; operational-record (ledger/registration) CSV/XLSX import with reconciliation and rollback; legacy formats unconfirmed (docs/MIGRATION_NOTE.md). |
 | 5 | Operator experience and release | IN-PROGRESS | Korean UI, Alt shortcuts, sanitized logs, receipt preview/history/statement, guides, one-command run, clean ZIP init (Round 6 driver). Open: I2 I3 I8; print variants K08/K12/K13; K24 계표/결의서/총계정원장. |
 | 6 | Verification and security | IN-PROGRESS | Both suites exit 0 (Round 6 driver). Sol trace: auth 91, maintenance 91, transfer 92, services 94, web 95, run.py 36 (targets in `prototype/tests/coverage_target.md` met). Open: I3, reviewer probe I2 must become a passing test, browser run from clean extraction, H8 (owner). |
 | 7 | Scale (10,000 members) | VERIFIED | docs/BENCHMARK.md; Sol Round 6 run `bench.py --members 10000 --seed 20261122`: search p95 57.68 ms (≤300), intake p95 5.58 ms (≤300), monthly report 143.02 ms (≤1000), XLSX 337.11 ms (≤5000); Linux x86_64, 8 CPU, Python 3.13.5, SQLite 3.46.1. |
@@ -69,9 +88,9 @@ Round 5 findings H1, H2, H3, H5, H7: VERIFIED within their named Round 6 tests (
 | P10 | 모듬 일괄 | IN-PROGRESS | handler tests; K09 variants open |
 | P11 | SMS stub outbox only | IN-PROGRESS | `test_sms_source_has_no_network_clients`; outbox browser capture open |
 | P12 | 일정, 회계 월/년·계표, 신수보기, 전체신도검색 | IN-PROGRESS | K11, K26 TODO; K24 reports open |
-| P13 | run_tests.sh exit 0 | VERIFIED (Round 6 tree) | driver `iter06_unit_api_tests.txt`: 150 OK, EXIT=0; both reviewers reran exit 0 |
+| P13 | run_tests.sh exit 0 | VERIFIED (Round 7 tree; planner baseline) | driver `iter08_pre_review_unit_api_tests.txt`: 174 OK, EXIT=0; planner after contracts: 187 OK, exit 0 |
 | P14 | Sign-in, roles, sessions, audit | IN-PROGRESS | Round 4–6 tests + F. I7 I9 open |
-| P15a | Local SQLite backup/restore | FAIL → TODO | Schema-4 backup/restore, missing-file recovery, missing-column refusal pass (Round 6). I1 (regression) and I6 open |
+| P15a | Local SQLite backup/restore | FIXED (J1), awaiting driver | Schema-4 backup/restore, missing-file recovery, missing-column refusal pass (Round 6). I1 (regression) and I6 open |
 | P15b | CSV + XLSX import/export, dry run, reconciliation, rollback | IN-PROGRESS | G + Round 5/6 import tests. I4 I5 open; operational-record import open |
 | P16 | 10k benchmark | VERIFIED | see DoD 7 |
 
@@ -98,7 +117,7 @@ Round 5 findings H1, H2, H3, H5, H7: VERIFIED within their named Round 6 tests (
 | D8 | Admin guide + user guide | IN-PROGRESS | Startup and supported routines covered; restore text stale (I8); remaining routines open |
 
 ## Open workflow work (deferred, ordered by reviewer priority)
-TODO K11 K18 K21 (K17 = PLAN B, K26 = stretch S1) · K15 payment matching and recurring periods · K19 selected/all-total modes, seal controls · K23 closing reconciliation queue + ledger-export browser capture (stretch S2) · K24 month/year close, 계표, 결의서, 총계정원장, signer presets · print variants K08/K12/K13 · K02 calendar navigation · K25 recipient review/templates/outbox capture · operational CSV/XLSX import · W3 per-ID guide (PLAN C2) · I9 import audit cap.
+Round 8 lanes: K11 K17 K18 K21 K24 K25 K26 + FOUNDATION import. Deferred · K15 payment matching and recurring periods · K19 selected/all-total modes, seal controls · K23 closing reconciliation queue + ledger-export browser capture (stretch S2) · K24 month/year close, 계표, 결의서, 총계정원장, signer presets · print variants K08/K12/K13 · K02 calendar navigation · K25 recipient review/templates/outbox capture · operational CSV/XLSX import · W3 per-ID guide (PLAN C2) · I9 import audit cap.
 
 ## Rules compliance (check every review)
 No git commit/push by agents; no sending/posting/login to external services; SMS stub only; no decompiling; fictional data only; own layout and print forms; no passwords or secrets committed. driver.py, GOAL.md role assignment and LOOP_LOG.md untouched by agents.

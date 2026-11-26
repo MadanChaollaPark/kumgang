@@ -262,8 +262,10 @@ class ReleaseGateTests(unittest.TestCase):
 
     def test_package_rejects_run_block_with_failures(self):
         source = self.report.read_text()
-        summary = "통과 7 · 실패 0 · 건너뜀 0 · 종료 코드 0"
-        self.assertIn(summary, source)
+        match = re.search(r"^통과 ([0-9]+) · 실패 0 · 건너뜀 0 · 종료 코드 0$", source, re.M)
+        self.assertIsNotNone(match, "passing run summary not found")
+        self.assertGreaterEqual(int(match.group(1)), 7)
+        summary = match.group(0)
         for bad in (summary.replace("실패 0", "실패 1"), summary.replace("건너뜀 0", "건너뜀 1"),
                     summary.replace("종료 코드 0", "종료 코드 77")):
             with self.subTest(summary=bad):

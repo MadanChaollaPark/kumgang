@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+from importlib.util import module_from_spec, spec_from_file_location
 import os
 from pathlib import Path
 import re
@@ -11,6 +12,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
+from types import SimpleNamespace
 from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
 
@@ -20,6 +22,7 @@ SCREENSHOTS = WALKTHROUGHS / "screenshots"
 KST = timezone(timedelta(hours=9))
 IMPORT_NAME = "가상 가져오기대주"
 IMPORT_MOBILE = "010-0000-7240"
+LOG_FILE = WALKTHROUGHS / "output.log"
 
 REQUIRED_LABELS = tuple(
     (path, label, None) for path, labels in (
@@ -81,8 +84,9 @@ def log(message):
     stamp = datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S")
     line = f"[{stamp} KST] {message}"
     print(line, flush=True)
-    with (WALKTHROUGHS / "output.log").open("a", encoding="utf-8") as output:
-        output.write(line + "\n")
+    if LOG_FILE is not None:
+        with LOG_FILE.open("a", encoding="utf-8") as output:
+            output.write(line + "\n")
 
 
 def ready_url(server, startup_log):
@@ -439,6 +443,51 @@ SCENARIOS = (
     ("F. 권한·감사", permissions_audit, ("f_login.png", "f_denied.png", "f_audit.png")),
     ("G. 가져오기·내보내기", import_export, ("g_dryrun.png", "g_reconciled.png")),
 )
+CORE_SCENARIOS = SCENARIOS
+SCENARIO_DIR = WALKTHROUGHS / "scenarios"
+
+
+def discover_scenarios(directory=SCENARIO_DIR):
+    """Load lane scenarios from walkthroughs/scenarios/*.py (Round 8 discovery contract).
+
+    Each module defines SCENARIOS = ((name, function, (png, ...)), ...) and may define
+    LABELS = ((path, label, role_or_None), ...). function(page, expect, screenshots, ctx) runs after
+    an administrator sign-in on a fresh fictional database. PNG names start with the module's
+    first underscore-separated token plus "_" (k17_term.py -> k17_*.png).
+    """
+    found = []
+    for path in sorted(directory.glob("*.py")):
+        if path.name.startswith("_"):
+            continue
+        spec = spec_from_file_location(f"kumgang_walkthrough_{path.stem}", path)
+        module = module_from_spec(spec)
+        spec.loader.exec_module(module)
+        prefix = path.stem.split("_", 1)[0] + "_"
+        for name, function, files in getattr(module, "SCENARIOS", ()):
+            if not files or any(not file.startswith(prefix) or not file.endswith(".png") for file in files):
+                raise ValueError(f"{path.name}: 화면 캡처 이름은 {prefix}*.png 형식이어야 합니다.")
+            found.append((name, function, tuple(files)))
+    return tuple(found)
+
+
+def lane_labels(directory=SCENARIO_DIR):
+    labels = []
+    for path in sorted(directory.glob("*.py")):
+        if path.name.startswith("_"):
+            continue
+        spec = spec_from_file_location(f"kumgang_walkthrough_labels_{path.stem}", path)
+        module = module_from_spec(spec)
+        spec.loader.exec_module(module)
+        labels.extend((path.stem, *item) for item in getattr(module, "LABELS", ()))
+    return tuple(labels)
+
+
+LANE_SCENARIOS = discover_scenarios()
+SCENARIOS = CORE_SCENARIOS + LANE_SCENARIOS
+names = [file for _, _, files in SCENARIOS for file in files]
+if len(names) != len(set(names)):
+    raise ValueError("브라우저 검증 화면 캡처 이름이 중복되었습니다.")
+del names
 
 
 def run_scenario(scenario, screenshots, base_url, admin_password, viewer_password):
@@ -462,6 +511,11 @@ def run_scenario(scenario, screenshots, base_url, admin_password, viewer_passwor
             page.set_default_timeout(10000)
             if scenario is permissions_audit:
                 scenario(page, expect, screenshots, admin_password, viewer_password)
+            elif any(scenario is item[1] for item in LANE_SCENARIOS):
+                login(page, "admin", admin_password)
+                ctx = SimpleNamespace(base_url=base_url, admin_password=admin_password,
+                                      viewer_password=viewer_password, login=lambda user, pw: login(page, user, pw))
+                scenario(page, expect, screenshots, ctx)
             else:
                 login(page, "admin", admin_password)
                 scenario(page, expect, screenshots)
@@ -488,10 +542,10 @@ def report_run(report, screenshots, names, started, finished, passed, failed=0, 
     report.write_text(before + begin + "\n".join(lines) + end + after, encoding="utf-8")
 
 
-def capture_scenarios(screenshots):
+def capture_scenarios(screenshots, scenarios=None):
     passed = 0
     failed = skipped = 0
-    for name, scenario, files in SCENARIOS:
+    for name, scenario, files in SCENARIOS if scenarios is None else scenarios:
         try:
             with local_app() as app:
                 run_scenario(scenario, screenshots, *app)
@@ -507,7 +561,33 @@ def capture_scenarios(screenshots):
     return passed, failed, skipped
 
 
+def run_lane(prefix, output):
+    """Builder check: run only lane scenarios whose PNG names start with `prefix`.
+
+    Writes PNGs to `output` and leaves REPORT.md, output.log and walkthroughs/screenshots/ untouched. The driver's full run remains the evidence of record.
+    """
+    global LOG_FILE
+    LOG_FILE = None
+    selected = tuple(item for item in LANE_SCENARIOS if all(file.startswith(prefix) for file in item[2]))
+    if not selected:
+        print(f"실패 | {prefix}로 시작하는 브라우저 검증 시나리오가 없습니다.", file=sys.stderr)
+        return 1
+    output.mkdir(parents=True, exist_ok=True)
+    passed, failed, skipped = capture_scenarios(output, selected)
+    if failed:
+        return 1
+    if skipped:
+        return 77
+    missing = [file for _, _, files in selected for file in files if not (output / file).is_file()]
+    return 1 if missing else 0
+
+
 def main():
+    if len(sys.argv) == 5 and sys.argv[1] == "--only" and sys.argv[3] == "--out":
+        return run_lane(sys.argv[2], Path(sys.argv[4]).resolve())
+    if len(sys.argv) != 1:
+        print("사용법: run_walkthroughs.py [--only 접두어 --out 폴더]", file=sys.stderr)
+        return 2
     started = datetime.now(KST)
     with TemporaryDirectory(prefix=".captures-", dir=WALKTHROUGHS) as temporary:
         screenshots = Path(temporary)

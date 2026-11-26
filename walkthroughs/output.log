@@ -101,3 +101,23 @@ Call log:
 [2026-11-24 20:12:09 KST] 통과 | F. 권한·감사 | screenshots/f_login.png, screenshots/f_denied.png, screenshots/f_audit.png
 [2026-11-24 20:12:11 KST] 통과 | G. 가져오기·내보내기 | screenshots/g_dryrun.png, screenshots/g_reconciled.png
 [2026-11-24 20:12:45 KST] 패키지 | kumgang-deliverables.zip sha256=1746e3235c02d890d90f5007fb16fef29fadbfb51def582df257413ce716256f
+[2026-11-25 08:46:37 KST] 통과 | A. 축원·가족·영가 | screenshots/a_household.png, screenshots/a_family.png, screenshots/a_spirit.png
+[2026-11-25 08:46:39 KST] 통과 | B. 인등 접수·분납 | screenshots/b_intake.png, screenshots/b_paid.png
+[2026-11-25 08:46:40 KST] 통과 | C. 수입·지출과 일일 결산 | screenshots/c_ledger.png, screenshots/c_closed.png
+[2026-11-25 08:46:43 KST] 통과 | D. 기부금영수증 | screenshots/d_receipt_preview.png, screenshots/d_receipt_history.png, screenshots/d_donor_statement.png, screenshots/d_statement_reissued.png
+[2026-11-25 08:46:44 KST] 통과 | E. 전체신도 인쇄 | screenshots/e_print_hub.png, screenshots/e_chukwon_preview.png
+[2026-11-25 08:46:45 KST] 통과 | F. 권한·감사 | screenshots/f_login.png, screenshots/f_denied.png, screenshots/f_audit.png
+[2026-11-25 08:46:47 KST] 통과 | G. 가져오기·내보내기 | screenshots/g_dryrun.png, screenshots/g_reconciled.png
+[2026-11-25 08:47:22 KST] 패키지 | kumgang-deliverables.zip sha256=a14229513f4446cb584f5f9d734c4ef59d3ff576d0261505b7906e84ec77e976
+[2026-11-26 10:39:07 KST] 통과 | A. 축원·가족·영가 | screenshots/a_household.png, screenshots/a_family.png, screenshots/a_spirit.png
+[2026-11-26 10:39:09 KST] 통과 | B. 인등 접수·분납 | screenshots/b_intake.png, screenshots/b_paid.png
+[2026-11-26 10:39:12 KST] 통과 | C. 수입·지출과 일일 결산 | screenshots/c_ledger.png, screenshots/c_closed.png
+[2026-11-26 10:39:15 KST] 통과 | D. 기부금영수증 | screenshots/d_receipt_preview.png, screenshots/d_receipt_history.png, screenshots/d_donor_statement.png, screenshots/d_statement_reissued.png
+[2026-11-26 10:39:17 KST] 통과 | E. 전체신도 인쇄 | screenshots/e_print_hub.png, screenshots/e_chukwon_preview.png
+[2026-11-26 10:39:19 KST] 통과 | F. 권한·감사 | screenshots/f_login.png, screenshots/f_denied.png, screenshots/f_audit.png
+[2026-11-26 10:39:21 KST] 통과 | G. 가져오기·내보내기 | screenshots/g_dryrun.png, screenshots/g_reconciled.png
+[2026-11-26 10:39:26 KST] 통과 | K18. 생전예수재·생전위패 접수·정정·인쇄 | screenshots/k18_rite_print.png
+[2026-11-26 10:39:30 KST] 통과 | K21. 가족 개인 영수증 발급·취소·재발급과 두 부 인쇄 | screenshots/k21_two_copies.png
+[2026-11-26 10:39:36 KST] 통과 | K24. 기간 결산·다시 열기 및 회계 인쇄 | screenshots/k24_closed.png, screenshots/k24_schedule.png
+[2026-11-26 10:39:40 KST] 통과 | K25 · 문자 수신자 검토 및 로컬 보관 | screenshots/k25_review.png, screenshots/k25_archived.png
+[2026-11-26 10:40:32 KST] 패키지 | kumgang-deliverables.zip sha256=bb42439b4d0b86aa38919d42923a45fe1f982228b32612029cf334f13e696f80

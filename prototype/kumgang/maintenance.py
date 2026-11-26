@@ -37,14 +37,24 @@ def required_columns():
 
 
 def snapshot_structure(version, required):
+    """Return the tables and columns a file of `version` must already have."""
     import_tables = {"import_match", "import_member_match"}
-    original_tables = required.keys() - (import_tables if version < 5 else set())
+    added_tables = set()
+    added = {}
+
+    def add(columns):
+        for table, names in columns.items():
+            added.setdefault(table, set()).update(names)
+
+    if version < 7:
+        added_tables |= db.SCHEMA7_TABLES
+        add({table: {name for name, _ in columns} for table, columns in db.SCHEMA7_COLUMNS.items()})
+    if version < 6:
+        add(dict.fromkeys(import_tables, {"applied_hash"}))
     if version < 5:
-        added = {"household": {"flags_review"}, "ledger": {"payer_defaulted"}}
-    elif version == 5:
-        added = dict.fromkeys(import_tables, {"applied_hash"})
-    else:
-        added = {}
+        added_tables |= import_tables
+        add({"household": {"flags_review"}, "ledger": {"payer_defaulted"}})
+    original_tables = required.keys() - added_tables
     original_columns = {table: required[table] - added.get(table, set()) for table in original_tables}
     return original_tables, original_columns
 
@@ -194,6 +204,19 @@ def record_restore(conn, actor, detail):
     validate_integrity(conn, "복원 자료 파일의")
 
 
+def refuse_newer_destination(conn):
+    """A readable newer schema is not damage. Restoring would silently downgrade it."""
+    try:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+    except sqlite3.Error:
+        return
+    if version > db.SCHEMA_VERSION:
+        raise ValueError(
+            "현재 자료 파일은 더 최신 버전에서 만들어졌습니다. "
+            "이 버전으로 복원하면 최신 자료가 사라지므로 복원하지 않았습니다."
+        )
+
+
 def destination_damage(conn):
     reasons = []
     try:
@@ -221,6 +244,7 @@ def restore_over_current(database, snapshot, copy, version, digest, username, pa
             if exc.sqlite_errorcode & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
                 raise ValueError("현재 자료 파일을 사용하는 작업이 끝난 뒤 복원해 주세요.") from exc
             raise ValueError(DESTINATION_ADMIN_ERROR) from exc
+        refuse_newer_destination(existing)
         reasons = destination_damage(existing)
         try:
             hashes = [row[0] for row in existing.execute("SELECT hash FROM audit_log ORDER BY id")]

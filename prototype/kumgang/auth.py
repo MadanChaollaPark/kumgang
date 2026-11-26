@@ -10,7 +10,7 @@ import secrets
 import sqlite3
 from urllib.parse import quote, urlsplit
 
-from . import db
+from . import db, domains
 from .services import NotFound, RuleError, choice, clean
 
 
@@ -55,7 +55,10 @@ ROLE_POLICY = {
     ("receipt_statement", "GET"): (ADMIN, CLERK),
     ("account_password", "GET"): ROLES, ("account_password", "POST"): ROLES,
     ("logout", "POST"): ROLES,
+    # Lane routes: roles are frozen in kumgang/domains/__init__.py.
+    **domains.role_policy(),
 }
+DOMAIN_POST = domains.audited_names()
 
 
 def validate_password(password):

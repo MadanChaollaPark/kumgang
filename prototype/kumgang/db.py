@@ -10,7 +10,7 @@ import secrets
 import sqlite3
 
 KST = timezone(timedelta(hours=9), "KST")
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 DB_SIDECARS = ("-wal", "-shm", "-journal")
 
 RECEIPT_ITEM = """
@@ -300,6 +300,109 @@ SCHEMA = f"""
     );
     CREATE INDEX IF NOT EXISTS import_match_member ON import_member_match(member_id);
 
+    -- Schema 7 shared contract (Round 8). Lane modules write these tables; only the planner changes them.
+    CREATE TABLE IF NOT EXISTS import_row_outcome (
+        file_sha256 TEXT NOT NULL,
+        row_number INTEGER NOT NULL,
+        outcome TEXT NOT NULL CHECK (outcome IN ('건너뛰기', '반영')),
+        applied_hash TEXT,
+        PRIMARY KEY (file_sha256, row_number)
+    );
+    CREATE TABLE IF NOT EXISTS import_change (
+        audit_id INTEGER NOT NULL REFERENCES audit_log(id),
+        entity TEXT NOT NULL,
+        entity_id INTEGER NOT NULL,
+        fields_json TEXT NOT NULL,
+        PRIMARY KEY (audit_id, entity, entity_id)
+    );
+    CREATE TABLE IF NOT EXISTS arrears_adjustment (
+        id INTEGER PRIMARY KEY,
+        registration_id INTEGER NOT NULL REFERENCES registration(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('수정', '0원', '취소')),
+        before_pledged INTEGER NOT NULL CHECK (before_pledged >= 0),
+        after_pledged INTEGER NOT NULL CHECK (after_pledged >= 0),
+        reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+        actor_id INTEGER REFERENCES app_user(id),
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS memorial_plan (
+        id INTEGER PRIMARY KEY,
+        spirit_id INTEGER NOT NULL UNIQUE REFERENCES spirit(id) ON DELETE CASCADE,
+        death_date TEXT NOT NULL,
+        rule TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS sinsu_reading (
+        id INTEGER PRIMARY KEY,
+        household_id INTEGER REFERENCES household(id) ON DELETE SET NULL,
+        member_id INTEGER REFERENCES member(id) ON DELETE SET NULL,
+        name TEXT NOT NULL,
+        gender TEXT NOT NULL DEFAULT '' CHECK (gender IN ('남', '여', '')),
+        calendar TEXT NOT NULL CHECK (calendar IN ('양', '음')),
+        leap_month INTEGER NOT NULL DEFAULT 0 CHECK (leap_month IN (0, 1)),
+        birth_y INTEGER NOT NULL CHECK (birth_y BETWEEN 1900 AND 2100),
+        birth_m INTEGER CHECK (birth_m BETWEEN 1 AND 12),
+        birth_d INTEGER CHECK (birth_d BETWEEN 1 AND 31),
+        birth_hour TEXT NOT NULL DEFAULT '',
+        kind TEXT NOT NULL DEFAULT '년신수' CHECK (kind IN ('년신수', '평생신수')),
+        reading_year INTEGER NOT NULL CHECK (reading_year BETWEEN 1900 AND 2100),
+        result_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        CHECK (leap_month = 0 OR calendar = '음')
+    );
+    CREATE TABLE IF NOT EXISTS living_rite (
+        id INTEGER PRIMARY KEY,
+        household_id INTEGER NOT NULL REFERENCES household(id) ON DELETE CASCADE,
+        member_id INTEGER REFERENCES member(id) ON DELETE SET NULL,
+        registration_id INTEGER REFERENCES registration(id) ON DELETE SET NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('생전예수재', '생전위패')),
+        patron_name TEXT NOT NULL,
+        calendar TEXT NOT NULL CHECK (calendar IN ('양', '음')),
+        leap_month INTEGER NOT NULL DEFAULT 0 CHECK (leap_month IN (0, 1)),
+        rite_y INTEGER NOT NULL CHECK (rite_y BETWEEN 1900 AND 2100),
+        rite_m INTEGER NOT NULL CHECK (rite_m BETWEEN 1 AND 12),
+        rite_d INTEGER NOT NULL CHECK (rite_d BETWEEN 1 AND 31),
+        tablet_text TEXT NOT NULL DEFAULT '',
+        memo TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT '접수' CHECK (status IN ('접수', '취소')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        CHECK (leap_month = 0 OR calendar = '음')
+    );
+    CREATE TABLE IF NOT EXISTS period_close (
+        id INTEGER PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('월', '년')),
+        period TEXT NOT NULL,
+        income INTEGER NOT NULL,
+        expense INTEGER NOT NULL,
+        carry_in INTEGER NOT NULL,
+        carry_out INTEGER NOT NULL,
+        count INTEGER NOT NULL,
+        closed_at TEXT NOT NULL,
+        worker TEXT NOT NULL,
+        reopened_at TEXT,
+        reopen_reason TEXT NOT NULL DEFAULT '',
+        UNIQUE (kind, period)
+    );
+    CREATE TABLE IF NOT EXISTS signer_preset (
+        id INTEGER PRIMARY KEY,
+        report TEXT NOT NULL CHECK (report IN ('계표', '결의서', '총계정원장')),
+        role_label TEXT NOT NULL,
+        name TEXT NOT NULL,
+        ord INTEGER NOT NULL,
+        UNIQUE (report, role_label)
+    );
+    CREATE TABLE IF NOT EXISTS sms_template (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        body TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('SMS', 'MMS')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS member_household ON member(household_id, ord);
     CREATE INDEX IF NOT EXISTS spirit_household ON spirit(household_id, ord);
     CREATE INDEX IF NOT EXISTS registration_household ON registration(household_id);
@@ -380,7 +483,59 @@ def init(conn):
             for table in ("import_match", "import_member_match"):
                 if "applied_hash" not in column_names(conn, table):
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN applied_hash TEXT")
+        migrate_schema7(conn)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+
+# Columns added by schema 7, by table. maintenance.snapshot_structure uses this to judge older files.
+SCHEMA7_COLUMNS = {
+    "registration": (
+        ("term_start", "TEXT"),
+        ("term_end", "TEXT"),
+        ("renewed_from_id", "INTEGER REFERENCES registration(id) ON DELETE SET NULL"),
+    ),
+    "schedule": (
+        ("memorial_plan_id", "INTEGER REFERENCES memorial_plan(id) ON DELETE CASCADE"),
+        ("memorial_seq", "INTEGER CHECK (memorial_seq BETWEEN 1 AND 7)"),
+    ),
+    "receipt": (
+        ("member_id", "INTEGER REFERENCES member(id) ON DELETE SET NULL"),
+        ("donation_class", "TEXT NOT NULL DEFAULT ''"),
+    ),
+    "sms_outbox": (
+        ("source", "TEXT NOT NULL DEFAULT ''"),
+        ("callback", "TEXT NOT NULL DEFAULT ''"),
+        ("template_id", "INTEGER REFERENCES sms_template(id) ON DELETE SET NULL"),
+        ("byte_count", "INTEGER NOT NULL DEFAULT 0 CHECK (byte_count >= 0)"),
+    ),
+}
+SCHEMA7_TABLES = frozenset((
+    "import_row_outcome", "import_change", "arrears_adjustment", "memorial_plan", "sinsu_reading",
+    "living_rite", "period_close", "signer_preset", "sms_template",
+))
+
+
+def migrate_schema7(conn):
+    for table, columns in SCHEMA7_COLUMNS.items():
+        present = column_names(conn, table)
+        for name, definition in columns:
+            if name not in present:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+                if table == "registration" and name == "term_end":
+                    conn.execute("""
+                        UPDATE registration SET
+                            term_start = (SELECT start_on FROM event WHERE event.id = registration.event_id),
+                            term_end = (SELECT end_on FROM event WHERE event.id = registration.event_id)
+                        WHERE term_start IS NULL AND term_end IS NULL
+                    """)
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS registration_renewed_from ON registration(renewed_from_id)")
+    conn.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS schedule_memorial ON schedule(memorial_plan_id, memorial_seq)
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS receipt_member ON receipt(member_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS arrears_registration ON arrears_adjustment(registration_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS living_rite_household ON living_rite(household_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS sinsu_member ON sinsu_reading(member_id)")
 
 
 def check_schema_version(conn):

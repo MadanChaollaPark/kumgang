@@ -43,10 +43,14 @@ def prepare_database(path, reset=False, *, new_user=None, actor_name=None):
 
 
 def initialize_database(path, configured, *, new_user=None, actor_name=None):
+    secret = None
     try:
         descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     except FileExistsError:
         db.private_database_files(path)
+        if new_user:
+            # Authenticate before db.init so a refused account change leaves the file untouched.
+            secret = preauthorize_account_change(path, actor_name)
     else:
         os.close(descriptor)
     with closing(db.connect(path)) as conn:
@@ -57,7 +61,8 @@ def initialize_database(path, configured, *, new_user=None, actor_name=None):
             if new_user and not needs_admin:
                 if not actor_name:
                     raise ValueError("기존 자료에서 계정을 추가하려면 --actor 관리자아이디가 필요합니다.")
-                actor = maintenance.authenticated_admin(conn, actor_name, actor_password())
+                actor = maintenance.authenticated_admin(
+                    conn, actor_name, secret if secret is not None else actor_password())
             if needs_admin:
                 password = configured if configured is not None else secrets.token_urlsafe(12)
                 auth.create_user(conn, "admin", "최초 관리자", auth.ADMIN, password)
@@ -69,6 +74,24 @@ def initialize_database(path, configured, *, new_user=None, actor_name=None):
                 auth.create_user(conn, username, username, role, new_password, actor=actor)
             seed.seed(conn)
         return password if needs_admin else None
+
+
+def preauthorize_account_change(path, actor_name):
+    """Check the acting administrator on a read-only connection. Returns the password or None."""
+    try:
+        with maintenance.open_readonly(path.resolve()) as conn:
+            db.check_schema_version(conn)
+            has_users = conn.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'app_user'").fetchone()
+            if not has_users or conn.execute("SELECT 1 FROM app_user LIMIT 1").fetchone() is None:
+                return None
+            if not actor_name:
+                raise ValueError("기존 자료에서 계정을 추가하려면 --actor 관리자아이디가 필요합니다.")
+            secret = actor_password()
+            maintenance.authenticated_admin(conn, actor_name, secret)
+            return secret
+    except sqlite3.Error as exc:
+        raise ValueError("자료 파일에서 관리자를 확인할 수 없습니다.") from exc
 
 
 def actor_password():
