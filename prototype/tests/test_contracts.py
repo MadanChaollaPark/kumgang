@@ -124,7 +124,7 @@ class SchemaContractTests(unittest.TestCase):
         make_v4_db(path)
         with closing(db.connect(path)) as conn:
             db.init(conn)
-            self.assertEqual(db.check_schema_version(conn), 7)
+            self.assertEqual(db.check_schema_version(conn), db.SCHEMA_VERSION)
             tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
             self.assertTrue(db.SCHEMA7_TABLES <= tables)
             for table, columns in db.SCHEMA7_COLUMNS.items():
@@ -142,9 +142,31 @@ class SchemaContractTests(unittest.TestCase):
             self.assertFalse(tables & db.SCHEMA7_TABLES)
             for table, added in db.SCHEMA7_COLUMNS.items():
                 self.assertFalse({name for name, _ in added} & columns[table], (version, table))
-        tables, columns = maintenance.snapshot_structure(7, required)
+        tables, columns = maintenance.snapshot_structure(db.SCHEMA_VERSION, required)
         self.assertEqual(tables, required.keys())
         self.assertEqual(columns, required)
+
+    def test_schema7_reading_survives_backup_validation_and_upgrade(self):
+        path = self.root / "v7.db"
+        make_v4_db(path)
+        with closing(db.connect(path)) as conn:
+            db.init(conn)
+            conn.execute("DROP TABLE sinsu_submission")
+            conn.execute("ALTER TABLE sinsu_reading DROP COLUMN revision")
+            conn.execute("DROP TRIGGER spirit_memorial_revision_insert")
+            conn.execute("ALTER TABLE spirit DROP COLUMN memorial_revision")
+            conn.execute("PRAGMA user_version = 7")
+            conn.execute("""
+                INSERT INTO sinsu_reading (id, name, calendar, birth_y, reading_year, result_json, created_at, updated_at)
+                VALUES (37, '가상 신수', '양', 1990, 2027, '"가상 내용"', 'created', 'updated')
+            """)
+            original = dict(conn.execute("SELECT * FROM sinsu_reading").fetchone())
+            self.assertEqual(maintenance.validate_snapshot(conn), 7)
+            self.assertEqual(dict(conn.execute("SELECT * FROM sinsu_reading").fetchone()), original)
+            db.init(conn)
+            self.assertEqual(db.check_schema_version(conn), db.SCHEMA_VERSION)
+            self.assertEqual(dict(conn.execute("SELECT * FROM sinsu_reading").fetchone()), {**original, "revision": 1})
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM sinsu_submission").fetchone()[0], 0)
 
     def test_term_columns_backfill_from_event_on_upgrade(self):
         path = self.root / "v4-registration.db"

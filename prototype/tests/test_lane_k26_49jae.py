@@ -1,12 +1,16 @@
 """K26 49재 날짜 계산과 HTTP 업무 흐름."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
+import re
+from threading import Barrier
 import unittest
 from unittest.mock import patch
 
 from test_round3 import FormHTML
 from test_web import WebFixture, auth, db, svc
+from kumgang import maintenance
 from kumgang.domains import jae49
 
 
@@ -51,13 +55,32 @@ class MemorialPlanTests(WebFixture):
         with self.connection() as conn:
             return svc.get_spirit(conn, self.household_id, self.spirit_id)["death_date"]
 
+    def stored_state(self):
+        with self.connection() as conn:
+            spirit = dict(svc.get_spirit(conn, self.household_id, self.spirit_id))
+        return self.state(), spirit, self.lane_audits()
+
     def lane_audits(self):
         with self.connection() as conn:
             self.assertIsNone(auth.verify_audit_chain(conn))
             return conn.execute("SELECT * FROM audit_log WHERE action LIKE 'jae49.%' ORDER BY id").fetchall()
 
     def save(self, day=DEATH_DATE):
-        return self.submit(self.path, {"death_date": day, "confirm": "1"}, "jae49-saved")
+        return self.submit(self.path, self.preview_fields(day), "jae49-saved")
+
+    def post_fields(self, body, path):
+        match = re.search(fr'<form action="{re.escape(path)}" method="post"[^>]*>(.*?)</form>', body, re.S)
+        self.assertIsNotNone(match)
+        return dict(re.findall(r'<input name="([^"]+)" value="([^"]*)" type="hidden">', match[1]))
+
+    def preview_fields(self, day=DEATH_DATE, *, headers=None):
+        status, _, body = self.request(self.path + f"?death_date={day}", headers=headers)
+        self.assertEqual(status, 200)
+        return self.post_fields(body, self.path)
+
+    def cancel_fields(self):
+        body = self.get(self.path, "49재 일정 취소")
+        return self.post_fields(body, self.path + "/delete")
 
     def test_49jae_preview_requires_confirmation_then_saves_seven_linked_schedules(self):
         self.get(self.path, "영가 기록의 별세일 미등록")
@@ -72,7 +95,8 @@ class MemorialPlanTests(WebFixture):
         self.assertEqual(self.lane_audits(), [])
 
         clerk = self.as_user("clerk")
-        status, headers, _ = self.request(self.path, {"death_date": DEATH_DATE, "confirm": "1"}, headers=clerk)
+        fields = self.preview_fields(headers=clerk)
+        status, headers, _ = self.request(self.path, fields, headers=clerk)
         self.assertEqual((status, headers["Location"]), (303, self.path + "?notice=jae49-saved"))
         plan, rows = self.state()
         self.assertEqual((plan["death_date"], plan["rule"], self.spirit_death_date()),
@@ -122,8 +146,8 @@ class MemorialPlanTests(WebFixture):
         self.assertNotIn(DATES[0], self.get(self.path + "/print", REVISED_DATES[0]))
         with self.connection() as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM memorial_plan").fetchone()[0], 1)
-        creation, revision, retry = self.lane_audits()
-        self.assertEqual({row["entity_id"] for row in (creation, revision, retry)}, {first["id"]})
+        creation, revision, same_dates = self.lane_audits()
+        self.assertEqual({row["entity_id"] for row in (creation, revision, same_dates)}, {first["id"]})
         detail = json.loads(revision["detail_json"])
         self.assertEqual((detail["before"]["death_date"], detail["after"]["death_date"]), (DEATH_DATE, REVISED_DATE))
         self.assertFalse(detail["after"]["spirit_death_date_filled"])
@@ -136,12 +160,17 @@ class MemorialPlanTests(WebFixture):
                                       (DATES[0], "가상 독립 49재 일정")).lastrowid
         self.assertEqual(self.request(self.path + "/delete", {})[0], 422)
         self.assertEqual(self.state(), (plan, rows))
-        status, headers, _ = self.request(self.path + "/delete", {"confirm": "1"}, headers=self.as_user("clerk"))
+        clerk = self.as_user("clerk")
+        _, _, body = self.request(self.path, headers=clerk)
+        fields = self.post_fields(body, self.path + "/delete")
+        status, headers, _ = self.request(self.path + "/delete", fields, headers=clerk)
         self.assertEqual((status, headers["Location"]), (303, self.path + "?notice=jae49-deleted"))
         self.assertEqual(self.state(), (None, []))
         self.assertEqual(self.spirit_death_date(), DEATH_DATE)
         self.assertEqual(self.request(self.path + "/print")[0], 404)
-        self.assertEqual(self.request(self.path + "/delete", {"confirm": "1"})[0], 404)
+        status, _, body = self.request(self.path + "/delete", fields, headers=clerk)
+        self.assertEqual(status, 409)
+        self.assertIn("저장된 49재 일정이 없습니다.", body)
         self.get(self.path, "저장된 49재 일정이 없습니다.")
         with self.connection() as conn:
             self.assertEqual(svc.get_schedule(conn, standalone)["title"], "가상 독립 49재 일정")
@@ -182,7 +211,7 @@ class MemorialPlanTests(WebFixture):
 
     def test_49jae_rolls_back_create_revision_and_cancel_if_audit_fails(self):
         def check_failure(path, fields):
-            before = (self.state(), self.spirit_death_date(), self.lane_audits())
+            before = self.stored_state()
             original_audit = auth.audit
 
             def fail_after_audit(conn, actor, action, *args):
@@ -194,14 +223,124 @@ class MemorialPlanTests(WebFixture):
                 status, _, body = self.request(path, fields)
             self.assertEqual(status, 422)
             self.assertIn("가상 49재 저장 오류", body)
-            self.assertEqual((self.state(), self.spirit_death_date(),
-                              [dict(row) for row in self.lane_audits()]),
-                             (before[0], before[1], [dict(row) for row in before[2]]))
+            self.assertEqual(self.stored_state(), before)
 
-        check_failure(self.path, {"death_date": DEATH_DATE, "confirm": "1"})
+        check_failure(self.path, self.preview_fields())
         self.save()
-        check_failure(self.path, {"death_date": REVISED_DATE, "confirm": "1"})
-        check_failure(self.path + "/delete", {"confirm": "1"})
+        check_failure(self.path, self.preview_fields(REVISED_DATE))
+        check_failure(self.path + "/delete", self.cancel_fields())
+
+    def test_49jae_stale_save_and_cancel_show_current_plan_and_preserve_draft(self):
+        self.save()
+        stale_save = self.preview_fields("2027-12-30")
+        stale_cancel = self.cancel_fields()
+        self.save(REVISED_DATE)
+        before = self.stored_state()
+
+        status, _, body = self.request(self.path, stale_save)
+        self.assertEqual(status, 409)
+        for text in (jae49.CONFLICT, "저장된 확정 일정", *REVISED_DATES, "저장 전 일정 미리보기",
+                     "미리보기 기준 별세일 2027-12-30", "2028-02-16"):
+            self.assertIn(text, body)
+        refreshed = self.post_fields(body, self.path)
+        self.assertEqual(refreshed["death_date"], stale_save["death_date"])
+        self.assertNotEqual(refreshed["review_token"], stale_save["review_token"])
+        status, _, body = self.request(self.path + "/delete", stale_cancel)
+        self.assertEqual(status, 409)
+        self.assertIn(jae49.CONFLICT, body)
+        for day in REVISED_DATES:
+            self.assertIn(day, body)
+        self.assertEqual(self.stored_state(), before)
+
+        self.submit(self.path, refreshed, "jae49-saved")
+        before_replay = self.stored_state()
+        self.assertEqual(self.request(self.path, refreshed)[0], 409)
+        self.assertEqual(self.stored_state(), before_replay)
+
+    def test_49jae_rejects_forms_after_plan_values_or_identity_cycle_back(self):
+        with self.connection() as conn:
+            svc.save_spirit(conn, self.household_id, self.spirit_id, death_date=DEATH_DATE)
+        absent = self.preview_fields()
+        self.save()
+        first, _ = self.state()
+        stale_save = self.preview_fields(REVISED_DATE)
+        stale_cancel = self.cancel_fields()
+
+        self.save(REVISED_DATE)
+        self.save()
+        after_value_cycle = self.stored_state()
+        self.assertEqual(self.request(self.path, stale_save)[0], 409)
+        self.assertEqual(self.request(self.path + "/delete", stale_cancel)[0], 409)
+        self.assertEqual(self.stored_state(), after_value_cycle)
+
+        applied_cancel = self.cancel_fields()
+        self.submit(self.path + "/delete", applied_cancel, "jae49-deleted")
+        after_cancel = self.stored_state()
+        status, _, body = self.request(self.path, absent)
+        self.assertEqual(status, 409)
+        self.assertIn("저장된 49재 일정이 없습니다.", body)
+        self.assertEqual(self.stored_state(), after_cancel)
+
+        self.save()
+        after_recreate = self.stored_state()
+        recreated, rows = after_recreate[0]
+        self.assertEqual(recreated["id"], first["id"])
+        self.assertEqual(len(rows), 7)
+        self.assertEqual(self.request(self.path, stale_save)[0], 409)
+        self.assertEqual(self.request(self.path + "/delete", applied_cancel)[0], 409)
+        self.assertEqual(self.stored_state(), after_recreate)
+
+    def test_49jae_concurrent_first_saves_allow_one_write(self):
+        clerk = self.as_user("clerk")
+        drafts = ((self.preview_fields(), None), (self.preview_fields(REVISED_DATE, headers=clerk), clerk))
+        start = Barrier(2, timeout=5)
+
+        def submit(draft):
+            fields, headers = draft
+            start.wait()
+            return self.request(self.path, fields, headers=headers)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(submit, drafts))
+        self.assertEqual(sorted(result[0] for result in results), [303, 409])
+        winner = next(fields["death_date"] for (fields, _), result in zip(drafts, results) if result[0] == 303)
+        plan, rows = self.state()
+        self.assertEqual(plan["death_date"], winner)
+        self.assertEqual(self.spirit_death_date(), winner)
+        self.assertEqual(tuple(r["date"] for r in rows), jae49.memorial_dates(winner))
+        self.assertEqual(len(self.lane_audits()), 1)
+
+    def test_49jae_rejects_confirmation_without_the_reviewed_action_and_date(self):
+        self.save()
+        draft = self.preview_fields(REVISED_DATE)
+        cancel = self.cancel_fields()
+        before = self.stored_state()
+        for path, fields in ((self.path, {"confirm": "1", "death_date": REVISED_DATE}),
+                             (self.path, {**draft, "death_date": DEATH_DATE}),
+                             (self.path, {**cancel, "death_date": REVISED_DATE}),
+                             (self.path + "/delete", draft),
+                             (self.path + "/delete", {"confirm": "1", "review_token": "가상"})):
+            self.assertEqual(self.request(path, fields)[0], 409)
+        self.assertEqual(self.stored_state(), before)
+
+    def test_49jae_upgrade_preserves_schema7_plans_and_schedules(self):
+        self.save()
+        prior = self.state()
+        with self.connection() as conn:
+            conn.execute("DROP TRIGGER spirit_memorial_revision_insert")
+            conn.execute("ALTER TABLE spirit DROP COLUMN memorial_revision")
+            conn.execute("PRAGMA user_version = 7")
+            self.assertEqual(maintenance.validate_snapshot(conn), 7)
+            db.init(conn)
+            revision = svc.get_spirit(conn, self.household_id, self.spirit_id)["memorial_revision"]
+            self.assertTrue(revision)
+            db.init(conn)
+            self.assertEqual(svc.get_spirit(conn, self.household_id, self.spirit_id)["memorial_revision"], revision)
+        self.assertEqual(self.state(), prior)
+        self.save(REVISED_DATE)
+        updated, rows = self.state()
+        self.assertEqual(updated["id"], prior[0]["id"])
+        self.assertEqual([r["id"] for r in rows], [r["id"] for r in prior[1]])
 
     def test_49jae_viewer_reads_and_linked_rows_reject_individual_changes(self):
         self.assertEqual(self.request(self.path, anonymous=True)[0], 303)

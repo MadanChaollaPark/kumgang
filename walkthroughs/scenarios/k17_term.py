@@ -1,4 +1,4 @@
-"""종무원이 등접수 기간을 연장하고 일부 입금 후 미수를 0원 처리한다."""
+"""종무원이 갱신된 등접수 연장 내용을 확인하고 일부 입금 후 미수를 0원 처리한다."""
 
 import re
 from secrets import token_urlsafe
@@ -6,6 +6,7 @@ from secrets import token_urlsafe
 
 CONFIRM = "새 기간과 동참금을 확인했습니다"
 REASON = "가상 미수 정리"
+DRAFT_REASON = "가상 다른 탭의 수정 초안"
 CAPTURES = ("k17_extended.png", "k17_adjusted.png")
 LABELS = (
     ("{prior}", "기간 연장", "link"),
@@ -40,6 +41,22 @@ def sign_in_as_clerk(page, expect, ctx):
     ctx.login(login_name, password)
 
 
+def change_event_amount(page, expect, ctx):
+    admin = page.context.browser.new_page(base_url=ctx.base_url)
+    try:
+        admin.goto("/login")
+        admin.get_by_label("아이디", exact=True).fill("admin")
+        admin.get_by_label("비밀번호", exact=True).fill(ctx.admin_password)
+        admin.get_by_role("button", name="로그인", exact=True).click()
+        admin.goto("/events?year=2026")
+        admin.get_by_role("link", name="대웅전 인등", exact=True).click()
+        admin.get_by_label("금액 (원)", exact=True).fill("150000")
+        admin.get_by_role("button", name="저장", exact=True).click()
+        expect(admin.get_by_role("status")).to_have_text("행사를 저장했습니다.")
+    finally:
+        admin.close()
+
+
 def renew_and_adjust(page, expect, screenshots, ctx):
     sign_in_as_clerk(page, expect, ctx)
     name = "가상연장연화"
@@ -66,12 +83,23 @@ def renew_and_adjust(page, expect, screenshots, ctx):
     page.once("dialog", lambda dialog: dialog.dismiss())
     save.click()
     expect(save).to_be_visible()
+
+    change_event_amount(page, expect, ctx)
+    page.once("dialog", lambda dialog: dialog.accept())
+    with page.expect_response(lambda response: response.url.endswith("/extend")
+                              and response.request.method == "POST") as stale:
+        save.click()
+    assert stale.value.status == 409
+    expect(page.get_by_role("alert")).to_contain_text("새 미리보기를 확인해 주세요.")
+    expect(page.get_by_role("cell", name="150,000원", exact=True)).to_be_visible()
+    expect(confirmation).not_to_be_checked()
+    confirmation.check()
     page.once("dialog", lambda dialog: dialog.accept())
     save.click()
     expect(page.get_by_role("status")).to_have_text("기간을 연장하고 새 동참금을 등록했습니다.")
     expect(page.get_by_role("cell", name="2027-01-01 ~ 2027-12-31", exact=True)).to_be_visible()
     expect(page.get_by_role("cell", name="2번 · 대웅전 A열 02", exact=True)).to_be_visible()
-    expect(page.get_by_role("definition")).to_have_text(["100,000원", "0원", "100,000원"])
+    expect(page.get_by_role("definition")).to_have_text(["150,000원", "0원", "150,000원"])
     expect(page.get_by_role("link", name=re.compile(r"^이전 접수 [0-9]+번 보기$"))).to_have_attribute("href", prior)
     page.screenshot(path=screenshots / CAPTURES[0], full_page=True)
 
@@ -82,14 +110,41 @@ def renew_and_adjust(page, expect, screenshots, ctx):
     page.get_by_role("button", name="입금 저장", exact=True).click()
     expect(page.get_by_role("status")).to_have_text("입금을 기록했습니다.")
     page.get_by_role("link", name="미수 정정", exact=True).click()
-    page.get_by_label("처리 방법", exact=True).select_option("0원")
-    page.get_by_label("정정 사유", exact=True).fill(REASON)
-    page.once("dialog", lambda dialog: dialog.accept())
-    page.get_by_role("button", name="미수 정정 저장", exact=True).click()
+    stale_tab = page.context.browser.new_page(base_url=ctx.base_url, storage_state=page.context.storage_state())
+    try:
+        stale_tab.goto(page.url)
+        stale_tab.get_by_label("동참금 (원)", exact=True).fill("75000")
+        stale_tab.get_by_label("정정 사유", exact=True).fill(DRAFT_REASON)
+        page.get_by_label("처리 방법", exact=True).select_option("0원")
+        page.get_by_label("정정 사유", exact=True).fill(REASON)
+        page.once("dialog", lambda dialog: dialog.accept())
+        with page.expect_response(lambda response: response.url.endswith("/adjust")
+                                  and response.request.method == "POST") as waiver:
+            page.get_by_role("button", name="미수 정정 저장", exact=True).click()
+        assert waiver.value.status == 303
+        request = waiver.value.request
+        replay = page.request.post(request.url, data=request.post_data,
+                                   headers={"Content-Type": "application/x-www-form-urlencoded"})
+        assert replay.status == 200
+        assert "미수 금액을 정정했습니다." in replay.text()
+
+        stale_tab.once("dialog", lambda dialog: dialog.accept())
+        with stale_tab.expect_response(lambda response: response.url.endswith("/adjust")
+                                       and response.request.method == "POST") as stale:
+            stale_tab.get_by_role("button", name="미수 정정 저장", exact=True).click()
+        assert stale.value.status == 409
+        expect(stale_tab.get_by_role("alert")).to_contain_text("현재 금액과 정정 내용을 다시 확인해 주세요.")
+        expect(stale_tab.get_by_label("동참금 (원)", exact=True)).to_have_value("75000")
+        expect(stale_tab.get_by_label("정정 사유", exact=True)).to_have_value(DRAFT_REASON)
+        expect(stale_tab.get_by_role("definition")).to_have_text(["30,000원", "30,000원", "0원"])
+    finally:
+        stale_tab.close()
+    page.reload()
     expect(page.get_by_role("status")).to_have_text("미수 금액을 정정했습니다.")
     expect(page.get_by_role("definition")).to_have_text(["30,000원", "30,000원", "0원"])
     row = page.get_by_role("row").filter(has=page.get_by_role("cell", name=REASON, exact=True))
-    for value in ("0원 처리", "100,000원", "30,000원", REASON):
+    expect(row).to_have_count(1)
+    for value in ("0원 처리", "150,000원", "30,000원", REASON):
         expect(row.get_by_role("cell", name=value, exact=True)).to_be_visible()
     page.screenshot(path=screenshots / CAPTURES[1], full_page=True)
 

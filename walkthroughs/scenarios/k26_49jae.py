@@ -36,9 +36,17 @@ def memorial_journey(page, expect, screenshots, ctx):
     def menu(text):
         page.get_by_role("navigation", name="업무 메뉴").get_by_text(text, exact=True).click()
 
-    def confirm(button, accept=True):
-        page.once("dialog", lambda dialog: dialog.accept() if accept else dialog.dismiss())
-        role("button", button).click()
+    def confirm(button, accept=True, *, tab=None):
+        tab = tab or page
+        tab.once("dialog", lambda dialog: dialog.accept() if accept else dialog.dismiss())
+        tab.get_by_role("button", name=button, exact=True).click()
+
+    def conflict(tab, button):
+        with tab.expect_response(lambda response: response.request.method == "POST") as submitted:
+            confirm(button, tab=tab)
+        assert submitted.value.status == 409
+        expect(tab.get_by_role("alert")).to_contain_text("현재 일정을 확인한 뒤 다시 진행해 주세요.")
+        expect(tab.get_by_role("heading", name="저장된 확정 일정", exact=True)).to_be_visible()
 
     clerk = "k26-clerk"
     clerk_name = "가상 49재 종무원"
@@ -80,6 +88,13 @@ def memorial_journey(page, expect, screenshots, ctx):
     expect(role("heading", "저장 전 일정 미리보기")).to_be_visible()
     expect(role("cell", "2028-01-01")).to_be_visible()
     expect(role("cell", "2028-02-12")).to_be_visible()
+    plan_url = page.url
+    stale_save = page.context.new_page()
+    stale_save.goto(plan_url)
+    stale_death = stale_save.get_by_label("별세일 (양력)", exact=True)
+    stale_death.fill("2027-12-30")
+    stale_death.press("Enter")
+    expect(stale_save.get_by_role("heading", name="저장 전 일정 미리보기")).to_be_visible()
     confirm("확정 저장", accept=False)
     expect(role("heading", "저장 전 일정 미리보기")).to_be_visible()
     expect(role("heading", "저장된 확정 일정")).to_have_count(0)
@@ -87,6 +102,14 @@ def memorial_journey(page, expect, screenshots, ctx):
     expect(page.get_by_role("status")).to_have_text("49재 일정을 저장했습니다.")
     expect(role("heading", "저장된 확정 일정")).to_be_visible()
     expect(role("heading", "저장 전 일정 미리보기")).to_have_count(0)
+    conflict(stale_save, "확정 저장")
+    expect(stale_death).to_have_value("2027-12-30")
+    expect(stale_save.get_by_role("cell", name="2028-01-01", exact=True)).to_be_visible()
+    expect(stale_save.get_by_role("cell", name="2028-02-16", exact=True)).to_be_visible()
+    stale_death.press("Enter")
+    expect(stale_save.get_by_role("heading", name="저장 전 일정 미리보기")).to_be_visible()
+    stale_cancel = page.context.new_page()
+    stale_cancel.goto(plan_url)
 
     first_title, last_title = spirit + " 영가 초재", spirit + " 영가 칠칠재(49재)"
     role("link", "일정관리에서 보기").click()
@@ -106,6 +129,13 @@ def memorial_journey(page, expect, screenshots, ctx):
     expect(page.get_by_role("status")).to_have_text("49재 일정을 저장했습니다.")
     expect(role("cell", "2028-01-01")).to_have_count(0)
     expect(death).to_have_value(revision)
+    conflict(stale_save, "확정 저장")
+    expect(stale_death).to_have_value("2027-12-30")
+    conflict(stale_cancel, "49재 일정 취소")
+    for tab in (stale_save, stale_cancel):
+        for day in revised_dates:
+            expect(tab.get_by_role("cell", name=day, exact=True)).to_be_visible()
+        tab.close()
 
     role("link", "인쇄 미리보기").click()
     expect(role("heading", "49재 일정표 미리보기")).to_be_visible()

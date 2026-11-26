@@ -507,7 +507,8 @@ def run_scenario(scenario, screenshots, base_url, admin_password, viewer_passwor
                 raise EnvironmentUnavailable("이 실행 환경에서 Chromium을 시작할 수 없습니다.") from exc
             raise
         try:
-            page = browser.new_page(base_url=base_url, viewport={"width": 1440, "height": 1000}, locale="ko-KR")
+            context = browser.new_context(base_url=base_url, viewport={"width": 1440, "height": 1000}, locale="ko-KR")
+            page = context.new_page()
             page.set_default_timeout(10000)
             if scenario is permissions_audit:
                 scenario(page, expect, screenshots, admin_password, viewer_password)

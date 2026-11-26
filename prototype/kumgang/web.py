@@ -224,6 +224,7 @@ class Page:
         self.session_token = ""
         self.set_cookie = None
         self.write_record = None
+        self.replayed = False
         self.attachment = None
 
     def content(self, title, body, *, actions="", back=None, status=200, print_view=False):
@@ -288,6 +289,11 @@ class Page:
 
     def redirect(self, path, notice=None, **params):
         return HTTPStatus.SEE_OTHER, url(path, notice=notice, **params)
+
+    def replay_redirect(self, path, notice=None):
+        """Return the result of an already committed POST without auditing another write."""
+        self.replayed = True
+        return self.redirect(path, notice)
 
     def attempt(self, action):
         try:
@@ -1681,7 +1687,12 @@ class Page:
                         + form("/admin/import", upload + buttons(button("검토 시작", class_="primary")),
                                enctype="multipart/form-data", class_="stack-form") + exports)
             return self.content("자료 가져오기", panel("신도 자료", contents))
-        stage = svc.choice(self.fields.get("stage"), "가져오기 단계", ("upload", "review", "commit"))
+        retry_row = svc.number(self.fields.get("retry_row"), "다시 검토할 행 번호", 2, transfer.MAX_ROWS + 1,
+                               optional=True)
+        stage = self.fields.get("stage")
+        starting_retry = stage is None and retry_row is not None
+        if not starting_retry:
+            stage = svc.choice(stage, "가져오기 단계", ("upload", "review", "commit"))
         filename = self.fields.get("filename", "")
         if stage == "upload":
             data = self.fields["file"]
@@ -1693,37 +1704,43 @@ class Page:
             except (Base64Error, UnicodeError) as exc:
                 raise svc.RuleError("가져올 파일을 다시 선택해 주세요.") from exc
             filename = "members" + extension
-        choices = transfer.cli_choices([
+        choices = {} if starting_retry else transfer.cli_choices([
             f"{name.removeprefix('choice_')}={value}" for name, value in self.fields.items()
             if name.startswith("choice_") and value
         ])
-        if stage == "commit":
-            try:
+        try:
+            if stage == "commit":
                 result = transfer.commit_import(self.conn, filename, data, choices, self.user,
-                                                self.fields.get("review_token", ""))
-            except transfer.StaleReview as exc:
-                self.error = str(exc)
-                review = transfer.dry_run(self.conn, filename, data)
-                return self.render_import_review(review, extension, data, {}, status=409)
-            return self.render_import_result(result, exports)
-        review = transfer.dry_run(self.conn, filename, data, choices)
+                                                self.fields.get("review_token", ""), retry_row=retry_row)
+                return self.render_import_result(result, exports)
+            review = transfer.dry_run(self.conn, filename, data, choices, retry_row=retry_row)
+        except transfer.StaleReview as exc:
+            self.error = str(exc)
+            review = transfer.dry_run(self.conn, filename, data, retry_row=retry_row)
+            return self.render_import_review(review, extension, data, {}, status=409)
         return self.render_import_review(review, extension, data, choices)
 
     def render_import_review(self, review, extension, data, choices, *, status=200):
         pending = {group.number: group for group in review.groups if group.candidates}
         families = {number: candidate for group in review.groups for number, candidate in group.family_candidates.items()}
-        heads = {row.number: row.head for group in review.groups for row in group.rows}
+        heads = {row.number: group.target["head_name"] if review.retry_row is not None else row.head
+                 for group in review.groups for row in group.rows}
         differences = {}
         for group in review.groups:
             for number, label, previous, incoming in group.differences():
                 differences.setdefault(number, []).append((h(label), h(previous), h(incoming)))
         rows = []
+        can_retry = False
         for number, state, message in review.results:
             controls = ""
-            if state == transfer.AMBIGUOUS and number in families:
-                candidate = families[number]
-                options = (("", "선택하세요"), (candidate["id"], f'기존 가족 #{candidate["id"]} 갱신'),
-                           ("new", "새 가족으로 추가"), ("skip", "건너뛰기"))
+            if state == transfer.AMBIGUOUS and (number in families or number == review.retry_row):
+                candidate = families.get(number)
+                options = [("", "선택하세요")]
+                if candidate:
+                    options.append((candidate["id"], f'기존 가족 #{candidate["id"]} 갱신'))
+                options.append(("new", "새 가족으로 추가"))
+                if review.retry_row is None:
+                    options.append(("skip", "건너뛰기"))
                 controls = field(f"{number}행 가족 처리", select_box, f"choice_family_{number}", options, required=True)
             elif state == transfer.AMBIGUOUS:
                 group = pending[number]
@@ -1733,21 +1750,30 @@ class Page:
                                for item in group.candidates)
                 options.extend((("new", "새 세대로 추가" if numbered else "새 세대"), ("skip", "건너뛰기")))
                 controls = field(f"{number}행 처리", select_box, f"choice_{number}", options, required=True)
-            changes = differences.get(number) if state in (transfer.UPDATE, transfer.AMBIGUOUS) else None
+            elif (state, message) == transfer.REPLAYED_FAMILY_SKIP:
+                can_retry = True
+                controls = button(f"{number}행 가족 다시 검토", name="retry_row", value=number,
+                                  class_="secondary", formnovalidate=True)
+            preview_changes = state in (transfer.UPDATE, transfer.AMBIGUOUS) or review.retry_row is not None
+            changes = differences.get(number) if preview_changes else None
             comparison = table(("항목", "현재 값", "가져올 값"), changes) if changes else ""
             rows.append((h(number), h(heads.get(number, "—")), h(state), h(message or "—"), comparison, controls))
         counts = table(tuple(review.counts), [tuple(h(count) for count in review.counts.values())])
         details = table(("행", "대주", "처리 결과", "축원번호 또는 안내", "변경 항목", "선택"), rows)
+        action = ""
         payload = hidden("payload", urlsafe_b64encode(data).decode("ascii")) + hidden("extension", extension)
+        if review.retry_row is not None:
+            payload += hidden("retry_row", review.retry_row)
         selected = "".join(hidden(f"choice_{number}", value) for number, value in choices.items())
         if review.ready:
             token = transfer.review_token(self.conn, review, choices, self.user)
-            details = form("/admin/import", details + payload + selected + hidden("stage", "commit")
-                           + hidden("review_token", token) + buttons(button("확정", class_="primary")))
+            action = hidden("review_token", token) + buttons(button("확정", name="stage", value="commit", class_="primary"))
         elif review.counts[transfer.AMBIGUOUS] and not review.counts[transfer.ERROR]:
-            details = form("/admin/import", details + payload + selected + hidden("stage", "review")
-                           + buttons(button("선택 검토", class_="primary")))
-        body = panel("검토 집계", counts) + panel("행별 검토", details)
+            action = buttons(button("선택 검토", name="stage", value="review", class_="primary"))
+        if action or can_retry:
+            details = form("/admin/import", details + payload + selected + action)
+        heading = "행별 검토" if review.retry_row is None else f"{review.retry_row}행 가족만 검토"
+        body = panel("검토 집계", counts) + panel(heading, details)
         return self.content("자료 가져오기 검토", body, status=status, back="/admin/import")
 
     def render_import_result(self, result, exports):
@@ -2138,7 +2164,7 @@ class Handler(BaseHTTPRequestHandler):
             error, page.error = form_error
             return page.content("요청 확인", "", status=error)
         status, body = self.route(page, name, args)
-        if self.command == "POST" and status == HTTPStatus.SEE_OTHER and name in (
+        if self.command == "POST" and status == HTTPStatus.SEE_OTHER and not page.replayed and name in (
                 *auth.CLERK_POST, *auth.ADMIN_POST, *auth.DOMAIN_POST):
             entity, entity_id, detail = page.write_record
             auth.audit(page.conn, page.user, name, entity, entity_id, {"route": name, **detail})

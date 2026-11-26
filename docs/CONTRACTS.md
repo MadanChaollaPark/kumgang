@@ -6,23 +6,23 @@ Planner-owned. Builders read this file and implement inside their own lane paths
 
 | Area | Files |
 | --- | --- |
-| Schema and migrations | `prototype/kumgang/db.py` (schema 7: `SCHEMA7_TABLES`, `SCHEMA7_COLUMNS`, `migrate_schema7`), `prototype/kumgang/maintenance.py` (version-aware backup/restore), `prototype/kumgang/seed.py`, `prototype/tests/fixtures/` |
+| Schema and migrations | `prototype/kumgang/db.py` (`SCHEMA7_TABLES`, `SCHEMA7_COLUMNS`, `migrate_schema7`, `SCHEMA8_COLUMNS`, `migrate_schema8`), `prototype/kumgang/maintenance.py` (version-aware backup/restore), `prototype/kumgang/seed.py`, `prototype/tests/fixtures/` |
 | Sign-in, roles, audit | `prototype/kumgang/auth.py`, `prototype/run.py` |
 | Routing, menus, app shell, print shell | `prototype/kumgang/web.py`, `prototype/kumgang/domains/__init__.py`, `prototype/kumgang/static/` |
 | Core services | `prototype/kumgang/services.py` (lanes call its functions and must not change them) |
 | Test and walkthrough discovery, release | `prototype/run_tests.sh`, `prototype/tests/check_evidence.py`, `prototype/tests/test_contracts.py`, all existing `prototype/tests/test_*.py`, `prototype/tests/coverage_target.md`, `walkthroughs/run.sh`, `walkthroughs/run_walkthroughs.py`, `walkthroughs/REPORT.md`, `walkthroughs/output.log`, `walkthroughs/screenshots/`, `tools/` |
 | Shared documents | `PARITY_MATRIX.md`, `README.md`, `prototype/README.md`, `docs/*.md` (this file, guides, evidence index, questions, migration note, benchmark), `docs/evidence/` |
 
-## Schema 7
+## Schema 8
 
-`SCHEMA_VERSION = 7`. `db.init` upgrades schema 4–6 files in place. Older files restore and back up through `maintenance.snapshot_structure`, which does not require schema 7 parts from schema 4–6 files. A destination file newer than the app is refused before any change (`test_restore_refuses_newer_schema_destination_without_changes`).
+`SCHEMA_VERSION = 8`. `db.init` upgrades schema 4–7 files in place. `maintenance.snapshot_structure` checks backup files against the tables and columns required by their recorded schema version. A destination file newer than the app is refused before any change (`test_restore_refuses_newer_schema_destination_without_changes`).
 
 | Lane | Tables and columns it writes |
 | --- | --- |
 | FOUNDATION import | `import_row_outcome(file_sha256, row_number, outcome '건너뛰기'/'반영', applied_hash)`, `import_change(audit_id → audit_log, entity, entity_id, fields_json)` |
 | K17 | `registration.term_start`, `registration.term_end` (NULL means the event's `start_on`/`end_on`; upgrades backfill them), `registration.renewed_from_id` (unique), `arrears_adjustment(registration_id, kind '수정'/'0원'/'취소', before_pledged, after_pledged, reason, actor_id, created_at)` |
-| K26 | `memorial_plan(spirit_id unique, death_date, rule, created_at, updated_at)`, `schedule.memorial_plan_id`, `schedule.memorial_seq` 1–7 (unique per plan) |
-| K11 | `sinsu_reading(household_id, member_id, name, gender, calendar, leap_month, birth_y/m/d, birth_hour, kind '년신수'/'평생신수', reading_year, result_json, created_at, updated_at)` |
+| K26 | `memorial_plan(spirit_id unique, death_date, rule, created_at, updated_at)`, `schedule.memorial_plan_id`, `schedule.memorial_seq` 1–7 (unique per plan), `spirit.memorial_revision` (changes on save and cancellation) |
+| K11 | `sinsu_reading(household_id, member_id, name, gender, calendar, leap_month, birth_y/m/d, birth_hour, kind '년신수'/'평생신수', reading_year, result_json, revision, created_at, updated_at)`, `sinsu_submission(nonce, request_digest, reading_id)` |
 | K18 | `living_rite(household_id, member_id, registration_id, kind '생전예수재'/'생전위패', patron_name, calendar, leap_month, rite_y/m/d, tablet_text, memo, status '접수'/'취소', created_at, updated_at)` |
 | K21 | `receipt.member_id`, `receipt.donation_class` (receipt numbering and items stay in `services.issue_receipt`) |
 | K24 | `period_close(kind '월'/'년', period 'YYYY-MM'/'YYYY', income, expense, carry_in, carry_out, count, closed_at, worker, reopened_at, reopen_reason)` unique per kind and period; `signer_preset(report '계표'/'결의서'/'총계정원장', role_label, name, ord)` |

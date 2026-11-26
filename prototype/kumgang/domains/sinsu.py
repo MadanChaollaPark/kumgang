@@ -1,6 +1,9 @@
 """K11 staff-authored reading records and their print previews."""
 
+import hmac
 import json
+import re
+import secrets
 from datetime import date
 
 from .. import auth, db
@@ -13,6 +16,7 @@ ANNUAL, LIFETIME = KINDS = ("년신수", "평생신수")
 CALENDARS = {"양": "양력", "음": "음력"}
 BIRTH_PARTS = ("birth_y", "birth_m", "birth_d")
 AUDIT_VALUES = ("kind", "reading_year")
+ENTRY_FIELDS = ("kind", "reading_year", "gender", "leap_month", *BIRTH_PARTS, "birth_hour", "text")
 TEXT_LIMIT = 2000
 REFERENCE_VERSION = 1
 ZODIAC = ("쥐", "소", "호랑이", "토끼", "용", "뱀", "말", "양", "원숭이", "닭", "개", "돼지")
@@ -25,9 +29,9 @@ SAMJAE_START = {
 SAMJAE_PHASES = ("들삼재", "누울삼재", "날삼재")
 
 
-def get_reading(conn, reading_id):
+def get_reading(conn, reading_id, *, required=True):
     row = conn.execute("SELECT * FROM sinsu_reading WHERE id = ?", (reading_id,)).fetchone()
-    if row is None:
+    if row is None and required:
         raise svc.NotFound("신수 자료를 찾을 수 없습니다.")
     return row
 
@@ -43,6 +47,28 @@ def reading_result(row):
 def reading_text(result):
     text = result.get("text")
     return text if isinstance(text, str) else ""
+
+
+def reading_revision(row):
+    return f'{row["id"]}:{row["revision"]}'
+
+
+def submission_signature(page, member_id, nonce):
+    return db.signed_review(page.conn, "sinsu.new", [page.user["id"], member_id, nonce])
+
+
+def submission_key(page, member_id):
+    nonce = secrets.token_hex(16)
+    return nonce + "." + submission_signature(page, member_id, nonce)
+
+
+def submitted_key(page, member_id):
+    key = page.fields.get("submission_key", "")
+    if re.fullmatch(r"[0-9a-f]{32}\.[0-9a-f]{64}", key):
+        nonce, signature = key.split(".")
+        if hmac.compare_digest(signature, submission_signature(page, member_id, nonce)):
+            return key, nonce
+    return "", ""
 
 
 def year_reference(values):
@@ -146,7 +172,7 @@ def audit_links(row):
             if row[column] is not None}
 
 
-def save_reading(page, prior, values):
+def save_reading(page, prior, values, *, submission=None):
     if prior is None:
         # Keep deleted reading links from resolving to newly created records.
         reading_id = page.conn.execute("""
@@ -157,12 +183,15 @@ def save_reading(page, prior, values):
                 :household_id, :member_id, :name, :gender, :calendar, :leap_month, :birth_y, :birth_m, :birth_d,
                 :birth_hour, :kind, :reading_year, :result_json, :updated_at, :updated_at)
         """, values).lastrowid
+        page.conn.execute("INSERT INTO sinsu_submission (nonce, request_digest, reading_id) VALUES (?, ?, ?)",
+                          (*submission, reading_id))
     else:
         reading_id = prior["id"]
         page.conn.execute("""
             UPDATE sinsu_reading SET gender = :gender, leap_month = :leap_month, birth_y = :birth_y,
                 birth_m = :birth_m, birth_d = :birth_d, birth_hour = :birth_hour, kind = :kind,
-                reading_year = :reading_year, result_json = :result_json, updated_at = :updated_at
+                reading_year = :reading_year, result_json = :result_json, updated_at = :updated_at,
+                revision = revision + 1
             WHERE id = :id
         """, {**values, "id": reading_id})
     saved = get_reading(page.conn, reading_id)
@@ -198,61 +227,134 @@ def editor_controls(source, values, can_edit):
                             hint="담당자가 작성한 내용을 입력해 주세요." if can_edit else "")
 
 
-def editor(page, reading_id=None):
+def render_editor(page, path, source, values, *, prior=None, key="", comparison="", status=None):
     role = page.user["role"]
     can_edit = role in auth.ROLE_POLICY[("sinsu.editor", "POST")]
-    prior = get_reading(page.conn, reading_id) if reading_id is not None else None
-    if prior is None:
-        member = page.query.get("member")
-        if not member:
-            if page.fields is not None:
-                raise svc.RuleError("축원에서 대상 가족을 선택해 주세요.")
-            return page.content("신수 입력", panel("대상 가족 선택", link("축원에서 대상 선택", "/chukwon",
-                                class_="button primary")), back="/sinsu")
-        member_id = svc.record_id(member, "대상 가족")
-        source = page.conn.execute("SELECT * FROM member WHERE id = ?", (member_id,)).fetchone()
-        if source is None:
-            raise svc.NotFound("대상 가족을 찾을 수 없습니다.")
-        path = url("/sinsu/new", member=member_id)
-        values = dict(kind=ANNUAL, reading_year=db.today().year, gender="", leap_month="", text="")
-    else:
-        source = prior
-        path = f"/sinsu/{reading_id}"
-        result = reading_result(prior)
-        values = {**dict(prior), "text": reading_text(result)}
-
-    if page.fields is not None:
-        values.update(page.fields)
-        saved = page.attempt(lambda: validated_values(page.fields, source, prior))
-        if saved is not None:
-            return save_reading(page, prior, saved)
-
-    if prior is not None and page.fields is None:
-        reference = saved_reference(prior, result)
+    if prior is not None and (page.fields is None or page.path.endswith("/delete")):
+        reference = saved_reference(prior, reading_result(prior))
     else:
         reference = year_reference({**values, "calendar": source["calendar"], **{
             key: source[key] if source[key] is not None else values.get(key) for key in BIRTH_PARTS
         }})
     controls = editor_controls(source, values, can_edit) + reference_section(reference)
-    body = form(path, controls + buttons(button("저장", class_="primary")), class_="form-grid") if can_edit else (
-        f'<div class="form-grid">{controls}</div>')
+    revision = hidden("revision", reading_revision(prior)) if prior is not None else ""
+    if can_edit:
+        protection = revision if prior is not None else hidden("submission_key", key)
+        submit = "비교 후 다시 저장" if comparison else "저장"
+        body = form(path, protection + controls + buttons(button(submit, class_="primary")), class_="form-grid")
+    else:
+        body = f'<div class="form-grid">{controls}</div>'
     actions = ""
     if prior is not None:
         actions = link("인쇄 미리보기", path + "/print", class_="button secondary")
-        if role in auth.ROLE_POLICY[("sinsu.remove", "POST")]:
-            body += form(path + "/delete", hidden("confirm", "1") + button("신수 삭제", class_="danger"),
+        if not comparison and role in auth.ROLE_POLICY[("sinsu.remove", "POST")]:
+            body += form(path + "/delete", revision + hidden("confirm", "1") + button("신수 삭제", class_="danger"),
                          class_="footer-actions", data_confirm="이 신수 자료를 삭제하시겠습니까?")
     related = ""
     if source["household_id"] is not None:
         related = link("가족사항 보기", f'/chukwon/{source["household_id"]}#family', class_="button quiet")
-    return page.content("신수 입력" if prior is None else "신수 기록", panel("신수 자료", body, action=related),
-                        back="/sinsu", actions=actions, status=page.error_status())
+    title = "신수 입력" if prior is None else "신수 기록"
+    return page.content(title, comparison + panel("신수 자료", body, action=related),
+                        back="/sinsu", actions=actions, status=status or page.error_status())
+
+
+def record_values(row):
+    return {**dict(row), "text": reading_text(reading_result(row))}
+
+
+def draft_comparison(fields, current):
+    current_values = record_values(current) if current is not None else {}
+    rows = []
+    labels = (("name", "성명"), ("calendar", "음양"), ("birth_y", "생년"), ("birth_m", "생월"),
+              ("birth_d", "생일"), ("birth_hour", "생시"), ("gender", "성별"), ("leap_month", "윤달"),
+              ("kind", "신수 범위"), ("reading_year", "조회 연도"))
+    for key, label in labels:
+        saved, submitted = current_values.get(key), fields.get(key)
+        if key == "calendar":
+            saved = CALENDARS.get(saved, saved)
+        if key == "leap_month":
+            names = {"0": "평달", "1": "윤달"}
+            saved, submitted = (names.get(str(value), value) for value in (saved, submitted))
+        rows.append((h(label), h(saved), h(submitted)))
+    rows.append(("신수 내용", textarea("current_text", current_values.get("text"), rows=6, readonly=True,
+                                       aria_label="현재 신수 내용") if current is not None else "",
+                 textarea("submitted_text", fields.get("text"), rows=6, readonly=True, aria_label="제출한 초안 내용")))
+    return panel("기록과 초안 비교", table(("항목", "현재 기록", "제출한 초안"), rows))
+
+
+def new_reading(page):
+    member = page.query.get("member")
+    if not member:
+        if page.fields is not None:
+            raise svc.RuleError("축원에서 대상 가족을 선택해 주세요.")
+        return page.content("신수 입력", panel("대상 가족 선택", link("축원에서 대상 선택", "/chukwon",
+                            class_="button primary")), back="/sinsu")
+    member_id = svc.record_id(member, "대상 가족")
+    path = url("/sinsu/new", member=member_id)
+    key = ""
+    if page.fields is not None:
+        key, nonce = submitted_key(page, member_id)
+        if key:
+            digest = db.signed_review(page.conn, "sinsu.submission", [nonce, [page.fields.get(k) for k in ENTRY_FIELDS]])
+            receipt = page.conn.execute("SELECT * FROM sinsu_submission WHERE nonce = ?", (nonce,)).fetchone()
+            if receipt is not None:
+                current = get_reading(page.conn, receipt["reading_id"], required=False)
+                if current is not None and receipt["request_digest"] == digest:
+                    return page.replay_redirect(f'/sinsu/{current["id"]}', "sinsu-saved")
+                page.error = ("이 양식으로 저장한 신수 기록이 이미 있습니다. 별도 기록은 새 양식을 열어 저장해 주세요."
+                              if current is not None else "이 양식으로 저장한 신수 기록이 이미 삭제되었습니다.")
+                return page.content("신수 입력", draft_comparison(page.fields, current), back="/sinsu", status=409,
+                                    actions=link("새 신수 양식 열기", path, class_="button secondary"))
+        else:
+            page.error = "신수 입력 양식이 만료되었습니다. 입력 내용을 확인하고 다시 저장해 주세요."
+    source = page.conn.execute("SELECT * FROM member WHERE id = ?", (member_id,)).fetchone()
+    if source is None:
+        if page.fields is not None and key:
+            page.error = "대상 가족이 삭제되었습니다. 제출한 초안을 확인해 주세요."
+            return page.content("신수 입력", draft_comparison(page.fields, None), back="/sinsu", status=409)
+        raise svc.NotFound("대상 가족을 찾을 수 없습니다.")
+    values = dict(kind=ANNUAL, reading_year=db.today().year, gender="", leap_month="", text="")
+    if page.fields is not None:
+        values.update(page.fields)
+        if key:
+            saved = page.attempt(lambda: validated_values(page.fields, source, None))
+            if saved is not None:
+                return save_reading(page, None, saved, submission=(nonce, digest))
+    if not key and page.user["role"] in auth.ROLE_POLICY[("sinsu.editor", "POST")]:
+        key = submission_key(page, member_id)
+    return render_editor(page, path, source, values, key=key)
+
+
+def editor(page, reading_id=None):
+    if reading_id is None:
+        return new_reading(page)
+    path = f"/sinsu/{reading_id}"
+    if page.fields is None:
+        prior = get_reading(page.conn, reading_id)
+        return render_editor(page, path, prior, record_values(prior), prior=prior)
+
+    prior = get_reading(page.conn, reading_id, required=False)
+    if prior is None:
+        page.error = "신수 기록이 삭제되었습니다. 제출한 초안을 확인해 주세요."
+        return page.content("신수 기록", draft_comparison(page.fields, None), back="/sinsu", status=409)
+    values = {**record_values(prior), **page.fields}
+    if page.fields.get("revision") != reading_revision(prior):
+        page.error = "신수 기록이 변경되었습니다. 현재 기록과 제출한 초안을 비교해 주세요."
+        return render_editor(page, path, prior, values, prior=prior,
+                             comparison=draft_comparison(page.fields, prior), status=409)
+    saved = page.attempt(lambda: validated_values(page.fields, prior, prior))
+    if saved is not None:
+        return save_reading(page, prior, saved)
+    return render_editor(page, path, prior, values, prior=prior)
 
 
 def remove(page, reading_id):
     prior = get_reading(page.conn, reading_id)
     if page.fields.get("confirm") != "1":
         raise svc.RuleError("삭제할 신수 자료를 확인해 주세요.")
+    if page.fields.get("revision") != reading_revision(prior):
+        page.error = "신수 기록이 변경되었습니다. 현재 기록을 확인한 뒤 삭제해 주세요."
+        return render_editor(page, f"/sinsu/{reading_id}", prior, record_values(prior), prior=prior, status=409)
     page.conn.execute("DELETE FROM sinsu_reading WHERE id = ?", (reading_id,))
     page.record_write("sinsu_reading", reading_id, "deleted", before={key: prior[key] for key in AUDIT_VALUES},
                       after={}, related=audit_links(prior))

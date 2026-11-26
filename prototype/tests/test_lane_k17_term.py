@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from hashlib import sha256
 import json
+import re
 from runpy import run_path
 from threading import Barrier
 import unittest
@@ -14,6 +15,7 @@ from test_web import PROTOTYPE, WebFixture, auth, db, svc
 
 
 SCENARIO = PROTOTYPE.parent / "walkthroughs" / "scenarios" / "k17_term.py"
+REVIEW_CONTROL = re.compile(r'name="review" value="([0-9a-f]{64})"')
 
 
 class TermHTTP(WebFixture):
@@ -23,12 +25,12 @@ class TermHTTP(WebFixture):
         return closing(db.connect(self.db_path))
 
     def register(self, *, start="2027-01-01", end="2027-12-31", lamp=False,
-                 fee_type="동참금", paid=0, event_id=None):
+                 fee_type="동참금", paid=0, event_id=None, name="가상 기간 연장 행사"):
         with self.connection() as conn:
             if event_id is None:
                 event_id = svc.save_event(
                     conn, year=2027, category="인등행사" if lamp else "일반행사",
-                    name="가상 기간 연장 행사", start_on=start, end_on=end, fee_type=fee_type,
+                    name=name, start_on=start, end_on=end, fee_type=fee_type,
                     amount=100_000, intake_type="등접수" if lamp else "일반접수", lamp_count=2,
                 )
             household = svc.create_household(conn, head_name="가상연화")
@@ -44,8 +46,19 @@ class TermHTTP(WebFixture):
                 applicant="가상신청자", pledged=90_000, initial_amount=paid, paid_on="2027-01-01",
             )
 
+    def reviewed(self, path, fields, headers=None):
+        status, _, body = self.request(path, headers=headers)
+        self.assertEqual(status, 200, body)
+        return {**fields, "review": self.review_from(body)}
+
+    def review_from(self, body):
+        match = REVIEW_CONTROL.search(body)
+        self.assertIsNotNone(match, body)
+        return match[1]
+
     def renew(self, registration_id, headers=None):
-        status, response, body = self.request(f"/intake/{registration_id}/extend", {"confirm": 1}, headers=headers)
+        path = f"/intake/{registration_id}/extend"
+        status, response, body = self.request(path, self.reviewed(path, {"confirm": 1}, headers), headers=headers)
         self.assertEqual(status, 303, body)
         location = response["Location"]
         self.assertRegex(location, r"^/intake/[0-9]+/adjust\?notice=term-extended$")
@@ -127,6 +140,10 @@ class TermHTTP(WebFixture):
             status, _, body = self.request(path, fields, headers=clerk)
             self.assertEqual(status, 422)
             self.assertIn("새 기간과 동참금을 확인해 주세요.", body)
+        for fields in ({"confirm": 1}, {"confirm": 1, "review": "가상"}, {"confirm": 1, "review": "a" * 64}):
+            status, _, body = self.request(path, fields, headers=clerk)
+            self.assertEqual(status, 409)
+            self.assertIn("새 미리보기를 확인해 주세요.", body)
         with self.connection() as conn:
             self.assertEqual(svc.get_registration(conn, registration_id)["slot_id"], prior["slot_id"])
             self.assertEqual(len(svc.registrations(conn, event_id=prior["event_id"])), 1)
@@ -155,6 +172,46 @@ class TermHTTP(WebFixture):
         with self.connection() as conn:
             self.assertEqual(conn.execute("SELECT count(*) FROM audit_log WHERE action='term.extend'").fetchone()[0], 1)
 
+    def test_renewal_rechecks_reviewed_fee_dates_and_lamp(self):
+        for changed, new_value in (("fee", "150,000원"), ("dates", "2029-02-28"), ("lamp", "2번 등 위치")):
+            with self.subTest(changed=changed):
+                registration_id = self.register(lamp=True, name=f"가상 기간 연장 행사 {changed}")
+                path = f"/intake/{registration_id}/extend"
+                clerk = self.as_user("clerk")
+                fields = self.reviewed(path, {"confirm": 1}, clerk)
+                with self.connection() as conn:
+                    prior = svc.get_registration(conn, registration_id)
+                    event_id = prior["event_id"]
+                    if changed == "fee":
+                        svc.save_event(conn, event_id, amount=150_000)
+                    elif changed == "dates":
+                        svc.save_event(conn, event_id, end_on="2028-01-31")
+                    else:
+                        other_slot = svc.lamp_slots(conn, event_id)[1]["id"]
+                        svc.change_lamp_slot(conn, registration_id, other_slot)
+                    reviewed_after_change = svc.get_registration(conn, registration_id)
+                    audit_count = conn.execute("SELECT count(*) FROM audit_log").fetchone()[0]
+
+                status, _, fresh = self.request(path, fields, headers=clerk)
+                self.assertEqual(status, 409, fresh)
+                self.assertIn(new_value, fresh)
+                self.assertIn("새 미리보기를 확인해 주세요.", fresh)
+                checkbox, = [control for control in FormHTML(fresh).controls if control["name"] == "confirm"]
+                self.assertNotIn("checked", checkbox)
+                with self.connection() as conn:
+                    self.assertEqual(svc.registrations(conn, event_id=event_id), [reviewed_after_change])
+                    self.assertEqual(conn.execute("SELECT count(*) FROM audit_log").fetchone()[0], audit_count)
+                confirmed = {**fields, "review": self.review_from(fresh)}
+                status, response, body = self.request(path, confirmed, headers=clerk)
+                self.assertEqual(status, 303, body)
+                saved_id = int(response["Location"].split("/")[2])
+                with self.connection() as conn:
+                    saved = svc.get_registration(conn, saved_id)
+                    expected = (150_000 if changed == "fee" else 100_000,
+                                "2029-02-28" if changed == "dates" else "2028-12-31",
+                                reviewed_after_change["slot_id"])
+                    self.assertEqual((saved["pledged"], saved["term_end"], saved["slot_id"]), expected)
+
     def test_extend_rejects_a_foreign_participant_and_rolls_back_slot_handover(self):
         registration_id = self.register(lamp=True)
         with self.connection() as conn:
@@ -162,7 +219,8 @@ class TermHTTP(WebFixture):
             foreign = svc.get_household(conn, 1)["head_member_id"]
             conn.execute("UPDATE registration_participant SET member_id = ? WHERE registration_id = ?",
                          (foreign, registration_id))
-        status, _, body = self.request(f"/intake/{registration_id}/extend", {"confirm": 1})
+        path = f"/intake/{registration_id}/extend"
+        status, _, body = self.request(path, self.reviewed(path, {"confirm": 1}))
         self.assertEqual(status, 404)
         self.assertIn("이 축원의 가족을 찾을 수 없습니다.", body)
         with self.connection() as conn:
@@ -178,8 +236,8 @@ class TermHTTP(WebFixture):
             svc.save_event(conn, event, end_on="9999-12-31")
             conn.execute("UPDATE event SET fee_type = '동참금' WHERE id = ?", (event,))
         self.assertIn("날짜 범위", self.request(path, {"confirm": 1})[2])
-        self.assertEqual(self.request(f"/intake/{registration_id}/adjust", {"kind": "취소", "reason": "가상 취소"})[0],
-                         303)
+        adjust = f"/intake/{registration_id}/adjust"
+        self.assertEqual(self.request(adjust, self.reviewed(adjust, {"kind": "취소", "reason": "가상 취소"}))[0], 303)
         self.assertEqual(self.request(path)[0], 422)
         self.assertEqual(self.request(path, {"confirm": 1})[0], 422)
 
@@ -193,8 +251,8 @@ class TermHTTP(WebFixture):
             payments = svc.payments(conn, registration_id)
         for kind, pledged in (("수정", 75_000), ("0원", 30_000)):
             with self.subTest(kind=kind):
-                status, headers, body = self.request(
-                    path, {"kind": kind, "pledged": 75_000, "reason": "가상 <정정>"}, headers=clerk)
+                fields = self.reviewed(path, {"kind": kind, "pledged": 75_000, "reason": "가상 <정정>"}, clerk)
+                status, headers, body = self.request(path, fields, headers=clerk)
                 self.assertEqual(status, 303, body)
                 html = self.get(headers["Location"], "미수 금액을 정정했습니다.")
                 self.assertIn("가상 &lt;정정&gt;", html)
@@ -205,11 +263,19 @@ class TermHTTP(WebFixture):
 
         unpaid = self.register(lamp=True, event_id=prior["event_id"])
         unpaid_path = f"/intake/{unpaid}/adjust"
-        fields = {"kind": "취소", "reason": "가상 중복 접수"}
+        fields = self.reviewed(unpaid_path, {"kind": "취소", "reason": "가상 중복 접수"}, clerk)
+        draft = {**fields, "kind": "수정", "pledged": 60_000, "reason": "가상 취소 전 초안"}
         status, headers, body = self.request(unpaid_path, fields, headers=clerk)
         self.assertEqual(status, 303, body)
         self.assertIn("가상 중복 접수", self.get(headers["Location"], "미수 정정 이력"))
-        self.assertEqual(self.request(unpaid_path, fields, headers=clerk)[0], 422)
+        status, _, replay = self.request(unpaid_path, fields, headers=clerk)
+        self.assertEqual(status, 200)
+        self.assertIn("미수 금액을 정정했습니다.", replay)
+        self.assertNotIn("미수 정정 저장", replay)
+        status, _, conflict = self.request(unpaid_path, draft, headers=clerk)
+        self.assertEqual(status, 409)
+        self.assertIn("가상 취소 전 초안", conflict)
+        self.assertNotIn("미수 정정 저장", conflict)
         with self.connection() as conn:
             row = svc.get_registration(conn, unpaid)
             self.assertEqual((row["pledged"], row["status"], row["slot_id"]), (0, "취소", None))
@@ -231,6 +297,7 @@ class TermHTTP(WebFixture):
     def test_arrears_correction_requires_reason_and_rejects_cancel_with_payments(self):
         registration_id = self.register(paid=30_000)
         path = f"/intake/{registration_id}/adjust"
+        self.assertEqual(self.request(path, {"kind": "0원", "reason": "가상 확인 없는 요청"})[0], 409)
         for fields, message in (
             ({"kind": "0원", "reason": "  "}, "정정 사유"),
             ({"kind": "수정", "reason": "가상 수정", "pledged": 29_999}, "이미 입금한 금액보다 적을 수 없습니다."),
@@ -238,19 +305,69 @@ class TermHTTP(WebFixture):
             ({"kind": "미정", "reason": "가상 정정"}, "처리 방법"),
         ):
             with self.subTest(fields=fields):
-                status, _, body = self.request(path, fields)
+                status, _, body = self.request(path, self.reviewed(path, fields))
                 self.assertEqual(status, 422)
                 self.assertIn(message, body)
         with self.connection() as conn:
             ledger = svc.payments(conn, registration_id)[0]["ledger_id"]
             svc.delete_ledger(conn, ledger)
-        status, _, body = self.request(path, {"kind": "취소", "reason": "가상 취소"})
+        status, _, body = self.request(path, self.reviewed(path, {"kind": "취소", "reason": "가상 취소"}))
         self.assertEqual(status, 422)
         self.assertIn("입금 내역이 있는 접수", body)
         with self.connection() as conn:
             self.assertEqual(svc.get_registration(conn, registration_id)["pledged"], 90_000)
             self.assertEqual(conn.execute("SELECT count(*) FROM arrears_adjustment").fetchone()[0], 0)
             self.assertEqual(conn.execute("SELECT count(*) FROM audit_log WHERE action='term.adjust'").fetchone()[0], 0)
+
+    def test_stale_arrears_draft_cannot_restore_waived_dues_and_retry_is_idempotent(self):
+        registration_id = self.register(paid=30_000)
+        path = f"/intake/{registration_id}/adjust"
+        clerk = self.as_user("clerk")
+        waiver = self.reviewed(path, {"kind": "0원", "reason": "가상 면제"}, clerk)
+        draft = self.reviewed(path, {"kind": "수정", "pledged": 75_000, "reason": "가상 <초안>"})
+        self.assertEqual(self.request(path, waiver, headers=clerk)[0], 303)
+        status, _, body = self.request(path, draft)
+        self.assertEqual(status, 409)
+        self.assertIn("현재 금액과 정정 내용을 다시 확인해 주세요.", body)
+        self.assertIn('name="pledged" value="75000"', body)
+        self.assertIn("가상 &lt;초안&gt;", body)
+        self.assertIn("미수 정정 이력", body)
+        self.assertIn("가상 면제", body)
+        with self.connection() as conn:
+            self.assertEqual(svc.get_registration(conn, registration_id)["pledged"], 30_000)
+            self.assertEqual(conn.execute("SELECT count(*) FROM arrears_adjustment").fetchone()[0], 1)
+            self.assertEqual(conn.execute("SELECT count(*) FROM audit_log WHERE action='term.adjust'").fetchone()[0], 1)
+
+        confirmed = {**draft, "review": self.review_from(body)}
+        self.assertEqual(self.request(path, confirmed)[0], 303)
+        for fields, headers in ((waiver, clerk), (confirmed, None)):
+            status, _, replay = self.request(path, fields, headers=headers)
+            self.assertEqual(status, 200)
+            self.assertIn("미수 금액을 정정했습니다.", replay)
+        self.assertEqual(self.request(path, {**confirmed, "reason": "가상 다른 요청"})[0], 409)
+        with self.connection() as conn:
+            self.assertEqual(svc.get_registration(conn, registration_id)["pledged"], 75_000)
+            self.assertEqual([tuple(row) for row in conn.execute("""
+                SELECT before_pledged, after_pledged FROM arrears_adjustment ORDER BY id
+            """)], [(90_000, 30_000), (30_000, 75_000)])
+            self.assertEqual(conn.execute("SELECT count(*) FROM audit_log WHERE action='term.adjust'").fetchone()[0], 2)
+            self.assertIsNone(auth.verify_audit_chain(conn))
+
+    def test_concurrent_arrears_submissions_check_history_even_when_amount_does_not_change(self):
+        for same_request, expected in ((True, [200, 303]), (False, [303, 409])):
+            with self.subTest(same_request=same_request):
+                registration_id = self.register(name=f"가상 동시 정정 행사 {same_request}")
+                path = f"/intake/{registration_id}/adjust"
+                fields = self.reviewed(path, {"kind": "수정", "pledged": 90_000, "reason": "가상 금액 확인"})
+                other = fields if same_request else {**fields, "reason": "가상 다른 사유"}
+                results = self.post_together((path, fields), (path, other))
+                self.assertEqual(sorted(status for status, _, _ in results), expected)
+                with self.connection() as conn:
+                    correction, = conn.execute(
+                        "SELECT id FROM arrears_adjustment WHERE registration_id = ?", (registration_id,))
+                    audit, = conn.execute(
+                        "SELECT id FROM audit_log WHERE action='term.adjust' AND entity_id = ?", (correction["id"],))
+                    self.assertIsNotNone(audit["id"])
 
     def test_access_denials_and_failed_audit_roll_back_both_saves(self):
         registration_id = self.register(lamp=True)
@@ -262,6 +379,7 @@ class TermHTTP(WebFixture):
                 path = f"/intake/{registration_id}/{action}"
                 for payload in (None, fields):
                     self.assertEqual(self.request(path, payload, headers=viewer)[0], 403)
+                fields = self.reviewed(path, fields)
                 with patch("kumgang.auth.audit", side_effect=svc.RuleError("가상 감사 오류")):
                     self.assertEqual(self.request(path, fields)[0], 422)
                 self.assertEqual(self.request(f"/intake/99999/{action}", fields)[0], 404)
@@ -276,8 +394,12 @@ class TermHTTP(WebFixture):
 
     def test_concurrent_renewal_saves_one_successor_and_hands_over_lamp_once(self):
         registration_id = self.register(lamp=True)
-        path, fields = f"/intake/{registration_id}/extend", {"confirm": 1}
-        results = self.post_together((path, fields), (path, fields, self.as_user("clerk")))
+        path = f"/intake/{registration_id}/extend"
+        clerk = self.as_user("clerk")
+        results = self.post_together(
+            (path, self.reviewed(path, {"confirm": 1})),
+            (path, self.reviewed(path, {"confirm": 1}, clerk), clerk),
+        )
         self.assertEqual(sorted(status for status, _, _ in results), [303, 409])
         with self.connection() as conn:
             saved, = conn.execute("SELECT * FROM registration WHERE renewed_from_id = ?", (registration_id,))
@@ -289,11 +411,17 @@ class TermHTTP(WebFixture):
     def test_concurrent_payment_and_correction_preserve_paid_floor(self):
         registration_id = self.register(paid=30_000)
         path = f"/intake/{registration_id}"
+        adjust = f"{path}/adjust"
+        fields = self.reviewed(adjust, {"kind": "수정", "pledged": 40_000, "reason": "가상 동시 정정"})
         pay, correct = self.post_together(
             (f"{path}/pay", {"amount": 20_000, "paid_on": "2027-01-02"}),
-            (f"{path}/adjust", {"kind": "수정", "pledged": 40_000, "reason": "가상 동시 정정"}),
+            (adjust, fields),
         )
-        self.assertEqual(sorted((pay[0], correct[0])), [303, 422])
+        self.assertIn((pay[0], correct[0]), ((303, 409), (422, 303)))
+        if pay[0] == 303:
+            status, _, body = self.request(adjust, {**fields, "review": self.review_from(correct[2])})
+            self.assertEqual(status, 422)
+            self.assertIn("이미 입금한 금액보다 적을 수 없습니다.", body)
         with self.connection() as conn:
             row = svc.get_registration(conn, registration_id)
             expected = (90_000, 50_000) if pay[0] == 303 else (40_000, 30_000)
@@ -309,8 +437,8 @@ class TermHTTP(WebFixture):
         self.assertEqual(status, 200, preview)
         saved_id, saved = self.renew(registration_id)
         scenario = run_path(str(SCENARIO))
-        status, headers, body = self.request(
-            f"/intake/{saved_id}/adjust", {"kind": "0원", "reason": scenario["REASON"]})
+        adjust = f"/intake/{saved_id}/adjust"
+        status, headers, body = self.request(adjust, self.reviewed(adjust, {"kind": "0원", "reason": scenario["REASON"]}))
         self.assertEqual(status, 303, body)
         values = dict(prior=prior, saved=saved, result=headers["Location"], reg_no=1)
         forms = {preview_path: FormHTML(preview)}

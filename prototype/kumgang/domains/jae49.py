@@ -1,6 +1,8 @@
 """K26 49재 일정: preview, save, print, and cancel an 영가's schedule."""
 
 from datetime import date, timedelta
+from hmac import compare_digest
+from secrets import token_hex
 
 from .. import auth, db
 from .. import services as svc
@@ -11,6 +13,7 @@ RITES = ("초재", "이재", "삼재", "사재", "오재", "육재", "칠칠재(
 RULE = "death-day-one"
 RULE_NOTE = "현지 운영 가정 · 양력 별세일을 1일째로 세어 초재는 7일째, 칠칠재는 49일째로 계산합니다."
 MAX_DEATH_DATE = (date.max - timedelta(days=48)).isoformat()
+CONFLICT = "49재 일정이 바뀌었거나 이미 처리한 양식입니다. 현재 일정을 확인한 뒤 다시 진행해 주세요."
 
 
 def memorial_dates(death_date):
@@ -58,11 +61,26 @@ def date_table(dates):
     ])
 
 
+def review_token(page, spirit, prior, action, death_date=None):
+    return db.signed_review(page.conn, f"jae49.{action}", [
+        page.user["id"], spirit["household_id"], spirit["id"], spirit["memorial_revision"],
+        prior["id"] if prior is not None else None, death_date,
+        spirit["death_date"] if action == "save" else None,
+    ])
+
+
+def matches_review(page, expected):
+    submitted = page.fields.get("review_token", "")
+    return submitted.isascii() and compare_digest(submitted, expected)
+
+
 def save_plan(page, path, spirit, prior, prior_dates):
     if page.fields.get("confirm") != "1":
         raise svc.RuleError("미리보기에서 49재 일정을 확인한 후 저장해 주세요.")
     death_date = svc.date_value(page.fields.get("death_date"), "별세일")
     dates = memorial_dates(death_date)
+    if not matches_review(page, review_token(page, spirit, prior, "save", death_date)):
+        return conflict(page, spirit, prior, prior_dates, draft_date=death_date)
     conn = page.conn
     stamp = db.now().isoformat()
     if prior is None:
@@ -85,8 +103,8 @@ def save_plan(page, path, spirit, prior, prior_dates):
           for seq, (rite, day) in enumerate(zip(RITES, dates), 1)])
     conn.execute("DELETE FROM schedule WHERE memorial_plan_id = ? AND memorial_seq IS NULL", (plan_id,))
     spirit_updated = spirit["death_date"] in (None, "")
-    if spirit_updated:
-        conn.execute("UPDATE spirit SET death_date = ? WHERE id = ?", (death_date, spirit["id"]))
+    conn.execute("UPDATE spirit SET death_date = ?, memorial_revision = ? WHERE id = ?",
+                 (death_date if spirit_updated else spirit["death_date"], token_hex(16), spirit["id"]))
     page.record_write(
         "memorial_plan", plan_id, "death_date", "rule", "schedule_count", "spirit_death_date_filled",
         before=before,
@@ -97,8 +115,8 @@ def save_plan(page, path, spirit, prior, prior_dates):
     return page.redirect(path, "jae49-saved")
 
 
-def draft_form(page, path, default_date, prior):
-    requested = page.query.get("death_date")
+def draft_form(page, path, spirit, prior, requested):
+    default_date = prior["death_date"] if prior else spirit["death_date"]
     value = (default_date or "") if requested is None else requested
     preview = requested is not None or prior is None
     dates = None
@@ -121,6 +139,7 @@ def draft_form(page, path, default_date, prior):
         body += panel("저장 전 일정 미리보기", f'<p>미리보기 기준 별세일 {h(value)}</p>'
                       + date_table(dict(enumerate(dates, 1)))
                       + form(path, hidden("death_date", value) + hidden("confirm", "1")
+                             + hidden("review_token", review_token(page, spirit, prior, "save", value))
                              + buttons(button("확정 저장", class_="primary")),
                              data_confirm="미리보기의 별세일과 일곱 날짜를 확정 저장하시겠습니까?"))
     return panel("49재 일정 계산", f'<p class="hint">{h(RULE_NOTE)}</p>' + body)
@@ -132,7 +151,12 @@ def plan(page, household_id, spirit_id):
     prior, dates = saved_plan(page.conn, spirit_id)
     if page.fields is not None:
         return save_plan(page, path, spirit, prior, dates)
+    return render_plan(page, spirit, prior, dates, draft_date=page.query.get("death_date"))
 
+
+def render_plan(page, spirit, prior, dates, *, draft_date=None, status=None):
+    household_id = spirit["household_id"]
+    path = plan_path(household_id, spirit["id"])
     can_write = page.user["role"] in auth.ROLE_POLICY[("jae49.plan", "POST")]
     body = (f'<p class="record-line"><strong>{h(spirit["name"])} 영가</strong>'
             f'<span>영가 기록의 별세일 {h(spirit["death_date"] or "미등록")}</span></p>')
@@ -150,23 +174,31 @@ def plan(page, household_id, spirit_id):
                              link("일정관리에서 보기", url("/schedule", month=first[:7]), class_="button quiet"))
         if can_write:
             saved += form(path + "/delete", hidden("confirm", "1")
+                          + hidden("review_token", review_token(page, spirit, prior, "cancel"))
                           + button("49재 일정 취소", class_="danger"), class_="footer-actions",
                           data_confirm="49재 일정을 취소하고 일정관리의 연결 일정을 삭제하시겠습니까?")
         body += panel(title, saved)
     if can_write:
-        body += draft_form(page, path, prior["death_date"] if prior else spirit["death_date"], prior)
-    return page.content("49재 일정", body, back=f"/chukwon/{household_id}#spirits", status=page.error_status())
+        body += draft_form(page, path, spirit, prior, draft_date)
+    return page.content("49재 일정", body, back=f"/chukwon/{household_id}#spirits",
+                        status=status or page.error_status())
+
+
+def conflict(page, spirit, prior, dates, *, draft_date=None):
+    page.error = CONFLICT
+    return render_plan(page, spirit, prior, dates, draft_date=draft_date, status=409)
 
 
 def remove(page, household_id, spirit_id):
-    svc.get_spirit(page.conn, household_id, spirit_id)
+    spirit = svc.get_spirit(page.conn, household_id, spirit_id)
     prior, dates = saved_plan(page.conn, spirit_id)
-    if prior is None:
-        raise svc.NotFound("저장된 49재 일정을 찾을 수 없습니다.")
     if page.fields.get("confirm") != "1":
         raise svc.RuleError("49재 일정 취소를 확인해 주세요.")
+    if prior is None or not matches_review(page, review_token(page, spirit, prior, "cancel")):
+        return conflict(page, spirit, prior, dates)
     # The schema cascades this deletion to the linked schedule rows.
     page.conn.execute("DELETE FROM memorial_plan WHERE id = ?", (prior["id"],))
+    page.conn.execute("UPDATE spirit SET memorial_revision = ? WHERE id = ?", (token_hex(16), spirit_id))
     page.record_write("memorial_plan", prior["id"], "deleted",
                       before={"death_date": prior["death_date"], "rule": prior["rule"],
                               "schedule_count": len(dates)}, after={},

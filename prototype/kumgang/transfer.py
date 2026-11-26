@@ -42,7 +42,7 @@ LEDGER_HEADERS = ("날짜", "수입/지출", "계정", "금액", "구분", "입�
 NEW, UPDATE, SAME, AMBIGUOUS, ERROR, SKIP = ("신규", "수정", "변경 없음", "검토 필요", "오류", "건너뛰기")
 APPLIED = "반영"
 REPLAYED_APPLIED = (SAME, "이전에 반영된 행(이후 수정 유지)")
-REPLAYED_FAMILY_SKIP = (SKIP, "이전에 건너뛴 가족입니다. 파일에서 가족 정보를 수정한 뒤 다시 올려 주세요.")
+REPLAYED_FAMILY_SKIP = (SKIP, "이전에 건너뛴 가족입니다.")
 AUDIT_PREVIEW_LIMIT = 500
 IMPORT_LABELS = {
     **{name: label for label, name in HOUSEHOLD_FIELDS.items()},
@@ -380,6 +380,7 @@ class ImportReview:
     digest: str
     groups: list
     errors: list
+    retry_row: int | None = None
 
     @property
     def results(self):
@@ -462,7 +463,7 @@ def normalized_row(number, raw):
     return ImportRow(number, household_no, head, household, member, member_id, is_head)
 
 
-def parsed_groups(filename, data):
+def parsed_groups(filename, data, *, only_row=None):
     source = read_upload(filename, data)
     if not source:
         raise svc.RuleError("머리글과 가져올 행이 필요합니다.")
@@ -472,6 +473,8 @@ def parsed_groups(filename, data):
         raise svc.RuleError("열 이름을 확인해 주세요. 대주 열이 필요하며 지원 열은 신도 내보내기 파일에서 확인할 수 있습니다.")
     groups, errors = {}, []
     for number, cells in enumerate(source[1:], 2):
+        if only_row is not None and number != only_row:
+            continue
         if not any(value.strip() for value in cells):
             continue
         try:
@@ -484,7 +487,7 @@ def parsed_groups(filename, data):
             continue
         group_key = f"number:{row.household_no}" if row.household_no else f"row:{number}"
         groups.setdefault(group_key, ImportGroup(group_key)).rows.append(row)
-    if not groups and not errors:
+    if not groups and not errors and only_row is None:
         raise svc.RuleError("가져올 행이 없습니다.")
     return list(groups.values()), errors
 
@@ -727,12 +730,67 @@ def assess_import(conn, filename, data, choices):
     return ImportReview(digest, groups, errors)
 
 
-def dry_run(conn, filename, data, choices=None):
-    if conn.in_transaction:
+def assess_family_retry(conn, filename, data, choices, retry_row):
+    digest = sha256(data).hexdigest()
+    review = ImportReview(digest, [], [], retry_row=retry_row)
+    saved = conn.execute("""
+        SELECT outcome, applied_hash FROM import_row_outcome WHERE file_sha256 = ? AND row_number = ?
+    """, (digest, retry_row)).fetchone()
+    if saved is None or saved["outcome"] != SKIP:
+        review.errors.append((retry_row, ERROR, "현재 건너뛴 상태로 저장된 가족 행이 아닙니다."))
+        return review
+    groups, errors = parsed_groups(filename, data, only_row=retry_row)
+    if not groups or groups[0].rows[0].is_head or groups[0].rows[0].applied_hash != saved["applied_hash"]:
+        review.errors.extend(errors or [(retry_row, ERROR, "건너뛴 가족의 원본 행을 확인할 수 없습니다.")])
+        return review
+    group, = groups
+    row, = group.rows
+    household = conn.execute("""
+        SELECT household_id FROM import_match WHERE file_sha256 = ? AND group_key = ?
+    """, (digest, group.key)).fetchone()
+    if household is None or household["household_id"] is None:
+        review.errors.append((retry_row, ERROR, "이 가족 행에 연결된 축원이 없습니다."))
+        return review
+    target = dict(svc.get_household(conn, household["household_id"]))
+    group.target = target
+    review.groups.append(group)
+    members = svc.members(conn, target["id"])
+    # A family used by an applied row of this file is protected alongside the current head.
+    matched_members = {item["member_id"] for item in conn.execute(
+        "SELECT member_id FROM import_member_match WHERE file_sha256 = ?", (digest,))}
+    candidate = next((person for person in members if person["id"] == row.member_id
+                      and person["id"] != target["head_member_id"] and person["id"] not in matched_members), None)
+    if candidate is not None:
+        group.family_candidates[retry_row] = family_candidate(conn, candidate)
+    choice_key = f"family_{retry_row}"
+    choice = choices.get(choice_key)
+    if choices.keys() - {choice_key} or (choice is not None and choice != "new"
+                                         and (candidate is None or choice != str(candidate["id"]))):
+        raise StaleReview("현재 이 행에 표시된 가족 처리 방법을 골라 주세요.")
+    if choice is None:
+        group.results.append((retry_row, AMBIGUOUS, f'{target["chukwon_no"]} · {row.member["name"]}'))
+        return review
+    adding = choice == "new"
+    change = resulting_person(None if adding else candidate, retry_row, row.member, head=False,
+                              next_order=max((person["ord"] for person in members), default=1) + 1)
+    group.people.append((None if adding else candidate["id"], change))
+    status = NEW if adding else UPDATE if change.changed else SAME
+    action = "새 가족으로 추가" if adding else f'기존 가족 #{candidate["id"]} 갱신'
+    group.results.append((retry_row, status, f'{target["chukwon_no"]} · {action}'))
+    return review
+
+
+def dry_run(conn, filename, data, choices=None, *, retry_row=None):
+    def assess():
+        if retry_row is not None:
+            return assess_family_retry(conn, filename, data, choices or {}, retry_row)
         return assess_import(conn, filename, data, choices or {})
+
+    if conn.in_transaction:
+        return assess()
     conn.execute("BEGIN")
     try:
-        return assess_import(conn, filename, data, choices or {})
+        return assess()
     finally:
         conn.rollback()
 
@@ -742,9 +800,10 @@ def review_token(conn, review, choices, actor):
                group.reassign_number, [(member_id, change.row_number, change.previous, change.values, change.head)
                                        for member_id, change in group.people]]
               for group in review.groups]
-    return db.signed_review(conn, "member.import",
-                            [review.digest, review.results, groups, sorted(choices.items(), key=lambda item: str(item[0])),
-                             actor["id"]])
+    values = [review.digest, review.results, groups, sorted(choices.items(), key=lambda item: str(item[0])), actor["id"]]
+    if review.retry_row is not None:
+        return db.signed_review(conn, "member.import.retry", [review.retry_row, *values])
+    return db.signed_review(conn, "member.import", values)
 
 
 def verify_review_token(conn, review, choices, actor, token):
@@ -796,9 +855,9 @@ class StaleReview(svc.RuleError):
     """가져오기 검토 후 선택 또는 원본 기록이 바뀌었다."""
 
 
-def commit_import(conn, filename, data, choices, actor, token):
+def commit_import(conn, filename, data, choices, actor, token, *, retry_row=None):
     with db.atomic(conn):
-        review = dry_run(conn, filename, data, choices)
+        review = dry_run(conn, filename, data, choices, retry_row=retry_row)
         if not review.ready or not verify_review_token(conn, review, choices, actor, token):
             raise StaleReview("검토 결과 또는 선택이 바뀌었습니다. 다시 검토해 주세요.")
         before = table_counts(conn)
@@ -830,10 +889,11 @@ def commit_import(conn, filename, data, choices, actor, token):
                     change_rows.append((entity, record["id"], auth.canonical_json(record["fields"])))
                     if len(change_rows) <= AUDIT_PREVIEW_LIMIT:
                         preview[entity + "s"].append(record)
-            conn.execute("""
-                INSERT INTO import_match (file_sha256, group_key, household_id, applied_hash)
-                VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING
-            """, (review.digest, group.key, household_id, group.applied_hash if household_id is not None else None))
+            if retry_row is None:
+                conn.execute("""
+                    INSERT INTO import_match (file_sha256, group_key, household_id, applied_hash)
+                    VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING
+                """, (review.digest, group.key, household_id, group.applied_hash if household_id is not None else None))
             conn.executemany("""
                 INSERT INTO import_row_outcome (file_sha256, row_number, outcome, applied_hash)
                 VALUES (?, ?, ?, ?)

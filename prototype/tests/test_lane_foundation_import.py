@@ -1,6 +1,7 @@
 """Foundation import replay and transaction coverage using fictional records."""
 
 from base64 import urlsafe_b64encode
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from hashlib import sha256
 import json
@@ -21,7 +22,8 @@ class FoundationImportTests(WebFixture):
     def stage(self, filename, data, stage, **fields):
         extension = filename[filename.rindex("."):]
         return self.request(scenario.IMPORT_PATH, {
-            "stage": stage, "extension": extension, "payload": urlsafe_b64encode(data).decode(), **fields,
+            **({"stage": stage} if stage is not None else {}),
+            "extension": extension, "payload": urlsafe_b64encode(data).decode(), **fields,
         })
 
     def upload_review(self, filename, data):
@@ -160,6 +162,133 @@ class FoundationImportTests(WebFixture):
             self.assertEqual(self.outcomes(conn, source)[3][0], transfer.SKIP)
             self.assertEqual(transfer.dry_run(conn, filename, corrected).counts[transfer.SAME], 2)
 
+    def test_single_row_retry_preserves_other_rows_and_later_edits(self):
+        household_id, member_id = self.fixture()
+        filename = "fictional.xlsx"
+        original = (*scenario.ORIGINAL_ROW[:-1], str(member_id))
+        family = (*scenario.CORRECTED_ROW[:-1], str(member_id))
+        data = transfer.write_xlsx((scenario.HEADERS, scenario.HEAD_ROW, original, family, family))
+        self.skip(filename, data, 4, 5)
+        with closing(db.connect(self.db_path)) as conn:
+            prior = self.outcomes(conn, data)
+            head_id = svc.get_household(conn, household_id)["head_member_id"]
+            svc.save_member(conn, household_id, head_id, birth_y=1984)
+            svc.save_member(conn, household_id, member_id, birth_y=1988)
+            svc.update_household(conn, household_id, mobile="010-0000-8766")
+        replay = self.upload_review(filename, data)
+        self.assertIn("4행 가족 다시 검토", replay)
+        self.assertIn("5행 가족 다시 검토", replay)
+        status, _, html = self.stage(filename, data, None, retry_row="4")
+        self.assertEqual(status, 200)
+        self.assertIn("4행 가족만 검토", html)
+        self.assertNotIn("5행 가족", html)
+        self.assertNotIn(f"기존 가족 #{member_id} 갱신", html)
+        self.assertNotIn('name="review_token"', html)
+
+        choice = {"retry_row": "4", "choice_family_4": "new"}
+        review = self.select(filename, data, **choice)
+        token = re.search(r'name="review_token" value="([0-9a-f]{64})"', review)[1]
+        for changed in ({"retry_row": "5", "choice_family_5": "new"},
+                        {**choice, "choice_family_5": "new"}, {"choice_family_4": "new"},
+                        {**choice, "choice_family_4": str(member_id)}):
+            with self.subTest(changed=changed):
+                self.assertEqual(self.stage(filename, data, "commit", review_token=token, **changed)[0], 409)
+        with closing(db.connect(self.db_path)) as conn:
+            self.assertEqual(self.outcomes(conn, data), prior)
+        self.confirm(filename, data, review, **choice)
+        self.assertEqual(self.stage(filename, data, "commit", review_token=token, **choice)[0], 409)
+        with closing(db.connect(self.db_path)) as conn:
+            self.assertEqual(self.outcomes(conn, data), {**prior, 4: (transfer.APPLIED, prior[4][1])})
+            self.assertEqual(svc.get_member(conn, household_id, head_id)["birth_y"], 1984)
+            self.assertEqual(svc.get_member(conn, household_id, member_id)["birth_y"], 1988)
+            self.assertEqual(svc.get_household(conn, household_id)["mobile"], "010-0000-8766")
+            saved, = (row for row in svc.members(conn, household_id) if row["name"] == scenario.CORRECTED)
+            changes = conn.execute("""
+                SELECT entity, entity_id FROM import_change WHERE audit_id = (SELECT MAX(id) FROM audit_log)
+            """).fetchall()
+            self.assertEqual([tuple(row) for row in changes], [("member", saved["id"])])
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM audit_log WHERE action = 'import.commit'").fetchone()[0], 3)
+            self.assertIsNone(auth.verify_audit_chain(conn))
+
+    def test_single_row_retry_rechecks_candidate_and_serializes_submissions(self):
+        household_id, member_id = self.fixture()
+        filename = "fictional.csv"
+        data = self.family_file(member_id, head_row=False)
+        self.skip(filename, data, 2)
+        choice = {"retry_row": "2", "choice_family_2": str(member_id)}
+        review = self.select(filename, data, **choice)
+        old_token = re.search(r'name="review_token" value="([0-9a-f]{64})"', review)[1]
+        with closing(db.connect(self.db_path)) as conn:
+            svc.save_member(conn, household_id, member_id, birth_y=1988)
+        status, _, html = self.stage(filename, data, "commit", review_token=old_token, **choice)
+        self.assertEqual(status, 409)
+        self.assertIn("2행 가족만 검토", html)
+        self.assertNotIn('name="review_token"', html)
+        with closing(db.connect(self.db_path)) as conn:
+            self.assertEqual(svc.get_member(conn, household_id, member_id)["birth_y"], 1988)
+            self.assertEqual(self.outcomes(conn, data)[2][0], transfer.SKIP)
+
+        review = self.select(filename, data, **choice)
+        self.assertIn("<td>생년</td><td>1988</td><td>2000</td>", review)
+        token = re.search(r'name="review_token" value="([0-9a-f]{64})"', review)[1]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            requests = [pool.submit(self.stage, filename, data, "commit", review_token=token, **choice)
+                        for _ in range(2)]
+        self.assertEqual(sorted(request.result()[0] for request in requests), [200, 409])
+        with closing(db.connect(self.db_path)) as conn:
+            self.assertEqual(svc.get_member(conn, household_id, member_id)["birth_y"], 2000)
+            self.assertEqual(len(svc.members(conn, household_id)), 2)
+            self.assertEqual(self.outcomes(conn, data)[2][0], transfer.APPLIED)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM audit_log WHERE action = 'import.commit'").fetchone()[0], 3)
+
+    def test_single_row_retry_rejects_deleted_household_and_edited_source(self):
+        household_id, member_id = self.fixture()
+        filename = "fictional.csv"
+        data = self.family_file(member_id)
+        self.skip(filename, data, 3)
+        choice = {"retry_row": "3", "choice_family_3": "new"}
+        review = self.select(filename, data, **choice)
+        token = re.search(r'name="review_token" value="([0-9a-f]{64})"', review)[1]
+        edited = scenario.import_rows(scenario.HEAD_ROW, scenario.CORRECTED_ROW)
+        status, _, html = self.stage(filename, edited, "commit", review_token=token, **choice)
+        self.assertEqual(status, 409)
+        self.assertIn("현재 건너뛴 상태로 저장된 가족 행이 아닙니다.", html)
+        self.assertNotIn('name="review_token"', html)
+
+        with closing(db.connect(self.db_path)) as conn:
+            svc.delete_household(conn, household_id)
+            new_household = svc.create_household(conn, scenario.HEAD, chukwon_no=scenario.NUMBER)
+        status, _, html = self.stage(filename, data, "commit", review_token=token, **choice)
+        self.assertEqual(status, 409)
+        self.assertIn("이 가족 행에 연결된 축원이 없습니다.", html)
+        self.assertNotIn('name="review_token"', html)
+        with closing(db.connect(self.db_path)) as conn:
+            self.assertEqual(len(svc.members(conn, new_household)), 1)
+            self.assertEqual(self.outcomes(conn, data)[3][0], transfer.SKIP)
+
+    def test_single_row_retry_rolls_back_when_change_history_fails(self):
+        household_id, member_id = self.fixture()
+        filename = "fictional.csv"
+        data = self.family_file(member_id)
+        self.skip(filename, data, 3)
+        choices = {"family_3": "new"}
+        with closing(db.connect(self.db_path)) as conn:
+            actor = auth.get_user(conn, self.user_ids["admin"])
+            review = transfer.dry_run(conn, filename, data, choices, retry_row=3)
+            token = transfer.review_token(conn, review, choices, actor)
+            conn.execute("""
+                CREATE TEMP TRIGGER reject_retry_history BEFORE INSERT ON import_change
+                BEGIN SELECT RAISE(ABORT, '가상 변경 기록 실패'); END
+            """)
+            before = conn.serialize()
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "가상 변경 기록 실패"):
+                transfer.commit_import(conn, filename, data, choices, actor, token, retry_row=3)
+            self.assertEqual(conn.serialize(), before)
+            conn.execute("DROP TRIGGER reject_retry_history")
+            transfer.commit_import(conn, filename, data, choices, actor, token, retry_row=3)
+            self.assertEqual(len(svc.members(conn, household_id)), 3)
+            self.assertEqual(self.outcomes(conn, data)[3][0], transfer.APPLIED)
+
     def test_import_replay_preserves_accepted_and_rejected_household_choices(self):
         household_id, _ = self.fixture()
         headers = ("축원번호", "대주", "휴대전화", "도로명주소")
@@ -253,7 +382,9 @@ class FoundationImportTests(WebFixture):
         path = scenario.IMPORT_PATH
         ambiguous, review, result = self.skip(filename, data, 3)
         pages = {path: self.get(path, scenario.FILE_LABEL), path + "#ambiguous": ambiguous,
-                 path + "#review": review, path + "#result": result, path + "#replay": self.upload_review(filename, data)}
+                 path + "#review": review, path + "#result": result, path + "#replay": self.upload_review(filename, data),
+                 path + "#retry": self.stage(filename, data, None, retry_row="3")[2],
+                 path + "#retry-review": self.select(filename, data, retry_row="3", choice_family_3="new")}
         rendered = {url: FormHTML(html) for url, html in pages.items()}
         for url, label, role in scenario.LABELS:
             with self.subTest(url=url, label=label, role=role):

@@ -2,15 +2,18 @@
 
 from calendar import monthrange
 from datetime import date, timedelta
+from hmac import compare_digest
 from http import HTTPStatus
 
 from .. import db, services as svc
-from ..web import (badge, button, buttons, field, form, h, input_box, link, metrics, money,
+from ..web import (badge, button, buttons, field, form, h, hidden, input_box, link, metrics, money,
                    panel, select_box, table, textarea)
 
 
 ADJUST_KINDS = (("수정", "수정"), ("0원", "0원 처리"), ("취소", "취소"))
 CANCEL_WITH_PAYMENTS = "입금 내역이 있는 접수는 취소할 수 없습니다. 0원 처리를 사용해 주세요."
+EXTENSION_CHANGED = "연장 정보가 바뀌었거나 확인이 만료되었습니다. 새 미리보기를 확인해 주세요."
+ADJUSTMENT_CHANGED = "접수 정보가 바뀌었거나 확인이 만료되었습니다. 현재 금액과 정정 내용을 다시 확인해 주세요."
 
 
 def term_dates(record):
@@ -51,10 +54,22 @@ def extend(page, registration_id):
         raise svc.RuleError("진행 중인 동참금 접수만 기간을 연장할 수 있습니다.")
     old_start, old_end = term_dates(record)
     start, end = next_term(old_start, old_end)
+    review = db.signed_review(page.conn, "term.extend", [
+        page.user["id"], page.session_token, registration_id, event["id"],
+        old_start, old_end, start, end, record["pledged"], event["amount"],
+        record["slot_id"], record["slot_no"], record["location_label"],
+    ])
+    status = HTTPStatus.OK
     if page.fields is not None:
         if page.fields.get("confirm") == "1":
-            return save_extension(page, record, event, start, end)
-        page.error = "새 기간과 동참금을 확인해 주세요."
+            submitted = page.fields.get("review", "")
+            if submitted.isascii() and compare_digest(review, submitted):
+                return save_extension(page, record, event, start, end)
+            page.error = EXTENSION_CHANGED
+            status = HTTPStatus.CONFLICT
+        else:
+            page.error = "새 기간과 동참금을 확인해 주세요."
+            status = HTTPStatus.UNPROCESSABLE_ENTITY
 
     preview = table(("항목", "기존 접수", "연장 접수"), [
         ("시작일", h(old_start), h(start)),
@@ -62,16 +77,18 @@ def extend(page, registration_id):
         ("동참금", h(money(record["pledged"])), h(money(event["amount"]))),
     ])
     if record["slot_id"] is not None:
-        preview += f'<p class="hint">{h(record["slot_no"])}번 등 위치를 연장 접수로 옮깁니다.</p>'
+        preview += (f'<p class="hint">{h(record["slot_no"])}번 등 위치'
+                    f'({h(record["location_label"])})를 연장 접수로 옮깁니다.</p>')
     controls = (
-        field("새 기간과 동참금을 확인했습니다", input_box, "confirm", "1",
+        hidden("review", review)
+        + field("새 기간과 동참금을 확인했습니다", input_box, "confirm", "1",
               type="checkbox", required=True, autofocus=True, wide=True)
         + buttons(button("기간 연장 저장", class_="primary"))
     )
     body = panel("연장 미리보기", preview + form(
         f"{path}/extend", controls, class_="form-grid", data_confirm="이 기간으로 연장 접수를 저장하시겠습니까?"
     ))
-    return page.content("기간 연장", body, back=path, status=page.error_status())
+    return page.content("기간 연장", body, back=path, status=status)
 
 
 def save_extension(page, record, event, start, end):
@@ -102,41 +119,76 @@ def save_extension(page, record, event, start, end):
 
 
 def adjust(page, registration_id):
+    # Read the revision before the summary so a concurrent write during GET cannot
+    # pair an older amount with the latest correction ID. POST holds the write lock.
+    history = page.conn.execute("""
+        SELECT id, kind, before_pledged, after_pledged, reason, created_at
+        FROM arrears_adjustment WHERE registration_id = ? ORDER BY id DESC
+    """, (registration_id,)).fetchall()
     record = svc.get_registration(page.conn, registration_id)
     path = f"/intake/{registration_id}"
     values = page.fields or {}
     active = record["status"] == "접수"
+    has_payments = bool(svc.payments(page.conn, registration_id))
+    review = db.signed_review(page.conn, "term.adjust", [
+        page.user["id"], page.session_token, registration_id, history[0]["id"] if history else None,
+        record["status"], record["pledged"], record["paid"], has_payments,
+        record["slot_id"], record["slot_no"], record["location_label"],
+        record["event_name"], record["applicant"], term_dates(record),
+    ])
+    conflict = False
     if page.fields is not None:
-        if not active:
-            raise svc.RuleError("진행 중인 접수만 미수를 정정할 수 있습니다.")
-        correction = page.attempt(lambda: adjustment_values(page.conn, record, values))
-        if correction is not None:
-            save_adjustment(page, record, *correction)
-            return page.redirect(f"{path}/adjust", "arrears-adjusted")
+        submitted = values.get("review", "")
+        digest = db.signed_review(page.conn, "term.adjust.request", [
+            page.user["id"], page.session_token, registration_id, submitted,
+            values.get("kind"), values.get("pledged"), values.get("reason"),
+        ])
+        if submitted.isascii() and compare_digest(review, submitted):
+            if not active:
+                raise svc.RuleError("진행 중인 접수만 미수를 정정할 수 있습니다.")
+            correction = page.attempt(lambda: adjustment_values(record, values, has_payments))
+            if correction is not None:
+                save_adjustment(page, record, *correction, request_digest=digest)
+                return page.redirect(f"{path}/adjust", "arrears-adjusted")
+        else:
+            # A committed correction advances the review, including on cancellation.
+            saved = len(submitted) == len(review) and page.conn.execute("""
+                SELECT 1 FROM audit_log a JOIN arrears_adjustment c ON c.id = a.entity_id
+                WHERE c.registration_id = ? AND a.action = 'term.adjust' AND a.entity = 'arrears_adjustment'
+                  AND a.actor_id = ? AND json_extract(a.detail_json, '$.related.request_digest') = ?
+            """, (registration_id, page.user["id"], digest)).fetchone()
+            if saved:
+                page.query["notice"] = "arrears-adjusted"
+                values = {}
+            else:
+                page.error = ADJUSTMENT_CHANGED
+                conflict = True
 
     body = adjustment_summary(page.conn, record)
-    history = page.conn.execute("""
-        SELECT kind, before_pledged, after_pledged, reason, created_at
-        FROM arrears_adjustment WHERE registration_id = ? ORDER BY id DESC
-    """, (registration_id,))
     kinds = dict(ADJUST_KINDS)
     body += panel("미수 정정 이력", table(("정정 시각", "처리", "이전 동참금", "정정 동참금", "사유"), [
         (h(row["created_at"][:16].replace("T", " ")), h(kinds[row["kind"]]),
          h(money(row["before_pledged"])), h(money(row["after_pledged"])), h(row["reason"]))
         for row in history
     ], "미수 정정 이력이 없습니다."))
-    if active:
+    if active or values:
         controls = (
-            field("처리 방법", select_box, "kind", ADJUST_KINDS, values.get("kind", "수정"), autofocus=True)
+            field("처리 방법", select_box, "kind", ADJUST_KINDS, values.get("kind", "수정"),
+                  autofocus=active, disabled=not active)
             + field("동참금 (원)", input_box, "pledged", values.get("pledged", record["pledged"]), type="number",
-                    min=0, max=svc.MAX_MONEY, hint="수정할 때 입력합니다. 0원 처리는 미수만 없앱니다.")
+                    min=0, max=svc.MAX_MONEY, readonly=not active,
+                    hint="수정할 때 입력합니다. 0원 처리는 미수만 없앱니다.")
             + field("정정 사유", textarea, "reason", values.get("reason"), maxlength=2000, required=True,
-                    rows=2, wide=True)
-            + buttons(button("미수 정정 저장", class_="primary"))
+                    rows=2, wide=True, readonly=not active)
         )
-        body += panel("정정 입력", form(f"{path}/adjust", controls, class_="form-grid",
-                                      data_confirm="이 내용으로 미수 정정을 저장하시겠습니까?"))
-    return page.content("미수 정정", body, back=path, status=page.error_status())
+        if active:
+            controls += hidden("review", review) + buttons(button("미수 정정 저장", class_="primary"))
+            body += panel("정정 입력", form(f"{path}/adjust", controls, class_="form-grid",
+                                          data_confirm="이 내용으로 미수 정정을 저장하시겠습니까?"))
+        else:
+            body += panel("취소 전에 입력한 내용", f'<div class="form-grid">{controls}</div>')
+    return page.content("미수 정정", body, back=path,
+                        status=HTTPStatus.CONFLICT if conflict else page.error_status())
 
 
 def adjustment_summary(conn, record):
@@ -154,7 +206,7 @@ def adjustment_summary(conn, record):
     return panel("접수 정보", subtitle + amounts + table(("항목", "내용"), details))
 
 
-def adjustment_values(conn, record, fields):
+def adjustment_values(record, fields, has_payments):
     kind = svc.choice(fields.get("kind"), "처리 방법", dict(ADJUST_KINDS))
     reason = svc.clean(fields.get("reason"), "정정 사유", required=True, limit=2000)
     paid = record["paid"]
@@ -165,13 +217,13 @@ def adjustment_values(conn, record, fields):
     elif kind == "0원":
         pledged = paid
     else:
-        if svc.payments(conn, record["id"]):
+        if has_payments:
             raise svc.RuleError(CANCEL_WITH_PAYMENTS)
         pledged = 0
     return kind, reason, pledged
 
 
-def save_adjustment(page, record, kind, reason, pledged):
+def save_adjustment(page, record, kind, reason, pledged, *, request_digest):
     status, slot = ("취소", None) if kind == "취소" else (record["status"], record["slot_id"])
     registration_id = record["id"]
     page.conn.execute("UPDATE registration SET pledged = ?, status = ?, slot_id = ? WHERE id = ?",
@@ -185,5 +237,5 @@ def save_adjustment(page, record, kind, reason, pledged):
         "arrears_adjustment", adjustment_id, "kind", "before_pledged", "after_pledged", "reason",
         before={key: record[key] for key in ("pledged", "status", "slot_id")},
         after={"kind": kind, "pledged": pledged, "status": status, "slot_id": slot},
-        related={"registration": registration_id},
+        related={"registration": registration_id, "request_digest": request_digest},
     )

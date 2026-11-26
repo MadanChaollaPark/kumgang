@@ -2,6 +2,7 @@
 
 import re
 import secrets
+from urllib.parse import urlencode
 
 
 NEW = "/sinsu/new?member={member}"
@@ -70,6 +71,7 @@ def reading_journey(page, expect, screenshots, ctx):
     role("button", "저장").click()
     status("가족 정보를 저장했습니다.")
 
+    page.wait_for_load_state("load")
     page.keyboard.press("Alt+n")
     expect(role("heading", "저장된 신수")).to_be_visible()
     role("link", "축원에서 신수 입력").click()
@@ -78,6 +80,7 @@ def reading_journey(page, expect, screenshots, ctx):
     role("link", head).click()
     entry = role("link", member + " 신수 입력")
     expect(entry).to_have_attribute("href", re.compile(r"^/sinsu/new\?member=\d+$"))
+    new_path = entry.get_attribute("href")
     entry.click()
     expect(label("조회 연도")).to_be_focused()
     expect(label("조회 연도")).to_have_value(re.compile(r"^20\d\d$"))
@@ -94,15 +97,36 @@ def reading_journey(page, expect, screenshots, ctx):
     label("윤달").select_option("1")
     original = "한 해를 돌아보며 고마웠던 순간을 기록합니다."
     label("신수 내용").fill(original)
+    entry_fields = page.locator("form.form-grid").evaluate("form => Object.fromEntries(new FormData(form))")
     label("조회 연도").press("Enter")
     status("신수 자료를 저장했습니다.")
     expect(role("button", "신수 삭제")).to_have_count(0)
     role("link", "돌아가기").click()
     saved = role("link", member)
     record_path = saved.get_attribute("href")
+    replay = page.request.post(new_path, data=urlencode(entry_fields), max_redirects=0,
+                               headers={"Content-Type": "application/x-www-form-urlencoded"})
+    assert replay.status == 303, f"Replay returned HTTP {replay.status}"
+    assert replay.headers["location"].split("?")[0] == record_path
+    page.reload()
+    expect(saved).to_have_count(1)
     expect(role("cell", "2034년 년신수")).to_be_visible()
     saved.click()
     reference(page, 2034, 43, "들삼재")
+
+    other_tab = page.context.new_page()
+    other_tab.goto(new_path)
+    for name, key in (("조회 연도", "reading_year"), ("신수 내용", "text")):
+        other_tab.get_by_label(name, exact=True).fill(entry_fields[key])
+    other_tab.get_by_label("성별", exact=True).select_option("여")
+    other_tab.get_by_label("윤달", exact=True).select_option("1")
+    other_tab.get_by_role("button", name="저장", exact=True).click()
+    expect(other_tab.get_by_role("status")).to_have_text("신수 자료를 저장했습니다.")
+    assert other_tab.url.split("?")[0] != page.url.split("?")[0]
+
+    other_tab.goto(record_path)
+    stale_text = "오래된 탭에 작성한 초안입니다."
+    other_tab.get_by_label("신수 내용", exact=True).fill(stale_text)
 
     paper = page.locator(".print-paper")
     role("link", "인쇄 미리보기").click()
@@ -118,6 +142,13 @@ def reading_journey(page, expect, screenshots, ctx):
     status("신수 자료를 저장했습니다.")
     expect(label("신수 내용")).to_have_value(revised)
     reference(page, 2035, 44, "누울삼재")
+    other_tab.get_by_role("button", name="저장", exact=True).click()
+    expect(other_tab.get_by_role("alert")).to_contain_text("신수 기록이 변경되었습니다.")
+    expect(other_tab.get_by_label("현재 신수 내용", exact=True)).to_have_value(revised)
+    expect(other_tab.get_by_label("제출한 초안 내용", exact=True)).to_have_value(stale_text)
+    expect(other_tab.get_by_label("신수 내용", exact=True)).to_have_value(stale_text)
+    expect(other_tab.get_by_role("button", name="비교 후 다시 저장", exact=True)).to_be_visible()
+    other_tab.close()
     role("link", "인쇄 미리보기").click()
     expect(paper).to_have_count(1)
     expect(paper.get_by_role("heading", name="평생신수", exact=True)).to_be_visible()
@@ -152,20 +183,31 @@ def reading_journey(page, expect, screenshots, ctx):
     ctx.login("admin", ctx.admin_password)
     page.goto(record_path)
     delete = role("button", "신수 삭제")
+    other_tab = page.context.new_page()
+    other_tab.goto(record_path)
+    latest = "삭제하기 전에 다른 탭에서 정정한 내용입니다."
+    other_tab.get_by_label("신수 내용", exact=True).fill(latest)
+    other_tab.get_by_role("button", name="저장", exact=True).click()
+    expect(other_tab.get_by_role("status")).to_have_text("신수 자료를 저장했습니다.")
+    other_tab.close()
+    page.once("dialog", lambda dialog: dialog.accept())
+    delete.click()
+    expect(page.get_by_role("alert")).to_contain_text("신수 기록이 변경되었습니다.")
+    expect(label("신수 내용")).to_have_value(latest)
     page.once("dialog", lambda dialog: dialog.dismiss())
     delete.click()
     expect(role("heading", "신수 기록")).to_be_visible()
     page.once("dialog", lambda dialog: dialog.accept())
     delete.click()
     status("신수 자료를 삭제했습니다.")
-    expect(role("link", member)).to_have_count(0)
+    expect(role("link", member)).to_have_count(1)
     assert page.goto(record_path + "/print").status == 404
-    for action, count in (("sinsu.editor", 2), ("sinsu.remove", 1)):
+    for action, count in (("sinsu.editor", 4), ("sinsu.remove", 1)):
         page.goto("/admin/audit?action=" + action)
         expect(role("cell", action)).to_have_count(count)
         status("감사 기록 연결이 정상입니다.")
         if action == "sinsu.editor":
-            expect(role("cell", clerk_name)).to_have_count(count)
+            expect(role("cell", clerk_name)).to_have_count(3)
 
 
 SCENARIOS = (("K11. 가족 신수 입력·저장·정정·인쇄·삭제", reading_journey, ("k11_reading.png",)),)

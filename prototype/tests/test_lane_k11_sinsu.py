@@ -1,7 +1,10 @@
 """K11 staff-authored readings, route permissions and browser labels."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
+import re
+from threading import Barrier
 import unittest
 
 from test_round3 import FormHTML
@@ -29,8 +32,19 @@ class SinsuTests(WebFixture):
         return {"kind": "년신수", "reading_year": 2027, "gender": "여", "leap_month": 1, "text": self.original,
                 **overrides}
 
+    def protection_fields(self, body):
+        return dict(re.findall(r'<input name="(revision|submission_key)" value="([^"]+)" type="hidden">', body))
+
+    def reviewed_fields(self, path, fields, headers=None):
+        status, _, body = self.request(path, headers=headers)
+        self.assertEqual(status, 200)
+        protection = self.protection_fields(body)
+        self.assertTrue(protection)
+        return {**protection, **fields}
+
     def save(self, path=None, **overrides):
-        return self.submit(path or self.new_path, self.fields(**overrides), "sinsu-saved").split("?")[0]
+        path = path or self.new_path
+        return self.submit(path, self.reviewed_fields(path, self.fields(**overrides)), "sinsu-saved").split("?")[0]
 
     def record(self, path):
         with self.connection() as conn:
@@ -67,7 +81,7 @@ class SinsuTests(WebFixture):
             self.assertNotIn("readonly", controls[key])
         self.assertIn("required", controls["birth_y"])
         self.assertNotIn("leap_month", controls)
-        self.assertEqual(self.request(missing_path, self.fields(leap_month=0))[0], 422)
+        self.assertEqual(self.request(missing_path, self.reviewed_fields(missing_path, self.fields(leap_month=0)))[0], 422)
         partial = self.record(self.save(missing_path, birth_y=1980, leap_month=0, gender=""))
         self.assertEqual((partial["birth_y"], partial["birth_m"], partial["birth_d"], partial["birth_hour"],
                           partial["gender"]), (1980, None, None, "", ""))
@@ -126,7 +140,7 @@ class SinsuTests(WebFixture):
                         self.assertEqual((result["year_reference"]["zodiac"], result["year_reference"]["samjae"]),
                                          (zodiac, phase))
                         self.get(saved + "/print", f"삼재 · {phase or '해당 없음'}")
-        rejected = self.request(self.new_path, self.fields(reading_year=2022, text="  "))
+        rejected = self.request(self.new_path, self.reviewed_fields(self.new_path, self.fields(text="  ")))
         self.assertEqual(rejected[0], 422)
         self.assertIn("신수 내용을(를) 입력해 주세요.", rejected[2])
 
@@ -179,7 +193,7 @@ class SinsuTests(WebFixture):
         with self.connection() as conn:
             solar = svc.save_member(conn, self.household_id, name="가상양력", relation="자녀", birth_y=1992)
         solar_path = f"/sinsu/new?member={solar}"
-        status, _, body = self.request(solar_path, self.fields(calendar="음"))
+        status, _, body = self.request(solar_path, self.reviewed_fields(solar_path, self.fields(calendar="음")))
         self.assertEqual(status, 422)
         self.assertIn("윤달은 음력 날짜에만 선택할 수 있습니다.", body)
         self.assertIn(self.original, body)
@@ -190,20 +204,21 @@ class SinsuTests(WebFixture):
                              (solar_path, self.fields(leap_month=0, gender="기타")),
                              (solar_path, self.fields(leap_month=0, text="가" * 2001))):
             with self.subTest(path=path, fields=tuple(fields)):
-                self.assertEqual(self.request(path, fields)[0], 422)
+                self.assertEqual(self.request(path, self.reviewed_fields(path, fields))[0], 422)
         with self.connection() as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM sinsu_reading").fetchone()[0], 0)
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM audit_log WHERE action = 'sinsu.editor'").fetchone()[0], 0)
         self.assertEqual(self.record(self.save())["leap_month"], 1)
         default_solar = self.fields()
         del default_solar["leap_month"]
-        saved = self.submit(solar_path, default_solar, "sinsu-saved").split("?")[0]
+        saved = self.submit(solar_path, self.reviewed_fields(solar_path, default_solar), "sinsu-saved").split("?")[0]
         self.assertEqual(self.record(saved)["leap_month"], 0)
-        self.assertEqual(self.request(saved, self.fields())[0], 422)
+        self.assertEqual(self.request(saved, self.reviewed_fields(saved, self.fields()))[0], 422)
 
     def test_sinsu_edit_regenerates_and_delete_is_admin_only_and_audited(self):
         clerk, viewer = self.as_user("clerk"), self.as_user("viewer")
-        status, headers, _ = self.request(self.new_path, self.fields(), headers=clerk)
+        creation = self.reviewed_fields(self.new_path, self.fields(), clerk)
+        status, headers, _ = self.request(self.new_path, creation, headers=clerk)
         self.assertEqual(status, 303)
         path = headers["Location"].split("?")[0]
         prior = self.record(path)
@@ -216,8 +231,8 @@ class SinsuTests(WebFixture):
             self.assertNotIn(">신수 삭제</button>", body)
 
         replacement = "가상 비공개 정정 내용"
-        status, headers, _ = self.request(path, self.fields(kind="평생신수", reading_year=2022, text=replacement),
-                                          headers=clerk)
+        update = self.reviewed_fields(path, self.fields(kind="평생신수", reading_year=2022, text=replacement), clerk)
+        status, headers, _ = self.request(path, update, headers=clerk)
         self.assertEqual((status, headers["Location"]), (303, path + "?notice=sinsu-saved"))
         current = self.record(path)
         self.assertEqual((current["id"], current["created_at"]), (prior["id"], prior["created_at"]))
@@ -226,13 +241,14 @@ class SinsuTests(WebFixture):
         self.assertEqual(result["year_reference"]["samjae"], "들삼재")
         self.assertEqual(result["year_reference"]["counting_age"], 31)
         self.get(path + "/print", "삼재 · 들삼재")
-        self.assertEqual(self.request(path, self.fields(text=""), headers=clerk)[0], 422)
+        self.assertEqual(self.request(path, self.reviewed_fields(path, self.fields(text=""), clerk), clerk)[0], 422)
         self.assertEqual(self.record(path)["result_json"], current["result_json"])
         for headers in (clerk, viewer):
             self.assertEqual(self.request(path + "/delete", {"confirm": "1"}, headers=headers)[0], 403)
         self.get(path, 'data-confirm="이 신수 자료를 삭제하시겠습니까?"')
         self.assertEqual(self.request(path + "/delete", {})[0], 422)
-        self.assertEqual(self.submit(path + "/delete", {"confirm": "1"}, "sinsu-deleted"), "/sinsu?notice=sinsu-deleted")
+        deletion = self.reviewed_fields(path, {"confirm": "1"})
+        self.assertEqual(self.submit(path + "/delete", deletion, "sinsu-deleted"), "/sinsu?notice=sinsu-deleted")
         self.assertIsNone(self.record(path))
         self.assertNotEqual(self.save(), path)
         self.assertEqual(self.request(path)[0], 404)
@@ -267,10 +283,104 @@ class SinsuTests(WebFixture):
         preview = self.get(path + "/print", "&lt;/textarea&gt;&lt;script&gt;alert(1)&lt;/script&gt;<br>")
         self.assertIn("&lt;b&gt;가상 기록&lt;/b&gt; &amp; 달", preview)
         self.assertIn("(직인)", preview)
-        status, _, rejected = self.request(path, self.fields(text=entered, kind="기타"))
+        status, _, rejected = self.request(path, self.reviewed_fields(path, self.fields(text=entered, kind="기타")))
         self.assertEqual(status, 422)
         self.assertIn("&lt;/textarea&gt;&lt;script&gt;alert(1)&lt;/script&gt;", rejected)
         self.assertNotIn("<script>alert(1)</script>", rejected)
+
+    def test_sinsu_stale_edit_and_delete_show_current_and_preserve_draft(self):
+        path = self.save()
+        draft_text = "가상 초안\n<em>제출한 문구</em>"
+        clerk = self.as_user("clerk")
+        draft = self.reviewed_fields(path, self.fields(reading_year=2029, text=draft_text), clerk)
+        deletion = self.reviewed_fields(path, {"confirm": "1"})
+        current_text = "가상 최신 문구"
+        self.save(path, kind="평생신수", text=current_text)
+        current = dict(self.record(path))
+
+        status, _, body = self.request(path, draft, clerk)
+        self.assertEqual(status, 409)
+        self.assertIn("기록과 초안 비교", body)
+        self.assertIn(f"{current_text}</textarea>", body)
+        self.assertIn("가상 초안\n&lt;em&gt;제출한 문구&lt;/em&gt;</textarea>", body)
+        self.assertIn('name="reading_year" value="2029"', body)
+        self.assertIn("비교 후 다시 저장", body)
+        revised = self.protection_fields(body)
+        self.assertNotEqual(revised["revision"], draft["revision"])
+
+        status, _, body = self.request(path + "/delete", deletion)
+        self.assertEqual(status, 409)
+        self.assertIn(f"{current_text}</textarea>", body)
+        self.assertEqual(self.protection_fields(body), revised)
+        self.assertEqual(self.request(path, self.fields(), clerk)[0], 409)
+        self.assertEqual(self.request(path + "/delete", {"confirm": "1"})[0], 409)
+        self.assertEqual(dict(self.record(path)), current)
+        with self.connection() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM audit_log WHERE entity = 'sinsu_reading'").fetchone()[0], 2)
+
+        reviewed_draft = {**draft, **revised}
+        self.assertEqual(self.request(path, reviewed_draft, clerk)[0], 303)
+        self.assertEqual(self.result(path)["text"], draft_text)
+        self.assertEqual(self.request(path, reviewed_draft, clerk)[0], 409)
+        self.assertEqual(self.request(path + "/delete", {**deletion, **revised})[0], 409)
+        deletion = self.reviewed_fields(path, {"confirm": "1"})
+        self.assertEqual(self.request(path + "/delete", deletion)[0], 303)
+        self.assertEqual(self.request(path + "/delete", deletion)[0], 404)
+        status, _, body = self.request(path, draft, clerk)
+        self.assertEqual(status, 409)
+        self.assertIn("신수 기록이 삭제되었습니다.", body)
+        self.assertIn("&lt;em&gt;제출한 문구&lt;/em&gt;", body)
+        self.assertNotIn("비교 후 다시 저장", body)
+        with self.connection() as conn:
+            entries = conn.execute("SELECT action FROM audit_log WHERE entity = 'sinsu_reading' ORDER BY id")
+            self.assertEqual([row[0] for row in entries], ["sinsu.editor"] * 3 + ["sinsu.remove"])
+            self.assertIsNone(auth.verify_audit_chain(conn))
+
+    def test_sinsu_new_form_replays_once_and_fresh_form_can_create_a_separate_record(self):
+        fields = self.reviewed_fields(self.new_path, self.fields())
+        barrier = Barrier(2)
+
+        def submit_together():
+            barrier.wait(timeout=5)
+            return self.request(self.new_path, fields)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(submit_together) for _ in range(2)]
+            responses = [future.result(timeout=10) for future in futures]
+        locations = [headers.get("Location") for _, headers, _ in responses]
+        self.assertEqual([status for status, _, _ in responses], [303, 303])
+        self.assertEqual(locations[0], locations[1])
+        path = locations[0].split("?")[0]
+        self.get(path + "/print", self.original.splitlines()[0])
+
+        status, _, body = self.request(self.new_path, {**fields, "text": "가상 별도 초안"})
+        self.assertEqual(status, 409)
+        self.assertIn("가상 별도 초안", body)
+        self.assertIn("새 신수 양식 열기", body)
+        self.assertIn(self.original, body)
+        separate = self.save()
+        self.assertNotEqual(separate, path)
+        self.assertEqual(self.result(separate), self.result(path))
+        with self.connection() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM sinsu_reading").fetchone()[0], 2)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM audit_log WHERE action = 'sinsu.editor'").fetchone()[0], 2)
+
+        self.submit(path + "/delete", self.reviewed_fields(path, {"confirm": "1"}), "sinsu-deleted")
+        self.assertEqual(self.request(self.new_path, fields)[0], 409)
+        self.assertIsNone(self.record(path))
+        with self.connection() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM sinsu_reading").fetchone()[0], 1)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM audit_log WHERE action = 'sinsu.editor'").fetchone()[0], 2)
+
+    def test_sinsu_invalid_creation_can_be_corrected_with_same_key(self):
+        fields = self.reviewed_fields(self.new_path, self.fields(kind="기타"))
+        status, _, body = self.request(self.new_path, fields)
+        self.assertEqual(status, 422)
+        self.assertEqual(self.protection_fields(body), {"submission_key": fields["submission_key"]})
+        self.assertIn(self.original, body)
+        fields["kind"] = "년신수"
+        location = self.submit(self.new_path, fields, "sinsu-saved")
+        self.assertEqual(self.submit(self.new_path, fields, "sinsu-saved"), location)
 
     def test_sinsu_reads_and_updates_existing_snapshots(self):
         legacy_text = "가상 기존 수기 자료 <em>기록</em>"

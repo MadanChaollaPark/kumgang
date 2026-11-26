@@ -10,7 +10,7 @@ import secrets
 import sqlite3
 
 KST = timezone(timedelta(hours=9), "KST")
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 DB_SIDECARS = ("-wal", "-shm", "-journal")
 
 RECEIPT_ITEM = """
@@ -352,6 +352,12 @@ SCHEMA = f"""
         updated_at TEXT NOT NULL,
         CHECK (leap_month = 0 OR calendar = '음')
     );
+    -- Receipts keep their original reading ID after the reading is deleted.
+    CREATE TABLE IF NOT EXISTS sinsu_submission (
+        nonce TEXT PRIMARY KEY NOT NULL,
+        request_digest TEXT NOT NULL,
+        reading_id INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS living_rite (
         id INTEGER PRIMARY KEY,
         household_id INTEGER NOT NULL REFERENCES household(id) ON DELETE CASCADE,
@@ -484,6 +490,7 @@ def init(conn):
                 if "applied_hash" not in column_names(conn, table):
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN applied_hash TEXT")
         migrate_schema7(conn)
+        migrate_schema8(conn)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -536,6 +543,30 @@ def migrate_schema7(conn):
     conn.execute("CREATE INDEX IF NOT EXISTS arrears_registration ON arrears_adjustment(registration_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS living_rite_household ON living_rite(household_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS sinsu_member ON sinsu_reading(member_id)")
+
+
+SCHEMA8_COLUMNS = {
+    "sinsu_reading": (("revision", "INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0)"),),
+    "spirit": (("memorial_revision", "TEXT NOT NULL DEFAULT ''"),),
+}
+SCHEMA8_TABLES = frozenset(("sinsu_submission",))
+
+
+def migrate_schema8(conn):
+    for table, columns in SCHEMA8_COLUMNS.items():
+        present = column_names(conn, table)
+        for name, definition in columns:
+            if name not in present:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+    # Each spirit has a revision even when no plan exists or a deleted spirit ID is reused.
+    conn.execute("UPDATE spirit SET memorial_revision = lower(hex(randomblob(16))) WHERE memorial_revision = ''")
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS spirit_memorial_revision_insert
+        AFTER INSERT ON spirit WHEN NEW.memorial_revision = ''
+        BEGIN
+            UPDATE spirit SET memorial_revision = lower(hex(randomblob(16))) WHERE id = NEW.id;
+        END
+    """)
 
 
 def check_schema_version(conn):
