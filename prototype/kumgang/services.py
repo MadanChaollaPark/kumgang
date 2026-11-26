@@ -1212,7 +1212,11 @@ def schedule_month(month):
 
 def schedules(conn, start, end):
     return conn.execute("""
-        SELECT * FROM schedule WHERE date BETWEEN ? AND ? ORDER BY date, start_time, id
+        SELECT s.*, spirit.name AS memorial_spirit_name
+        FROM schedule s
+        LEFT JOIN memorial_plan p ON p.id = s.memorial_plan_id
+        LEFT JOIN spirit ON spirit.id = p.spirit_id
+        WHERE s.date BETWEEN ? AND ? ORDER BY s.date, s.start_time, s.id
     """, (start, end)).fetchall()
 
 

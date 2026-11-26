@@ -39,6 +39,27 @@ def reading_journey(page, expect, screenshots, ctx):
     def status(message):
         expect(page.get_by_role("status")).to_have_text(message)
 
+    def save_family(name, hour):
+        for field, value in (("성명", name), ("관계", "자녀"), ("생년", "1992"), ("생월", "4"),
+                             ("생일", "18"), ("생시", hour)):
+            label(field).fill(value)
+        label("음양").select_option("음")
+        role("button", "저장").click()
+        status("가족 정보를 저장했습니다.")
+
+    def open_draft(tab, path, text):
+        tab.goto(path)
+        tab.get_by_label("신수 내용", exact=True).fill(text)
+        tab.get_by_label("윤달", exact=True).select_option("1")
+
+    def check_draft_conflict(tab, text):
+        tab.get_by_role("button", name="저장", exact=True).click()
+        expect(tab.get_by_role("alert")).to_contain_text("가족 정보가 변경되었습니다.")
+        expect(tab.get_by_label("제출한 초안 내용", exact=True)).to_have_value(text)
+        expect(tab.get_by_role("link", name="축원에서 대상 선택", exact=True)).to_have_attribute("href", "/chukwon")
+        expect(tab.get_by_role("button", name="저장", exact=True)).to_have_count(0)
+        expect(tab.get_by_role("link", name="가족사항 보기", exact=True)).to_have_count(0)
+
     def reference(container, year, age, phase):
         expect(container.get_by_role("heading", name="전통 연도 참고", exact=True)).to_be_visible()
         for text in (f"기록된 생년 1992년 · 조회 연도 {year}년", "띠 · 원숭이띠", f"세는나이 · {age}세",
@@ -63,13 +84,10 @@ def reading_journey(page, expect, screenshots, ctx):
     label("대주 성명").fill(head)
     label("대주 성명").press("Enter")
     status("축원을 저장했습니다.")
+    household_path = page.url.split("?")[0]
     role("link", "가족입력").click()
-    for name, value in (("성명", member), ("관계", "자녀"), ("생년", "1992"), ("생월", "4"),
-                        ("생일", "18"), ("생시", "오전 9시")):
-        label(name).fill(value)
-    label("음양").select_option("음")
-    role("button", "저장").click()
-    status("가족 정보를 저장했습니다.")
+    save_family(member, "오전 9시")
+    member_edit = role("link", member + " 가족 수정").get_attribute("href")
 
     page.wait_for_load_state("load")
     page.keyboard.press("Alt+n")
@@ -168,6 +186,18 @@ def reading_journey(page, expect, screenshots, ctx):
     page.emulate_media(media="screen")
     page.screenshot(path=screenshots / "k11_reading.png", full_page=True)
 
+    other_tab = page.context.new_page()
+    source_draft = "가족 정보를 확인하기 전에 작성한 초안입니다."
+    open_draft(other_tab, new_path, source_draft)
+    page.goto(member_edit)
+    label("생시").fill("오후 3시")
+    role("button", "저장").click()
+    status("가족 정보를 저장했습니다.")
+    check_draft_conflict(other_tab, source_draft)
+    expect(other_tab.get_by_role("cell", name="오전 9시", exact=True)).to_be_visible()
+    expect(other_tab.get_by_role("cell", name="오후 3시", exact=True)).to_have_count(0)
+    other_tab.close()
+
     role("button", "로그아웃").click()
     ctx.login("viewer", ctx.viewer_password)
     page.goto(record_path)
@@ -202,6 +232,39 @@ def reading_journey(page, expect, screenshots, ctx):
     status("신수 자료를 삭제했습니다.")
     expect(role("link", member)).to_have_count(1)
     assert page.goto(record_path + "/print").status == 404
+
+    def delete_family():
+        page.goto(member_edit)
+        page.once("dialog", lambda dialog: dialog.accept())
+        role("button", "삭제").click()
+        status("가족 정보를 삭제했습니다.")
+
+    other_tab = page.context.new_page()
+    same_household_draft = "같은 세대에서 삭제한 가족에게 작성한 초안입니다."
+    open_draft(other_tab, new_path, same_household_draft)
+    delete_family()
+    page.goto(household_path)
+    role("link", "가족입력").click()
+    save_family(member, "오후 3시")
+    expect(role("link", member + " 신수 입력")).to_have_attribute("href", new_path)
+    check_draft_conflict(other_tab, same_household_draft)
+
+    other_household_draft = "다른 세대에서 번호를 다시 쓰기 전에 작성한 초안입니다."
+    open_draft(other_tab, new_path, other_household_draft)
+    delete_family()
+    page.goto("/chukwon/new")
+    replacement = "가상 대체 세대 대주"
+    label("대주 성명").fill(replacement)
+    label("대주 성명").press("Enter")
+    status("축원을 저장했습니다.")
+    expect(role("link", replacement + " 신수 입력")).to_have_attribute("href", new_path)
+    check_draft_conflict(other_tab, other_household_draft)
+    expect(other_tab.get_by_text(replacement)).to_have_count(0)
+    other_tab.close()
+    page.goto("/sinsu")
+    expect(role("link", member)).to_have_count(1)
+    expect(role("link", replacement)).to_have_count(0)
+
     for action, count in (("sinsu.editor", 4), ("sinsu.remove", 1)):
         page.goto("/admin/audit?action=" + action)
         expect(role("cell", action)).to_have_count(count)

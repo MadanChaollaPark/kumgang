@@ -37,6 +37,10 @@ def schedule_plan_path(conn, plan_id):
     return plan_path(row["household_id"], row["id"])
 
 
+def schedule_title(name, seq):
+    return f"{name} 영가 {RITES[seq - 1]}"
+
+
 def saved_plan(conn, spirit_id):
     rows = conn.execute("""
         SELECT p.*, s.memorial_seq, s.date AS schedule_date
@@ -99,8 +103,8 @@ def save_plan(page, path, spirit, prior, prior_dates):
         VALUES (?, '49재', ?, ?, ?)
         ON CONFLICT (memorial_plan_id, memorial_seq) DO UPDATE SET
             date = excluded.date, category = excluded.category, title = excluded.title
-    """, [(day, f'{spirit["name"]} 영가 {rite}', plan_id, seq)
-          for seq, (rite, day) in enumerate(zip(RITES, dates), 1)])
+    """, [(day, schedule_title(spirit["name"], seq), plan_id, seq)
+          for seq, day in enumerate(dates, 1)])
     conn.execute("DELETE FROM schedule WHERE memorial_plan_id = ? AND memorial_seq IS NULL", (plan_id,))
     spirit_updated = spirit["death_date"] in (None, "")
     conn.execute("UPDATE spirit SET death_date = ?, memorial_revision = ? WHERE id = ?",

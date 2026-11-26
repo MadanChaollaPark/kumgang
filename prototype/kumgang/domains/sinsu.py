@@ -15,6 +15,7 @@ from ..web import (button, buttons, field, form, h, hidden, input_box, link, pan
 ANNUAL, LIFETIME = KINDS = ("년신수", "평생신수")
 CALENDARS = {"양": "양력", "음": "음력"}
 BIRTH_PARTS = ("birth_y", "birth_m", "birth_d")
+SOURCE_FIELDS = ("reading_identity", "household_id", "name", "calendar", *BIRTH_PARTS, "birth_hour")
 AUDIT_VALUES = ("kind", "reading_year")
 ENTRY_FIELDS = ("kind", "reading_year", "gender", "leap_month", *BIRTH_PARTS, "birth_hour", "text")
 TEXT_LIMIT = 2000
@@ -53,22 +54,32 @@ def reading_revision(row):
     return f'{row["id"]}:{row["revision"]}'
 
 
-def submission_signature(page, member_id, nonce):
-    return db.signed_review(page.conn, "sinsu.new", [page.user["id"], member_id, nonce])
+def source_signature(page, source):
+    return db.signed_review(page.conn, "sinsu.source", [source[field] for field in SOURCE_FIELDS])
 
 
-def submission_key(page, member_id):
+def submission_signature(page, member_id, nonce, review):
+    values = [page.user["id"], member_id, nonce]
+    if review is None:
+        # Schema 8 forms may still retry a committed submission.
+        return db.signed_review(page.conn, "sinsu.new", values)
+    return db.signed_review(page.conn, "sinsu.new.reviewed", [*values, review])
+
+
+def submission_key(page, source):
     nonce = secrets.token_hex(16)
-    return nonce + "." + submission_signature(page, member_id, nonce)
+    review = source_signature(page, source)
+    return ".".join((nonce, review, submission_signature(page, source["id"], nonce, review)))
 
 
 def submitted_key(page, member_id):
     key = page.fields.get("submission_key", "")
-    if re.fullmatch(r"[0-9a-f]{32}\.[0-9a-f]{64}", key):
-        nonce, signature = key.split(".")
-        if hmac.compare_digest(signature, submission_signature(page, member_id, nonce)):
-            return key, nonce
-    return "", ""
+    match = re.fullmatch(r"([0-9a-f]{32})\.(?:([0-9a-f]{64})\.)?([0-9a-f]{64})", key)
+    if match:
+        nonce, review, signature = match.groups()
+        if hmac.compare_digest(signature, submission_signature(page, member_id, nonce, review)):
+            return nonce, review
+    return None, None
 
 
 def year_reference(values):
@@ -279,7 +290,17 @@ def draft_comparison(fields, current):
     rows.append(("신수 내용", textarea("current_text", current_values.get("text"), rows=6, readonly=True,
                                        aria_label="현재 신수 내용") if current is not None else "",
                  textarea("submitted_text", fields.get("text"), rows=6, readonly=True, aria_label="제출한 초안 내용")))
+    if current is None:
+        return panel("제출한 초안", table(("항목", "제출한 초안"), [(label, draft) for label, _, draft in rows]))
     return panel("기록과 초안 비교", table(("항목", "현재 기록", "제출한 초안"), rows))
+
+
+def new_draft_conflict(page, message, *, current=None, fresh_path=None):
+    page.error = message
+    action = (link("새 신수 양식 열기", fresh_path, class_="button secondary") if fresh_path else
+              link("축원에서 대상 선택", "/chukwon", class_="button secondary"))
+    return page.content("신수 입력", draft_comparison(page.fields, current), back="/sinsu", status=409,
+                        actions=action)
 
 
 def new_reading(page):
@@ -291,38 +312,43 @@ def new_reading(page):
                             class_="button primary")), back="/sinsu")
     member_id = svc.record_id(member, "대상 가족")
     path = url("/sinsu/new", member=member_id)
-    key = ""
-    if page.fields is not None:
-        key, nonce = submitted_key(page, member_id)
-        if key:
-            digest = db.signed_review(page.conn, "sinsu.submission", [nonce, [page.fields.get(k) for k in ENTRY_FIELDS]])
-            receipt = page.conn.execute("SELECT * FROM sinsu_submission WHERE nonce = ?", (nonce,)).fetchone()
-            if receipt is not None:
-                current = get_reading(page.conn, receipt["reading_id"], required=False)
-                if current is not None and receipt["request_digest"] == digest:
-                    return page.replay_redirect(f'/sinsu/{current["id"]}', "sinsu-saved")
-                page.error = ("이 양식으로 저장한 신수 기록이 이미 있습니다. 별도 기록은 새 양식을 열어 저장해 주세요."
-                              if current is not None else "이 양식으로 저장한 신수 기록이 이미 삭제되었습니다.")
-                return page.content("신수 입력", draft_comparison(page.fields, current), back="/sinsu", status=409,
-                                    actions=link("새 신수 양식 열기", path, class_="button secondary"))
-        else:
-            page.error = "신수 입력 양식이 만료되었습니다. 입력 내용을 확인하고 다시 저장해 주세요."
-    source = page.conn.execute("SELECT * FROM member WHERE id = ?", (member_id,)).fetchone()
-    if source is None:
-        if page.fields is not None and key:
-            page.error = "대상 가족이 삭제되었습니다. 제출한 초안을 확인해 주세요."
-            return page.content("신수 입력", draft_comparison(page.fields, None), back="/sinsu", status=409)
-        raise svc.NotFound("대상 가족을 찾을 수 없습니다.")
     values = dict(kind=ANNUAL, reading_year=db.today().year, gender="", leap_month="", text="")
-    if page.fields is not None:
-        values.update(page.fields)
-        if key:
-            saved = page.attempt(lambda: validated_values(page.fields, source, None))
-            if saved is not None:
-                return save_reading(page, None, saved, submission=(nonce, digest))
-    if not key and page.user["role"] in auth.ROLE_POLICY[("sinsu.editor", "POST")]:
-        key = submission_key(page, member_id)
-    return render_editor(page, path, source, values, key=key)
+    if page.fields is None:
+        source = page.conn.execute("SELECT * FROM member WHERE id = ?", (member_id,)).fetchone()
+        if source is None:
+            raise svc.NotFound("대상 가족을 찾을 수 없습니다.")
+        can_edit = page.user["role"] in auth.ROLE_POLICY[("sinsu.editor", "POST")]
+        return render_editor(page, path, source, values, key=submission_key(page, source) if can_edit else "")
+
+    nonce, review = submitted_key(page, member_id)
+    expired = "신수 입력 양식을 다시 열어 대상 가족과 제출한 초안을 확인해 주세요."
+    if nonce is None:
+        return new_draft_conflict(page, expired)
+
+    # The POST write transaction covers the receipt lookup, live source check, and both inserts.
+    digest = db.signed_review(page.conn, "sinsu.submission", [nonce, [page.fields.get(k) for k in ENTRY_FIELDS]])
+    receipt = page.conn.execute("SELECT * FROM sinsu_submission WHERE nonce = ?", (nonce,)).fetchone()
+    if receipt is not None:
+        current = get_reading(page.conn, receipt["reading_id"], required=False)
+        if current is not None and hmac.compare_digest(receipt["request_digest"], digest):
+            return page.replay_redirect(f'/sinsu/{current["id"]}', "sinsu-saved")
+
+    source = page.conn.execute("SELECT * FROM member WHERE id = ?", (member_id,)).fetchone()
+    reviewed_source = source is not None and review is not None and hmac.compare_digest(
+        review, source_signature(page, source))
+    if receipt is not None:
+        message = ("이 양식으로 저장한 신수 기록이 이미 있습니다. 별도 기록은 새 양식을 열어 저장해 주세요."
+                   if current is not None else "이 양식으로 저장한 신수 기록이 이미 삭제되었습니다.")
+        return new_draft_conflict(page, message, current=current, fresh_path=path if reviewed_source else None)
+    if review is None:
+        return new_draft_conflict(page, expired)
+    if not reviewed_source:
+        return new_draft_conflict(page, "대상 가족이 삭제되었거나 가족 정보가 변경되었습니다. 제출한 초안을 확인해 주세요.")
+
+    saved = page.attempt(lambda: validated_values(page.fields, source, None))
+    if saved is not None:
+        return save_reading(page, None, saved, submission=(nonce, digest))
+    return render_editor(page, path, source, {**values, **page.fields}, key=page.fields["submission_key"])
 
 
 def editor(page, reading_id=None):

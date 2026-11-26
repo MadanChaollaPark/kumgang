@@ -90,6 +90,14 @@ def link(text, href, **options):
     return f"<a{attributes(href=href, **options)}>{h(text)}</a>"
 
 
+def schedule_link(row):
+    from .domains.jae49 import schedule_title
+
+    name, seq = row["memorial_spirit_name"], row["memorial_seq"]
+    title = schedule_title(name, seq) if name is not None and isinstance(seq, int) else row["title"]
+    return link(title, f'/schedule/{row["id"]}')
+
+
 def field(label, render, name, *args, wide=False, ident=None, hint="", **options):
     ident = ident or f"field-{name}"
     note = ""
@@ -430,7 +438,7 @@ class Page:
     def home(self):
         summary = svc.dashboard(self.conn)
         schedule = table(("시간", "일정", "내용"), [
-            (h(row["start_time"] or "—"), link(row["title"], f'/schedule/{row["id"]}'), h(row["content"]))
+            (h(row["start_time"] or "—"), schedule_link(row), h(row["content"]))
             for row in summary["schedules"]
         ], "오늘 등록된 일정이 없습니다.")
         birthdays = table(("성명", "축원번호"), [
@@ -1195,8 +1203,7 @@ class Page:
             + buttons(button("조회", class_="primary"), link("이번 달", "/schedule", class_="button"))
         )
         entries = [
-            (h(row["date"]), h(row["start_time"] or "—"), h(row["category"]),
-             link(row["title"], f'/schedule/{row["id"]}'), h(row["content"]))
+            (h(row["date"]), h(row["start_time"] or "—"), h(row["category"]), schedule_link(row), h(row["content"]))
             for row in rows
         ]
         body = panel("조회 조건", form("/schedule", controls, method="get", class_="filters"))

@@ -13,14 +13,14 @@ Planner-owned. Builders read this file and implement inside their own lane paths
 | Test and walkthrough discovery, release | `prototype/run_tests.sh`, `prototype/tests/check_evidence.py`, `prototype/tests/test_contracts.py`, all existing `prototype/tests/test_*.py`, `prototype/tests/coverage_target.md`, `walkthroughs/run.sh`, `walkthroughs/run_walkthroughs.py`, `walkthroughs/REPORT.md`, `walkthroughs/output.log`, `walkthroughs/screenshots/`, `tools/` |
 | Shared documents | `PARITY_MATRIX.md`, `README.md`, `prototype/README.md`, `docs/*.md` (this file, guides, evidence index, questions, migration note, benchmark), `docs/evidence/` |
 
-## Schema 8
+## Schema 9
 
-`SCHEMA_VERSION = 8`. `db.init` upgrades schema 4–7 files in place. `maintenance.snapshot_structure` checks backup files against the tables and columns required by their recorded schema version. A destination file newer than the app is refused before any change (`test_restore_refuses_newer_schema_destination_without_changes`).
+`SCHEMA_VERSION = 9`. `db.init` upgrades schema 4–8 files in place. Each family member receives a durable `member.reading_identity` for open reading forms. Renewals retain their predecessor link after cancellation, and a partial unique index allows one active successor. `maintenance.snapshot_structure` checks backups against their recorded schema version. A destination file newer than the app is refused before any change (`test_restore_refuses_newer_schema_destination_without_changes`).
 
 | Lane | Tables and columns it writes |
 | --- | --- |
 | FOUNDATION import | `import_row_outcome(file_sha256, row_number, outcome '건너뛰기'/'반영', applied_hash)`, `import_change(audit_id → audit_log, entity, entity_id, fields_json)` |
-| K17 | `registration.term_start`, `registration.term_end` (NULL means the event's `start_on`/`end_on`; upgrades backfill them), `registration.renewed_from_id` (unique), `arrears_adjustment(registration_id, kind '수정'/'0원'/'취소', before_pledged, after_pledged, reason, actor_id, created_at)` |
+| K17 | `registration.term_start`, `registration.term_end` (NULL uses the event dates), `registration.renewed_from_id` (unique across active successors), `arrears_adjustment(registration_id, kind '수정'/'0원'/'취소', before_pledged, after_pledged, reason, actor_id, created_at)` |
 | K26 | `memorial_plan(spirit_id unique, death_date, rule, created_at, updated_at)`, `schedule.memorial_plan_id`, `schedule.memorial_seq` 1–7 (unique per plan), `spirit.memorial_revision` (changes on save and cancellation) |
 | K11 | `sinsu_reading(household_id, member_id, name, gender, calendar, leap_month, birth_y/m/d, birth_hour, kind '년신수'/'평생신수', reading_year, result_json, revision, created_at, updated_at)`, `sinsu_submission(nonce, request_digest, reading_id)` |
 | K18 | `living_rite(household_id, member_id, registration_id, kind '생전예수재'/'생전위패', patron_name, calendar, leap_month, rite_y/m/d, tablet_text, memo, status '접수'/'취소', created_at, updated_at)` |

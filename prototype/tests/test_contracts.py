@@ -155,6 +155,12 @@ class SchemaContractTests(unittest.TestCase):
             conn.execute("ALTER TABLE sinsu_reading DROP COLUMN revision")
             conn.execute("DROP TRIGGER spirit_memorial_revision_insert")
             conn.execute("ALTER TABLE spirit DROP COLUMN memorial_revision")
+            conn.execute("DROP TRIGGER member_reading_identity_insert")
+            conn.execute("DROP INDEX member_reading_identity")
+            conn.execute("ALTER TABLE member DROP COLUMN reading_identity")
+            conn.execute("DROP INDEX registration_active_successor")
+            conn.execute("DROP INDEX registration_renewal_history")
+            conn.execute("CREATE UNIQUE INDEX registration_renewed_from ON registration(renewed_from_id)")
             conn.execute("PRAGMA user_version = 7")
             conn.execute("""
                 INSERT INTO sinsu_reading (id, name, calendar, birth_y, reading_year, result_json, created_at, updated_at)

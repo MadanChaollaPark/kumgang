@@ -1,10 +1,12 @@
-"""종무원이 갱신된 등접수 연장 내용을 확인하고 일부 입금 후 미수를 0원 처리한다."""
+"""종무원이 취소된 등 연장을 대체하고 일부 입금 후 미수를 0원 처리한다."""
 
 import re
 from secrets import token_urlsafe
 
 
 CONFIRM = "새 기간과 동참금을 확인했습니다"
+REPLACEMENT_CONFIRM = "대체 접수 내용을 확인했습니다"
+CANCEL_REASON = "가상 연장 접수 취소"
 REASON = "가상 미수 정리"
 DRAFT_REASON = "가상 다른 탭의 수정 초안"
 CAPTURES = ("k17_extended.png", "k17_adjusted.png")
@@ -14,6 +16,12 @@ LABELS = (
     ("{prior}/extend", "연장 미리보기", "heading"),
     ("{prior}/extend", CONFIRM, None),
     ("{prior}/extend", "기간 연장 저장", "button"),
+    ("{canceled}", "대체 접수 확인", "link"),
+    ("{canceled}", CANCEL_REASON, "cell"),
+    ("{replacement}", "대체 접수 미리보기", "heading"),
+    ("{replacement}", "배정할 등 위치", None),
+    ("{replacement}", REPLACEMENT_CONFIRM, None),
+    ("{replacement}", "대체 접수 저장", "button"),
     ("{saved}", "접수 정보", "heading"),
     ("{saved}", "이전 접수 {reg_no}번 보기", "link"),
     ("{saved}", "돌아가기", "link"),
@@ -100,6 +108,27 @@ def renew_and_adjust(page, expect, screenshots, ctx):
     expect(page.get_by_role("cell", name="2027-01-01 ~ 2027-12-31", exact=True)).to_be_visible()
     expect(page.get_by_role("cell", name="2번 · 대웅전 A열 02", exact=True)).to_be_visible()
     expect(page.get_by_role("definition")).to_have_text(["150,000원", "0원", "150,000원"])
+    canceled = page.url.split("?")[0]
+    page.get_by_label("처리 방법", exact=True).select_option("취소")
+    page.get_by_label("정정 사유", exact=True).fill(CANCEL_REASON)
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.get_by_role("button", name="미수 정정 저장", exact=True).click()
+    expect(page.get_by_role("cell", name=CANCEL_REASON, exact=True)).to_be_visible()
+    page.get_by_role("link", name="대체 접수 확인", exact=True).click()
+    expect(page.get_by_role("heading", name="대체 접수 미리보기", exact=True)).to_be_visible()
+    expect(page.get_by_role("link", name=re.compile(r"^취소 접수 [0-9]+번 보기$"))).to_have_attribute(
+        "href", canceled.removeprefix(ctx.base_url))
+    for value in ("2027-01-01", "2027-12-31", "150,000원"):
+        expect(page.get_by_role("cell", name=value, exact=True).last).to_be_visible()
+    page.get_by_label("배정할 등 위치", exact=True).select_option(label="2번 · 대웅전 A열 02")
+    reviewed = page.get_by_label(REPLACEMENT_CONFIRM, exact=True)
+    expect(reviewed).not_to_be_checked()
+    reviewed.check()
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.get_by_role("button", name="대체 접수 저장", exact=True).click()
+    expect(page.get_by_role("status")).to_have_text("기간을 연장하고 새 동참금을 등록했습니다.")
+    assert page.url.split("?")[0] != canceled
+    expect(page.get_by_role("cell", name="2번 · 대웅전 A열 02", exact=True)).to_be_visible()
     expect(page.get_by_role("link", name=re.compile(r"^이전 접수 [0-9]+번 보기$"))).to_have_attribute("href", prior)
     page.screenshot(path=screenshots / CAPTURES[0], full_page=True)
 
@@ -149,4 +178,4 @@ def renew_and_adjust(page, expect, screenshots, ctx):
     page.screenshot(path=screenshots / CAPTURES[1], full_page=True)
 
 
-SCENARIOS = (("K17. 등접수 기간 연장과 미수 0원 처리", renew_and_adjust, CAPTURES),)
+SCENARIOS = (("K17. 등접수 기간 연장·취소 후 대체와 미수 0원 처리", renew_and_adjust, CAPTURES),)

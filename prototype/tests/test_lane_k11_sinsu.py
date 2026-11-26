@@ -4,18 +4,22 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
 import re
+import secrets
 from threading import Barrier
 import unittest
 
 from test_round3 import FormHTML
 from test_web import WebFixture, auth, db, svc
+from kumgang import maintenance
 
 
 class SinsuTests(WebFixture):
     in_process = True
     name = "가상연꽃"
     original = "한 해를 돌아보며 고마웠던 일을 적습니다.\n마음에 남은 순간을 정리합니다."
+    stale_draft = "가상 초안\n<em>제출한 문구</em>"
     reference_heading = "<h3>전통 연도 참고</h3>"
+    member_fields = ("name", "relation", "calendar", "birth_y", "birth_m", "birth_d", "birth_hour", "mobile", "ord")
 
     def setUp(self):
         super().setUp()
@@ -52,6 +56,24 @@ class SinsuTests(WebFixture):
 
     def result(self, path):
         return json.loads(self.record(path)["result_json"])
+
+    def assert_new_draft_conflict(self, fields, headers, *, message="가족 정보가 변경되었습니다."):
+        status, _, body = self.request(self.new_path, fields, headers)
+        self.assertEqual(status, 409)
+        self.assertIn(message, body)
+        self.assertIn('aria-label="제출한 초안 내용"', body)
+        self.assertIn("가상 초안\n&lt;em&gt;제출한 문구&lt;/em&gt;</textarea>", body)
+        self.assertIn('href="/chukwon"', body)
+        self.assertIn("축원에서 대상 선택", body)
+        self.assertNotIn(self.new_path, body)
+        self.assertFalse(self.protection_fields(body))
+        return body
+
+    def assert_creation_count(self, count):
+        with self.connection() as conn:
+            for query in ("SELECT COUNT(*) FROM sinsu_reading", "SELECT COUNT(*) FROM sinsu_submission",
+                          "SELECT COUNT(*) FROM audit_log WHERE action = 'sinsu.editor'"):
+                self.assertEqual(conn.execute(query).fetchone()[0], count)
 
     def test_sinsu_prefills_stored_birth_data_and_asks_only_missing(self):
         family = self.get(f"/chukwon/{self.household_id}", f'aria-label="{self.name} 신수 입력"')
@@ -381,6 +403,124 @@ class SinsuTests(WebFixture):
         fields["kind"] = "년신수"
         location = self.submit(self.new_path, fields, "sinsu-saved")
         self.assertEqual(self.submit(self.new_path, fields, "sinsu-saved"), location)
+
+    def test_sinsu_stale_creation_cannot_follow_reused_id_to_another_household(self):
+        clerk = self.as_user("clerk")
+        draft = self.reviewed_fields(self.new_path, self.fields(text=self.stale_draft), clerk)
+        committed = self.reviewed_fields(self.new_path, self.fields(), clerk)
+        status, headers, _ = self.request(self.new_path, committed, clerk)
+        self.assertEqual(status, 303)
+        location = headers["Location"]
+
+        self.submit(f"/chukwon/{self.household_id}/member/{self.member_id}/delete", {}, "member-deleted")
+        with self.connection() as conn:
+            household = svc.create_household(conn, "가상 대체 세대")
+            self.assertEqual(svc.get_household(conn, household)["head_member_id"], self.member_id)
+        body = self.assert_new_draft_conflict(draft, clerk)
+        self.assertNotIn("가상 대체 세대", body)
+        self.assertNotIn(f'href="/chukwon/{household}#family"', body)
+        self.assertEqual(self.request(self.new_path, committed, clerk)[1]["Location"], location)
+        changed_retry = {**committed, "text": draft["text"]}
+        self.assert_new_draft_conflict(changed_retry, clerk, message="이 양식으로 저장한 신수 기록이 이미 있습니다.")
+        saved = self.record(location.split("?")[0])
+        self.assertEqual((saved["household_id"], saved["member_id"], saved["name"]),
+                         (self.household_id, None, self.name))
+        self.assertEqual(json.loads(saved["result_json"])["text"], self.original)
+        self.assert_creation_count(1)
+
+    def test_sinsu_stale_creation_rejects_identical_replacement_in_same_household(self):
+        clerk = self.as_user("clerk")
+        draft = self.reviewed_fields(self.new_path, self.fields(text=self.stale_draft), clerk)
+        with self.connection() as conn:
+            original = svc.get_member(conn, self.household_id, self.member_id)
+            details = {key: original[key] for key in self.member_fields}
+            svc.delete_member(conn, self.household_id, self.member_id)
+            replacement_id = svc.save_member(conn, self.household_id, **details)
+            self.assertEqual(replacement_id, self.member_id)
+            replacement = svc.get_member(conn, self.household_id, replacement_id)
+            self.assertEqual({key: replacement[key] for key in self.member_fields}, details)
+
+        self.assert_new_draft_conflict(draft, clerk)
+        self.assertNotEqual(replacement["reading_identity"], original["reading_identity"])
+        self.assert_creation_count(0)
+        fresh = self.save()
+        self.assertEqual(self.record(fresh)["member_id"], replacement_id)
+
+    def test_sinsu_stale_creation_preserves_the_draft_when_reviewed_details_change(self):
+        clerk = self.as_user("clerk")
+        changes = {"name": "가상 정정 성명", "birth_y": 1993, "birth_m": 5, "birth_d": 19,
+                   "birth_hour": "오후 3시", "calendar": "양"}
+        for key, value in changes.items():
+            with self.subTest(key=key):
+                with self.connection() as conn:
+                    source = svc.get_member(conn, self.household_id, self.member_id)
+                draft = self.reviewed_fields(self.new_path, self.fields(text=self.stale_draft, **{
+                    field: source[field] for field in changes
+                }), clerk)
+                member_form = {field: source[field] for field in self.member_fields}
+                self.assertEqual(self.request(f"/chukwon/{self.household_id}/member/{self.member_id}",
+                                              {**member_form, key: value})[0], 303)
+                body = self.assert_new_draft_conflict(draft, clerk)
+                self.assertIn(source["name"], body)
+                self.assertIn(source["birth_hour"], body)
+                self.assert_creation_count(0)
+
+        # Changes unrelated to the reading source do not invalidate a reviewed form.
+        reviewed = self.reviewed_fields(self.new_path, self.fields(leap_month=0), clerk)
+        with self.connection() as conn:
+            svc.save_member(conn, self.household_id, self.member_id, mobile="010-0000-9911")
+        status, headers, _ = self.request(self.new_path, reviewed, clerk)
+        self.assertEqual(status, 303)
+        row = self.record(headers["Location"].split("?")[0])
+        self.assertEqual({key: row[key] for key in changes}, changes)
+        self.assert_creation_count(1)
+
+    def test_sinsu_unbound_and_tampered_forms_preserve_draft_without_minting_a_new_key(self):
+        clerk = self.as_user("clerk")
+        draft = self.reviewed_fields(self.new_path, self.fields(text=self.stale_draft), clerk)
+        nonce, review, signature = draft["submission_key"].split(".")
+        with self.connection() as conn:
+            legacy_signature = db.signed_review(conn, "sinsu.new", [self.user_ids["clerk"], self.member_id, nonce])
+        for key in ("", f"{nonce}.{legacy_signature}", f"{nonce}.{review[::-1]}.{signature}"):
+            with self.subTest(key=key):
+                self.assert_new_draft_conflict({**draft, "submission_key": key}, clerk,
+                                               message="신수 입력 양식을 다시 열어")
+        self.assert_creation_count(0)
+
+    def test_sinsu_schema8_backup_preserves_records_links_and_committed_legacy_retries(self):
+        fields = self.reviewed_fields(self.new_path, self.fields())
+        location = self.submit(self.new_path, fields, "sinsu-saved")
+        record_path = location.split("?")[0]
+        original = dict(self.record(record_path))
+        nonce = fields["submission_key"].split(".")[0]
+        with self.connection() as conn:
+            signature = db.signed_review(conn, "sinsu.new", [self.user_ids["admin"], self.member_id, nonce])
+            conn.execute("DROP TRIGGER member_reading_identity_insert")
+            conn.execute("DROP INDEX member_reading_identity")
+            conn.execute("ALTER TABLE member DROP COLUMN reading_identity")
+            conn.execute("PRAGMA user_version = 8")
+        original_bytes = self.db_path.read_bytes()
+        backup = self.db_path.with_name("backup.db")
+        restored = self.db_path.with_name("restored.db")
+        maintenance.backup_database(self.db_path, backup)
+        backup_bytes = backup.read_bytes()
+        maintenance.restore_database(restored, backup, "admin", self.passwords["admin"])
+        self.assertEqual(self.db_path.read_bytes(), original_bytes)
+        self.assertEqual(backup.read_bytes(), backup_bytes)
+
+        self.db_path = self.server.db_path = restored
+        self.cookies["admin"] = self.login_as("admin")
+        self.assertEqual(dict(self.record(record_path)), original)
+        with self.connection() as conn:
+            identity = svc.get_member(conn, self.household_id, self.member_id)["reading_identity"]
+            self.assertRegex(identity, r"^[0-9a-f]{32}$")
+            self.assertEqual(db.check_schema_version(conn), db.SCHEMA_VERSION)
+            db.init(conn)
+            self.assertEqual(svc.get_member(conn, self.household_id, self.member_id)["reading_identity"], identity)
+            self.assertIsNone(auth.verify_audit_chain(conn))
+        self.assertEqual(self.submit(self.new_path, {**fields, "submission_key": f"{nonce}.{signature}"},
+                                     "sinsu-saved"), location)
+        self.assert_creation_count(1)
 
     def test_sinsu_reads_and_updates_existing_snapshots(self):
         legacy_text = "가상 기존 수기 자료 <em>기록</em>"

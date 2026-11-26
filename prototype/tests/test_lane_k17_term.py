@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 import re
 from runpy import run_path
+import sqlite3
 from threading import Barrier
 import unittest
 from unittest.mock import patch
@@ -63,6 +64,12 @@ class TermHTTP(WebFixture):
         location = response["Location"]
         self.assertRegex(location, r"^/intake/[0-9]+/adjust\?notice=term-extended$")
         return int(location.split("/")[2]), location
+
+    def cancel_renewal(self, registration_id):
+        path = f"/intake/{registration_id}/adjust"
+        fields = self.reviewed(path, {"kind": "취소", "reason": "가상 연장 취소"})
+        status, _, body = self.request(path, fields)
+        self.assertEqual(status, 303, body)
 
     def ledger_hashes(self, conn):
         return [
@@ -171,6 +178,149 @@ class TermHTTP(WebFixture):
             self.assertIn(f'href="/intake/{saved_id}/adjust"', body)
         with self.connection() as conn:
             self.assertEqual(conn.execute("SELECT count(*) FROM audit_log WHERE action='term.extend'").fetchone()[0], 1)
+
+    def test_replacement_preserves_legacy_cancellation_payments_and_audit_history(self):
+        prior = self.register(paid=30_000, start="2028-02-01", end="2028-02-29")
+        path = f"/intake/{prior}/extend"
+        clerk = self.as_user("clerk")
+        old_form = self.reviewed(path, {"confirm": 1}, clerk)
+        canceled, _ = self.renew(prior)
+        self.cancel_renewal(canceled)
+        with self.connection() as conn:
+            previous = svc.get_registration(conn, prior)
+            canceled_record = svc.get_registration(conn, canceled)
+            people = svc.participants(conn, canceled)
+            payments = svc.payments(conn, prior)
+            ledger = self.ledger_hashes(conn)
+            adjustments = conn.execute("SELECT * FROM arrears_adjustment ORDER BY id").fetchall()
+            audits = conn.execute("SELECT * FROM audit_log ORDER BY id").fetchall()
+            # Restore the schema 8 index on the populated database before starting the upgrade.
+            conn.execute("DROP INDEX registration_active_successor")
+            conn.execute("DROP INDEX registration_renewal_history")
+            conn.execute("CREATE UNIQUE INDEX registration_renewed_from ON registration(renewed_from_id)")
+            conn.execute("PRAGMA user_version = 8")
+            db.init(conn)
+            db.init(conn)
+            self.assertEqual(db.check_schema_version(conn), db.SCHEMA_VERSION)
+            svc.save_event(conn, previous["event_id"], amount=125_000)
+
+        canceled_path = f"/intake/{canceled}"
+        details = self.get(canceled_path + "/adjust", "가상 연장 취소")
+        self.assertIn(f'href="{path}"', details)
+        self.assertIn("대체 접수 확인", details)
+        self.assertEqual(self.request(canceled_path + "/extend")[0], 422)
+        viewer = self.as_user("viewer")
+        for fields in (None, old_form):
+            self.assertEqual(self.request(path, fields, headers=viewer)[0], 403)
+
+        status, _, preview = self.request(path, old_form, headers=clerk)
+        self.assertEqual(status, 409, preview)
+        self.assertIn("대체 접수 미리보기", preview)
+        self.assertIn(f'href="{canceled_path}/adjust"', preview)
+        self.assertIn("125,000원", preview)
+        self.assertIn("2028-03-31", preview)
+        fields = {"review": self.review_from(preview)}
+        self.assertEqual(self.request(path, fields, headers=clerk)[0], 422)
+        fields["confirm"] = 1
+        status, response, body = self.request(path, fields, headers=clerk)
+        self.assertEqual(status, 303, body)
+        saved = int(response["Location"].split("/")[2])
+        retry_status, retry, _ = self.request(path, fields, headers=clerk)
+        self.assertEqual((retry_status, retry["Location"]), (303, response["Location"]))
+        self.assertEqual(self.request(path)[0], 409)
+        with self.connection() as conn:
+            replacement = svc.get_registration(conn, saved)
+            self.assertEqual((replacement["renewed_from_id"], replacement["status"]), (prior, "접수"))
+            self.assertEqual((replacement["term_start"], replacement["term_end"]), ("2028-03-01", "2028-03-31"))
+            self.assertEqual((replacement["pledged"], replacement["paid"]), (125_000, 0))
+            self.assertEqual(svc.participants(conn, saved), people)
+            self.assertEqual(svc.get_registration(conn, prior), previous)
+            self.assertEqual(svc.get_registration(conn, canceled), canceled_record)
+            self.assertEqual(svc.payments(conn, prior), payments)
+            self.assertEqual(self.ledger_hashes(conn), ledger)
+            self.assertEqual(conn.execute("SELECT * FROM arrears_adjustment ORDER BY id").fetchall(), adjustments)
+            current_audits = conn.execute("SELECT * FROM audit_log ORDER BY id").fetchall()
+            self.assertEqual(current_audits[:len(audits)], audits)
+            replacement_audit, = [row for row in current_audits[len(audits):] if row["action"] == "term.extend"]
+            related = json.loads(replacement_audit["detail_json"])["related"]
+            self.assertEqual((replacement_audit["actor_id"], related["registration"],
+                              related["canceled_registration"]), (self.user_ids["clerk"], prior, canceled))
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute("UPDATE registration SET status = '접수' WHERE id = ?", (canceled,))
+            self.assertIsNone(auth.verify_audit_chain(conn))
+
+    def test_replacement_requires_review_of_a_free_lamp_and_rolls_back_on_audit_failure(self):
+        prior = self.register(lamp=True)
+        path = f"/intake/{prior}/extend"
+        canceled, _ = self.renew(prior)
+        with self.connection() as conn:
+            old = svc.get_registration(conn, canceled)
+            released = old["slot_id"]
+            other_slot = svc.lamp_slots(conn, old["event_id"])[1]["id"]
+        self.cancel_renewal(canceled)
+        fields = self.reviewed(path, {"confirm": 1, "slot_id": released})
+        occupant = self.register(lamp=True, event_id=old["event_id"])
+        status, _, preview = self.request(path, fields)
+        self.assertEqual(status, 409, preview)
+        self.assertIn("배정할 수 없습니다. 빈 위치를 선택해 주세요.", preview)
+        self.assertNotIn(f'<option value="{released}"', preview)
+        fields["review"] = self.review_from(preview)
+        self.assertEqual(self.request(path, fields)[0], 422)
+
+        with self.connection() as conn:
+            svc.save_event(conn, old["event_id"], amount=175_000, end_on="2028-01-31")
+        fields["slot_id"] = other_slot
+        status, _, preview = self.request(path, fields)
+        self.assertEqual(status, 409, preview)
+        self.assertIn("175,000원", preview)
+        self.assertIn("2028-02-01", preview)
+        self.assertIn(f'<option value="{other_slot}" selected>', preview)
+        fields["review"] = self.review_from(preview)
+        with patch("kumgang.auth.audit", side_effect=svc.RuleError("가상 감사 오류")):
+            self.assertEqual(self.request(path, fields)[0], 422)
+        with self.connection() as conn:
+            slots = svc.lamp_slots(conn, old["event_id"])
+            self.assertEqual([row["registration_id"] for row in slots], [occupant, None])
+            self.assertEqual(conn.execute("SELECT count(*) FROM registration WHERE renewed_from_id = ?", (prior,))
+                             .fetchone()[0], 1)
+        saved, replay = self.post_together((path, fields), (path, fields))
+        self.assertEqual((saved[0], replay[0]), (303, 303))
+        self.assertEqual(saved[1]["Location"], replay[1]["Location"])
+        with self.connection() as conn:
+            replacement, = conn.execute("""
+                SELECT id, pledged, term_start FROM registration WHERE renewed_from_id = ? AND status = '접수'
+            """, (prior,))
+            self.assertEqual(tuple(replacement)[1:], (175_000, "2028-02-01"))
+            self.assertEqual([row["registration_id"] for row in svc.lamp_slots(conn, old["event_id"])],
+                             [occupant, replacement["id"]])
+            self.assertEqual(conn.execute("SELECT count(*) FROM audit_log WHERE action='term.extend'").fetchone()[0], 2)
+
+    def test_concurrent_replacements_and_stale_reviews_after_another_cancellation(self):
+        prior = self.register()
+        path = f"/intake/{prior}/extend"
+        first, _ = self.renew(prior)
+        self.cancel_renewal(first)
+        clerk = self.as_user("clerk")
+        forms = [self.reviewed(path, {"confirm": 1}, headers) for headers in (None, clerk)]
+        results = self.post_together((path, forms[0]), (path, forms[1], clerk))
+        self.assertEqual(sorted(result[0] for result in results), [303, 409])
+        index = next(i for i, result in enumerate(results) if result[0] == 303)
+        location = results[index][1]["Location"]
+        second = int(location.split("/")[2])
+        self.cancel_renewal(second)
+
+        sessions = (None, clerk)
+        status, replay, _ = self.request(path, forms[index], headers=sessions[index])
+        self.assertEqual((status, replay["Location"]), (303, f"/intake/{second}/adjust"))
+        status, _, preview = self.request(path, forms[1 - index], headers=sessions[1 - index])
+        self.assertEqual(status, 409, preview)
+        for canceled in (first, second):
+            self.assertIn(f'href="/intake/{canceled}/adjust"', preview)
+        self.renew(prior)
+        with self.connection() as conn:
+            successors = conn.execute("SELECT status FROM registration WHERE renewed_from_id = ? ORDER BY id", (prior,))
+            self.assertEqual([row["status"] for row in successors], ["취소", "취소", "접수"])
+            self.assertIsNone(auth.verify_audit_chain(conn))
 
     def test_renewal_rechecks_reviewed_fee_dates_and_lamp(self):
         for changed, new_value in (("fee", "150,000원"), ("dates", "2029-02-28"), ("lamp", "2번 등 위치")):
@@ -429,19 +579,36 @@ class TermHTTP(WebFixture):
             self.assertIsNone(auth.verify_audit_chain(conn))
 
     def test_k17_walkthrough_labels_exist(self):
-        registration_id = self.register()
+        registration_id = self.register(lamp=True)
         prior = f"/intake/{registration_id}"
         clerk = self.as_user("clerk")
         preview_path = prior + "/extend"
         status, _, preview = self.request(preview_path, headers=clerk)
         self.assertEqual(status, 200, preview)
-        saved_id, saved = self.renew(registration_id)
         scenario = run_path(str(SCENARIO))
+        canceled_id, _ = self.renew(registration_id)
+        canceled = f"/intake/{canceled_id}/adjust"
+        status, _, body = self.request(canceled, self.reviewed(canceled, {"kind": "취소", "reason": scenario["CANCEL_REASON"]}))
+        self.assertEqual(status, 303, body)
+        canceled_html = self.get(canceled, scenario["CANCEL_REASON"])
+        replacement_path = preview_path + "#replacement"
+        replacement_html = self.get(preview_path, "대체 접수 미리보기")
+        with self.connection() as conn:
+            event_id = svc.get_registration(conn, registration_id)["event_id"]
+            slot_id = svc.lamp_slots(conn, event_id)[0]["id"]
+        status, response, body = self.request(preview_path, {
+            "review": self.review_from(replacement_html), "confirm": 1, "slot_id": slot_id,
+        })
+        self.assertEqual(status, 303, body)
+        saved = response["Location"]
+        saved_id = int(saved.split("/")[2])
         adjust = f"/intake/{saved_id}/adjust"
         status, headers, body = self.request(adjust, self.reviewed(adjust, {"kind": "0원", "reason": scenario["REASON"]}))
         self.assertEqual(status, 303, body)
-        values = dict(prior=prior, saved=saved, result=headers["Location"], reg_no=1)
-        forms = {preview_path: FormHTML(preview)}
+        values = dict(prior=prior, canceled=canceled, replacement=replacement_path,
+                      saved=saved, result=headers["Location"], reg_no=1)
+        forms = {preview_path: FormHTML(preview), canceled: FormHTML(canceled_html),
+                 replacement_path: FormHTML(replacement_html)}
         for path, label, role in scenario["LABELS"]:
             path, label = path.format(**values), label.format(**values)
             with self.subTest(path=path, label=label):

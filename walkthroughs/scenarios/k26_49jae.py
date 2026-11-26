@@ -2,12 +2,15 @@
 
 from secrets import token_urlsafe
 
-PLAN = "/chukwon/{household}/spirit/{spirit}/49jae"
+EDITOR = "/chukwon/{household}/spirit/{spirit}"
+PLAN = EDITOR + "/49jae"
 LABELS = (
     ("/chukwon", "검색어", None),
     ("/chukwon/new", "대주 성명", None),
     ("/chukwon/{household}/spirit/new", "영가명", None),
     ("/chukwon/{household}/spirit/new", "사망일", None),
+    (EDITOR, "영가명", None),
+    (EDITOR, "저장", "button"),
     ("/chukwon/{household}", "영가입력", "link"),
     ("/chukwon/{household}", "49재 일정", "link"),
     (PLAN, "별세일 (양력)", None),
@@ -62,7 +65,7 @@ def memorial_journey(page, expect, screenshots, ctx):
     ctx.login(clerk, password)
 
     head, spirit = "가상한연꽃", "가상솔연꽃"
-    entry = spirit + " 49재 일정"
+    corrected = "가상솔빛연꽃"
     initial, revision = "2027-12-26", "2027-12-28"
     revised_dates = ("2028-01-03", "2028-01-10", "2028-01-17", "2028-01-24", "2028-01-31",
                      "2028-02-07", "2028-02-14")
@@ -81,7 +84,7 @@ def memorial_journey(page, expect, screenshots, ctx):
     label("검색어").fill(head)
     label("검색어").press("Enter")
     role("link", head).click()
-    role("link", entry).click()
+    role("link", spirit + " 49재 일정").click()
     death = label("별세일 (양력)")
     expect(death).to_be_focused()
     expect(death).to_have_value(initial)
@@ -111,7 +114,7 @@ def memorial_journey(page, expect, screenshots, ctx):
     stale_cancel = page.context.new_page()
     stale_cancel.goto(plan_url)
 
-    first_title, last_title = spirit + " 영가 초재", spirit + " 영가 칠칠재(49재)"
+    first_title = spirit + " 영가 초재"
     role("link", "일정관리에서 보기").click()
     expect(label("조회할 달")).to_have_value("2028-01")
     first_row = page.get_by_role("row").filter(has=role("link", first_title))
@@ -137,10 +140,19 @@ def memorial_journey(page, expect, screenshots, ctx):
             expect(tab.get_by_role("cell", name=day, exact=True)).to_be_visible()
         tab.close()
 
+    role("link", "돌아가기").click()
+    role("link", spirit + " 영가 수정").click()
+    expect(label("영가명")).to_have_value(spirit)
+    label("영가명").fill(corrected)
+    role("button", "저장").click()
+    expect(page.get_by_role("status")).to_have_text("영가 정보를 저장했습니다.")
+    entry = corrected + " 49재 일정"
+    role("link", entry).click()
     role("link", "인쇄 미리보기").click()
     expect(role("heading", "49재 일정표 미리보기")).to_be_visible()
     paper = page.locator(".print-paper")
-    expect(paper).to_contain_text(spirit + " 영가")
+    expect(paper.locator("strong")).to_have_text(corrected + " 영가")
+    printed_name = paper.locator("strong").inner_text()
     expect(paper).to_contain_text("일정 기준 별세일 (양력) " + revision)
     expect(paper).to_contain_text("현지 운영 가정")
     expect(paper).to_contain_text("(직인)")
@@ -158,14 +170,18 @@ def memorial_journey(page, expect, screenshots, ctx):
 
     role("link", "돌아가기").click()
     role("link", "일정관리에서 보기").click()
-    expect(role("link", first_title)).to_have_attribute("href", first_link)
-    expect(first_row.get_by_role("cell", name=revised_dates[0], exact=True)).to_be_visible()
-    expect(role("link", first_title)).to_have_count(1)
-    label("조회할 달").fill("2028-02")
-    role("button", "조회").click()
-    expect(role("link", last_title)).to_have_count(1)
-    expect(role("cell", revised_dates[-1])).to_be_visible()
-    role("link", last_title).click()
+    expect(role("link", printed_name + " 초재")).to_have_attribute("href", first_link)
+    rites = ("초재", "이재", "삼재", "사재", "오재", "육재", "칠칠재(49재)")
+    for month in ("2028-01", "2028-02"):
+        if month == "2028-02":
+            label("조회할 달").fill(month)
+            role("button", "조회").click()
+        for rite, day in zip(rites, revised_dates):
+            if day.startswith(month):
+                row = page.get_by_role("row").filter(has=role("link", f"{printed_name} {rite}"))
+                expect(row.get_by_role("cell", name=day, exact=True)).to_be_visible()
+        expect(page.get_by_role("link", name=spirit + " 영가")).to_have_count(0)
+    role("link", printed_name + " 칠칠재(49재)").click()
     confirm("49재 일정 취소", accept=False)
     expect(role("heading", "저장된 확정 일정")).to_be_visible()
     confirm("49재 일정 취소")
@@ -176,10 +192,10 @@ def memorial_journey(page, expect, screenshots, ctx):
     expect(role("link", entry)).to_be_visible()
 
     menu("일정관리")
-    for month, title in (("2028-01", first_title), ("2028-02", last_title)):
+    for month in ("2028-01", "2028-02"):
         label("조회할 달").fill(month)
         role("button", "조회").click()
-        expect(role("link", title)).to_have_count(0)
+        expect(page.get_by_role("link", name=printed_name)).to_have_count(0)
     role("button", "로그아웃").click()
     ctx.login("admin", ctx.admin_password)
     for action, count in (("jae49.plan", 2), ("jae49.remove", 1)):

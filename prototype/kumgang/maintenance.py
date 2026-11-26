@@ -46,6 +46,8 @@ def snapshot_structure(version, required):
         for table, names in columns.items():
             added.setdefault(table, set()).update(names)
 
+    if version < 9:
+        add({"member": {"reading_identity"}})
     if version < 8:
         added_tables |= db.SCHEMA8_TABLES
         add({table: {name for name, _ in columns} for table, columns in db.SCHEMA8_COLUMNS.items()})

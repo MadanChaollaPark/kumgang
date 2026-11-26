@@ -42,63 +42,127 @@ def next_term(start_on, end_on):
 def extend(page, registration_id):
     record = svc.get_registration(page.conn, registration_id)
     path = f"/intake/{registration_id}"
-    renewed = page.conn.execute("SELECT id, reg_no FROM registration WHERE renewed_from_id = ?",
-                                (registration_id,)).fetchone()
-    if renewed:
-        page.error = "이미 기간을 연장한 접수입니다."
-        result = link(f'연장 접수 {renewed["reg_no"]}번 보기', f'/intake/{renewed["id"]}/adjust',
-                      class_="button secondary")
-        return page.content("기간 연장", result, back=path, status=HTTPStatus.CONFLICT)
+    values = page.fields or {}
+    submitted = values.get("review", "")
+    chosen_slot = values.get("slot_id", "")
+    request_digest = None
+    if values.get("confirm") == "1" and len(submitted) == 64 and submitted.isascii():
+        request_digest = db.signed_review(page.conn, "term.extend.request", [
+            page.user["id"], page.session_token, registration_id, submitted, chosen_slot,
+        ])
+        saved = page.conn.execute("""
+            SELECT r.id, r.status FROM audit_log a JOIN registration r ON r.id = a.entity_id
+            WHERE r.renewed_from_id = ? AND a.action = 'term.extend' AND a.entity = 'registration'
+              AND a.actor_id = ? AND json_extract(a.detail_json, '$.related.request_digest') = ?
+        """, (registration_id, page.user["id"], request_digest)).fetchone()
+        if saved:
+            notice = "term-extended" if saved["status"] == "접수" else None
+            return page.replay_redirect(f'/intake/{saved["id"]}/adjust', notice)
+
     event = svc.get_event(page.conn, record["event_id"])
     if event["fee_type"] != "동참금" or record["status"] != "접수":
         raise svc.RuleError("진행 중인 동참금 접수만 기간을 연장할 수 있습니다.")
+    successors = page.conn.execute("""
+        SELECT id, reg_no, status, term_start, term_end FROM registration
+        WHERE renewed_from_id = ? ORDER BY id DESC
+    """, (registration_id,)).fetchall()
+    canceled = [row for row in successors if row["status"] == "취소"]
+    history = canceled_extensions(canceled)
+    active = next((row for row in successors if row["status"] == "접수"), None)
+    if active:
+        page.error = "이미 기간을 연장한 접수입니다."
+        result = link(f'연장 접수 {active["reg_no"]}번 보기', f'/intake/{active["id"]}/adjust',
+                      class_="button secondary")
+        return page.content("기간 연장", result + history, back=path, status=HTTPStatus.CONFLICT)
+
+    replacement = canceled[0]["id"] if canceled else None
     old_start, old_end = term_dates(record)
     start, end = next_term(old_start, old_end)
+    people = svc.participants(page.conn, registration_id)
+    choose_slot = event["intake_type"] == "등접수" and record["slot_id"] is None
+    lamp_slots = svc.lamp_slots(page.conn, event["id"]) if choose_slot else []
+    available = {
+        str(row["id"]): f'{row["slot_no"]}번 · {row["location_label"]}'
+        for row in lamp_slots if row["registration_id"] is None
+    }
     review = db.signed_review(page.conn, "term.extend", [
-        page.user["id"], page.session_token, registration_id, event["id"],
+        page.user["id"], page.session_token, registration_id, record["household_id"], record["chukwon_no"],
+        record["reg_no"], record["applicant"], event["id"], event["name"], event["intake_type"],
         old_start, old_end, start, end, record["pledged"], event["amount"],
         record["slot_id"], record["slot_no"], record["location_label"],
+        [tuple(row) for row in people], [tuple(row) for row in canceled], list(available.items()),
     ])
     status = HTTPStatus.OK
     if page.fields is not None:
-        if page.fields.get("confirm") == "1":
-            submitted = page.fields.get("review", "")
-            if submitted.isascii() and compare_digest(review, submitted):
-                return save_extension(page, record, event, start, end)
-            page.error = EXTENSION_CHANGED
-            status = HTTPStatus.CONFLICT
-        else:
+        if values.get("confirm") != "1":
             page.error = "새 기간과 동참금을 확인해 주세요."
             status = HTTPStatus.UNPROCESSABLE_ENTITY
+        elif not request_digest or not compare_digest(review, submitted):
+            page.error = EXTENSION_CHANGED
+            status = HTTPStatus.CONFLICT
+        elif (choose_slot and chosen_slot not in available) or (not choose_slot and chosen_slot):
+            page.error = "배정할 빈 등 위치를 확인해 주세요."
+            status = HTTPStatus.UNPROCESSABLE_ENTITY
+        else:
+            slot = int(chosen_slot) if choose_slot else record["slot_id"]
+            return save_extension(page, record, event, start, end, people, slot,
+                                  replacement=replacement, request_digest=request_digest)
 
-    preview = table(("항목", "기존 접수", "연장 접수"), [
+    target = "대체 접수" if replacement else "연장 접수"
+    heading = "대체 접수 미리보기" if replacement else "연장 미리보기"
+    action = "대체 접수 저장" if replacement else "기간 연장 저장"
+    preview = (f'<p class="record-line"><strong>{h(event["name"])} · 접수 {h(record["reg_no"])}번</strong>'
+               f'<span>축원 {h(record["chukwon_no"])} · {h(record["applicant"])}</span></p>'
+               f'<p>동참자 · {h(", ".join(row["name"] for row in people))}</p>')
+    preview += table(("항목", "기존 접수", target), [
         ("시작일", h(old_start), h(start)),
         ("종료일", h(old_end), h(end)),
         ("동참금", h(money(record["pledged"])), h(money(event["amount"]))),
     ])
     if record["slot_id"] is not None:
         preview += (f'<p class="hint">{h(record["slot_no"])}번 등 위치'
-                    f'({h(record["location_label"])})를 연장 접수로 옮깁니다.</p>')
+                    f'({h(record["location_label"])})를 {target}로 옮깁니다.</p>')
+    if choose_slot and chosen_slot and chosen_slot not in available:
+        previous = next((row for row in lamp_slots if str(row["id"]) == chosen_slot), None)
+        label = f'{previous["slot_no"]}번 · {previous["location_label"]}' if previous else "이전에 선택한 위치"
+        preview += f'<p class="hint">{h(label)}에 배정할 수 없습니다. 빈 위치를 선택해 주세요.</p>'
+    if choose_slot and not available:
+        preview += '<p class="hint">배정할 수 있는 빈 등 위치가 없습니다. 빈 위치가 생기면 다시 확인해 주세요.</p>'
+        return page.content("기간 연장", history + panel(heading, preview), back=path, status=status)
     controls = (
         hidden("review", review)
-        + field("새 기간과 동참금을 확인했습니다", input_box, "confirm", "1",
-              type="checkbox", required=True, autofocus=True, wide=True)
-        + buttons(button("기간 연장 저장", class_="primary"))
+        + (field("배정할 등 위치", select_box, "slot_id", [("", "빈 위치 선택"), *available.items()],
+                 chosen_slot if chosen_slot in available else "", required=True, autofocus=True)
+           if choose_slot else "")
+        + field("대체 접수 내용을 확인했습니다" if replacement
+                else "새 기간과 동참금을 확인했습니다", input_box, "confirm", "1",
+                type="checkbox", required=True, autofocus=not choose_slot, wide=True)
+        + buttons(button(action, class_="primary"))
     )
-    body = panel("연장 미리보기", preview + form(
-        f"{path}/extend", controls, class_="form-grid", data_confirm="이 기간으로 연장 접수를 저장하시겠습니까?"
+    body = panel(heading, preview + form(
+        f"{path}/extend", controls, class_="form-grid",
+        data_confirm="이 내용으로 대체 접수를 저장하시겠습니까?" if replacement
+        else "이 기간으로 연장 접수를 저장하시겠습니까?"
     ))
-    return page.content("기간 연장", body, back=path, status=status)
+    return page.content("기간 연장", history + body, back=path, status=status)
 
 
-def save_extension(page, record, event, start, end):
-    # The route holds the write transaction from the duplicate check through the audit append.
+def canceled_extensions(canceled):
+    if not canceled:
+        return ""
+    return panel("취소된 연장 접수", table(("접수", "시작일", "종료일", "상태"), [
+        (link(f'취소 접수 {row["reg_no"]}번 보기', f'/intake/{row["id"]}/adjust'),
+         h(row["term_start"]), h(row["term_end"]), badge(row["status"]))
+        for row in canceled
+    ]))
+
+
+def save_extension(page, record, event, start, end, people, slot, *, replacement, request_digest):
+    # The route holds the write transaction from the review checks through the audit append.
     prior_id = record["id"]
-    people = svc.participants(page.conn, prior_id)
     members = [row["member_id"] for row in people if row["member_id"] is not None]
     spirits = [row["spirit_id"] for row in people if row["spirit_id"] is not None]
-    slot = record["slot_id"]
-    if slot is not None:
+    if record["slot_id"] is not None:
         page.conn.execute("UPDATE registration SET slot_id = NULL WHERE id = ?", (prior_id,))
     saved = svc.create_registration(
         page.conn, event["id"], record["household_id"], member_ids=members, spirit_ids=spirits,
@@ -108,12 +172,15 @@ def save_extension(page, record, event, start, end):
         UPDATE registration SET term_start = ?, term_end = ?, renewed_from_id = ? WHERE id = ?
     """, (start, end, prior_id, saved))
     current = svc.get_registration(page.conn, saved)
+    related = {"registration": prior_id, "event": event["id"], "household": record["household_id"],
+               "member": members, "spirit": spirits, "request_digest": request_digest}
+    if replacement:
+        related["canceled_registration"] = replacement
     page.record_write(
         "registration", saved, "reg_no", "household_id", "event_id", "applicant", "participants",
         "term_start", "term_end", "pledged", "renewed_from_id", "slot_id",
         before={}, after={key: current[key] for key in ("reg_no", "term_start", "term_end", "pledged", "slot_id")},
-        related={"registration": prior_id, "event": event["id"], "household": record["household_id"],
-                 "member": members, "spirit": spirits},
+        related=related,
     )
     return page.redirect(f"/intake/{saved}/adjust", "term-extended")
 
@@ -199,6 +266,8 @@ def adjustment_summary(conn, record):
     if record["renewed_from_id"] is not None:
         prior = svc.get_registration(conn, record["renewed_from_id"])
         details.append((h("이전 접수"), link(f'이전 접수 {prior["reg_no"]}번 보기', f'/intake/{prior["id"]}')))
+        if record["status"] == "취소" and prior["status"] == "접수":
+            details.append((h("대체 접수"), link("대체 접수 확인", f'/intake/{prior["id"]}/extend')))
     amounts = metrics((("동참금", money(record["pledged"])), ("입금액", money(record["paid"])),
                        ("미수", money(record["outstanding"]))))
     subtitle = (f'<p class="record-line"><strong>{h(record["event_name"])} · 접수 {h(record["reg_no"])}번</strong>'

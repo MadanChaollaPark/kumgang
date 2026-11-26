@@ -10,7 +10,7 @@ import secrets
 import sqlite3
 
 KST = timezone(timedelta(hours=9), "KST")
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 DB_SIDECARS = ("-wal", "-shm", "-journal")
 
 RECEIPT_ITEM = """
@@ -491,6 +491,7 @@ def init(conn):
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN applied_hash TEXT")
         migrate_schema7(conn)
         migrate_schema8(conn)
+        migrate_schema9(conn)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -535,7 +536,6 @@ def migrate_schema7(conn):
                             term_end = (SELECT end_on FROM event WHERE event.id = registration.event_id)
                         WHERE term_start IS NULL AND term_end IS NULL
                     """)
-    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS registration_renewed_from ON registration(renewed_from_id)")
     conn.execute("""
         CREATE UNIQUE INDEX IF NOT EXISTS schedule_memorial ON schedule(memorial_plan_id, memorial_seq)
     """)
@@ -567,6 +567,31 @@ def migrate_schema8(conn):
             UPDATE spirit SET memorial_revision = lower(hex(randomblob(16))) WHERE id = NEW.id;
         END
     """)
+
+
+def migrate_schema9(conn):
+    if "reading_identity" not in column_names(conn, "member"):
+        conn.execute("ALTER TABLE member ADD COLUMN reading_identity TEXT NOT NULL DEFAULT ''")
+    conn.execute("UPDATE member SET reading_identity = lower(hex(randomblob(16))) WHERE reading_identity = ''")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS member_reading_identity ON member(reading_identity)")
+    # A new member gets a fresh identity even when SQLite reuses a deleted row ID.
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS member_reading_identity_insert
+        AFTER INSERT ON member
+        BEGIN
+            UPDATE member SET reading_identity = lower(hex(randomblob(16))) WHERE id = NEW.id;
+        END
+    """)
+    # Keep all predecessor links, including those on canceled renewals.
+    conn.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS registration_active_successor ON registration(renewed_from_id)
+        WHERE renewed_from_id IS NOT NULL AND status = '접수'
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS registration_renewal_history ON registration(renewed_from_id)
+        WHERE renewed_from_id IS NOT NULL
+    """)
+    conn.execute("DROP INDEX IF EXISTS registration_renewed_from")
 
 
 def check_schema_version(conn):

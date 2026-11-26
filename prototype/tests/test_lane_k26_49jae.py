@@ -2,6 +2,8 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from datetime import date
+from html import escape
 import json
 import re
 from threading import Barrier
@@ -39,7 +41,8 @@ class MemorialPlanTests(WebFixture):
             self.household_id = svc.create_household(conn, "가상한연꽃")
             self.spirit_id = svc.save_spirit(conn, self.household_id, name=SPIRIT_NAME)
         self.household = f"/chukwon/{self.household_id}"
-        self.path = f"{self.household}/spirit/{self.spirit_id}/49jae"
+        self.editor = f"{self.household}/spirit/{self.spirit_id}"
+        self.path = self.editor + "/49jae"
 
     def connection(self):
         return closing(db.connect(self.db_path))
@@ -121,6 +124,57 @@ class MemorialPlanTests(WebFixture):
         self.assertNotIn(SPIRIT_NAME, audit["detail_json"])
         self.assertEqual(detail["after"]["schedule_count"], 7)
         self.assertTrue(detail["after"]["spirit_death_date_filled"])
+
+    def test_49jae_clerk_name_correction_updates_calendar_and_print_for_saved_plan(self):
+        self.save()
+        plan, rows = self.state()
+        with self.connection() as conn:
+            standalone = conn.execute("INSERT INTO schedule (date, category, title) VALUES (?, '49재', ?)",
+                                      (DATES[0], rows[0]["title"])).lastrowid
+        clerk = self.as_user("clerk")
+        name = "가상 <정정> & 연꽃"
+        status, headers, _ = self.request(self.editor, {"name": name, "death_date": DEATH_DATE}, headers=clerk)
+        self.assertEqual((status, headers["Location"]), (303, self.household + "?notice=spirit-saved#spirits"))
+
+        printed_name = escape(name) + " 영가"
+        printed = self.get(self.path + "/print", f"<strong>{printed_name}</strong>")
+        self.assertNotIn(SPIRIT_NAME, printed)
+        calendars = {month: self.get(f"/schedule?month={month}", "전체일정") for month in ("2028-01", "2028-02")}
+        for row, rite in zip(rows, jae49.RITES):
+            self.assertIn(f'<td>{row["date"]}</td>', printed)
+            self.assertIn(f'<a href="/schedule/{row["id"]}">{printed_name} {rite}</a>', calendars[row["date"][:7]])
+        self.assertIn(f'<a href="/schedule/{standalone}">{rows[0]["title"]}</a>', calendars["2028-01"])
+        self.assertEqual(sum(calendar.count(SPIRIT_NAME) for calendar in calendars.values()), 1)
+        with patch.object(db, "today", return_value=date.fromisoformat(DATES[0])):
+            self.get("/", f'<a href="/schedule/{rows[0]["id"]}">{printed_name} 초재</a>')
+        self.assertEqual(self.state(), (plan, rows))
+        self.assertEqual(len(self.lane_audits()), 1)
+
+    def test_49jae_open_plan_save_and_spirit_name_correction_can_run_concurrently(self):
+        self.save()
+        draft = self.preview_fields(REVISED_DATE)
+        clerk = self.as_user("clerk")
+        name = "가상 정정연꽃"
+        start = Barrier(2, timeout=5)
+
+        def submit(request):
+            path, fields, headers = request
+            start.wait()
+            return self.request(path, fields, headers=headers)[0]
+
+        requests = ((self.path, draft, None), (self.editor, {"name": name, "death_date": DEATH_DATE}, clerk))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(list(pool.map(submit, requests)), [303, 303])
+
+        before_retry = self.stored_state()
+        self.assertEqual(self.request(self.path, draft)[0], 409)
+        self.assertEqual(self.stored_state(), before_retry)
+        self.get(self.path + "/print", f"<strong>{name} 영가</strong>")
+        for month, rites in (("2028-01", jae49.RITES[:5]), ("2028-02", jae49.RITES[5:])):
+            body = self.get(f"/schedule?month={month}", "전체일정")
+            self.assertNotIn(SPIRIT_NAME, body)
+            for rite in rites:
+                self.assertIn(f"{name} 영가 {rite}", body)
 
     def test_49jae_regenerate_after_death_date_change_keeps_one_plan(self):
         with self.connection() as conn:
@@ -209,14 +263,14 @@ class MemorialPlanTests(WebFixture):
         self.assertEqual(self.state(), (None, []))
         self.assertEqual(self.lane_audits(), [])
 
-    def test_49jae_rolls_back_create_revision_and_cancel_if_audit_fails(self):
-        def check_failure(path, fields):
+    def test_49jae_rolls_back_create_revision_rename_and_cancel_if_audit_fails(self):
+        def check_failure(path, fields, expected_action):
             before = self.stored_state()
             original_audit = auth.audit
 
             def fail_after_audit(conn, actor, action, *args):
                 original_audit(conn, actor, action, *args)
-                if action.startswith("jae49."):
+                if action == expected_action:
                     raise svc.RuleError("가상 49재 저장 오류")
 
             with patch.object(auth, "audit", side_effect=fail_after_audit):
@@ -225,10 +279,11 @@ class MemorialPlanTests(WebFixture):
             self.assertIn("가상 49재 저장 오류", body)
             self.assertEqual(self.stored_state(), before)
 
-        check_failure(self.path, self.preview_fields())
+        check_failure(self.path, self.preview_fields(), "jae49.plan")
         self.save()
-        check_failure(self.path, self.preview_fields(REVISED_DATE))
-        check_failure(self.path + "/delete", self.cancel_fields())
+        check_failure(self.path, self.preview_fields(REVISED_DATE), "jae49.plan")
+        check_failure(self.editor, {"name": "가상 정정연꽃"}, "spirit_editor")
+        check_failure(self.path + "/delete", self.cancel_fields(), "jae49.remove")
 
     def test_49jae_stale_save_and_cancel_show_current_plan_and_preserve_draft(self):
         self.save()
