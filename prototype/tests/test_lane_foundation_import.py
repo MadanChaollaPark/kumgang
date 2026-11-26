@@ -67,6 +67,25 @@ class FoundationImportTests(WebFixture):
         review = self.select(filename, data, **choices)
         return ambiguous, review, self.confirm(filename, data, review, **choices)
 
+    def replace_member_through_routes(self, household_id, member_id):
+        with closing(db.connect(self.db_path)) as conn:
+            original = dict(svc.get_member(conn, household_id, member_id))
+        base = f"/chukwon/{household_id}/member"
+        self.assertEqual(self.request(f"{base}/{member_id}/delete", {})[0], 303)
+        fields = ("name", "relation", "calendar", "birth_y", "birth_m", "birth_d", "birth_hour", "mobile", "ord")
+        status, _, html = self.request(f"{base}/new", {key: original[key] for key in fields}, self.as_user("clerk"))
+        self.assertEqual(status, 303, html)
+        with closing(db.connect(self.db_path)) as conn:
+            replacement = dict(svc.get_member(conn, household_id, member_id))
+        self.assertNotEqual(replacement.pop("reading_identity"), original.pop("reading_identity"))
+        self.assertEqual(replacement, original)
+
+    def import_state(self):
+        with closing(db.connect(self.db_path)) as conn:
+            return {table: [tuple(row) for row in conn.execute(f"SELECT * FROM {table} ORDER BY rowid")]
+                    for table in ("household", "member", "import_match", "import_member_match",
+                                  "import_row_outcome", "import_change", "audit_log")}
+
     def assert_skip_replay(self, filename, writer):
         household_id, member_id = self.fixture()
         data = self.family_file(member_id, writer)
@@ -240,6 +259,75 @@ class FoundationImportTests(WebFixture):
             self.assertEqual(len(svc.members(conn, household_id)), 2)
             self.assertEqual(self.outcomes(conn, data)[2][0], transfer.APPLIED)
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM audit_log WHERE action = 'import.commit'").fetchone()[0], 3)
+
+    def test_single_row_retry_requires_fresh_review_after_identical_member_replacement(self):
+        household_id, member_id = self.fixture()
+        filename = "correction.csv"
+        data = self.family_file(member_id)
+        self.skip(filename, data, 3)
+        reviews = {}
+        for selection in (str(member_id), "new"):
+            choices = {"retry_row": "3", "choice_family_3": selection}
+            review = self.select(filename, data, **choices)
+            reviews[selection] = re.search(r'name="review_token" value="([0-9a-f]{64})"', review)[1]
+
+        self.replace_member_through_routes(household_id, member_id)
+        before = self.import_state()
+        for selection, token in reviews.items():
+            with self.subTest(selection=selection):
+                status, _, html = self.stage(filename, data, "commit", review_token=token,
+                                              retry_row="3", choice_family_3=selection)
+                self.assertEqual(status, 409)
+                self.assertIn(scenario.RETRY_HEADING, html)
+                self.assertIn(f"기존 가족 #{member_id} 갱신", html)
+                self.assertNotIn('name="review_token"', html)
+                self.assertEqual(self.import_state(), before)
+
+        choices = {"retry_row": "3", "choice_family_3": str(member_id)}
+        review = self.select(filename, data, **choices)
+        self.assertNotIn(reviews[str(member_id)], review)
+        self.confirm(filename, data, review, **choices)
+        with closing(db.connect(self.db_path)) as conn:
+            member = svc.get_member(conn, household_id, member_id)
+            self.assertEqual((member["name"], member["birth_y"]), (scenario.CORRECTED, 2000))
+            self.assertEqual(self.outcomes(conn, data)[3][0], transfer.APPLIED)
+
+    def test_full_import_rejects_identical_member_replacement_and_preserves_legacy_replay(self):
+        household_id, member_id = self.fixture()
+        filename = "correction.csv"
+        explicit = self.family_file(member_id)
+        automatic = scenario.import_rows(scenario.HEAD_ROW, (*scenario.ORIGINAL_ROW[:5], "2000-02-29", "양", ""))
+        choice = {"choice_family_3": str(member_id)}
+        reviews = [(automatic, {}, self.upload_review(filename, automatic)),
+                   (explicit, choice, self.select(filename, explicit, **choice))]
+        initial = scenario.import_rows(scenario.HEAD_ROW, scenario.ORIGINAL_ROW)
+        digest = sha256(initial).hexdigest()
+        with closing(db.connect(self.db_path)) as conn:
+            conn.execute("DELETE FROM import_row_outcome WHERE file_sha256 = ?", (digest,))
+            conn.execute("UPDATE import_match SET applied_hash = ? WHERE file_sha256 = ?", (digest, digest))
+            conn.execute("UPDATE import_member_match SET applied_hash = NULL WHERE file_sha256 = ?", (digest,))
+
+        self.replace_member_through_routes(household_id, member_id)
+        before = self.import_state()
+        for data, choices, review in reviews:
+            with self.subTest(choices=choices):
+                token = re.search(r'name="review_token" value="([0-9a-f]{64})"', review)[1]
+                status, _, fresh = self.stage(filename, data, "commit", review_token=token, **choices)
+                self.assertEqual(status, 409)
+                self.assertIn("다시 검토해 주세요.", fresh)
+                self.assertNotIn(token, fresh)
+                self.assertEqual(self.import_state(), before)
+
+        replay = self.upload_review("initial.csv", initial)
+        self.assertEqual(replay.count("이전에 반영된 행(이후 수정 유지)"), 2)
+        self.confirm("initial.csv", initial, replay)
+        self.assertEqual(self.import_state(), before)
+
+        self.confirm(filename, explicit, self.select(filename, explicit, **choice), **choice)
+        with closing(db.connect(self.db_path)) as conn:
+            member = svc.get_member(conn, household_id, member_id)
+            self.assertEqual((member["name"], member["birth_y"]), (scenario.CORRECTED, 2000))
+            self.assertEqual(self.outcomes(conn, explicit)[3][0], transfer.APPLIED)
 
     def test_single_row_retry_rejects_deleted_household_and_edited_source(self):
         household_id, member_id = self.fixture()

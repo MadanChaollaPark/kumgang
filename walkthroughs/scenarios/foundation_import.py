@@ -1,7 +1,8 @@
-"""관리자가 건너뛴 가족 한 행을 다시 검토해 반영한다."""
+"""가족번호가 재사용되면 다시 검토한 뒤 건너뛴 행을 반영한다."""
 
 import csv
 from io import StringIO
+from secrets import token_urlsafe
 
 
 IMPORT_PATH = "/admin/import"
@@ -76,6 +77,50 @@ def exported_family(page, name):
     return row
 
 
+def replace_family(page, expect, ctx, household_path, original_id):
+    clerk_password = token_urlsafe(16)
+    page.goto("/admin/users")
+    page.get_by_label("아이디", exact=True).fill("clerk")
+    page.get_by_label("이름", exact=True).fill("가상 종무원")
+    page.get_by_label("역할", exact=True).select_option(label="종무원")
+    page.get_by_label("비밀번호", exact=True).fill(clerk_password)
+    page.get_by_role("button", name="계정 추가", exact=True).click()
+    expect(page.get_by_role("status")).to_have_text("계정을 저장했습니다.")
+    page.goto(household_path)
+    page.get_by_role("link", name=f"{ORIGINAL} 가족 수정", exact=True).click()
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.get_by_role("button", name="삭제", exact=True).click()
+    expect(page.get_by_role("status")).to_have_text("가족 정보를 삭제했습니다.")
+
+    clerk_context = page.context.browser.new_context(base_url=ctx.base_url, locale="ko-KR")
+    try:
+        clerk = clerk_context.new_page()
+        clerk.goto("/login")
+        clerk.get_by_label("아이디", exact=True).fill("clerk")
+        clerk.get_by_label("비밀번호", exact=True).fill(clerk_password)
+        clerk.get_by_role("button", name="로그인", exact=True).click()
+        clerk.wait_for_url("/")
+        clerk.goto(household_path)
+        clerk.get_by_role("link", name="가족입력", exact=True).click()
+        for label, value in (("성명", ORIGINAL), ("관계", "배우자"), ("생년", "1984"),
+                             ("생월", "3"), ("생일", "10"), ("순서", "2")):
+            clerk.get_by_label(label, exact=True).fill(value)
+        clerk.get_by_role("button", name="저장", exact=True).click()
+        expect(clerk.get_by_role("status")).to_have_text("가족 정보를 저장했습니다.")
+        expect(clerk.get_by_role("link", name=f"{ORIGINAL} 가족 수정", exact=True)).to_have_attribute(
+            "href", f"{household_path}/member/{original_id}")
+    finally:
+        clerk_context.close()
+
+
+def reject_stale_confirmation(page, expect):
+    with page.expect_response(lambda response: response.url.endswith(IMPORT_PATH)
+                              and response.request.method == "POST") as submitted:
+        page.get_by_role("button", name="확정", exact=True).click()
+    assert submitted.value.status == 409
+    expect(page.get_by_role("alert")).to_contain_text("다시 검토해 주세요.")
+
+
 def retry_skipped_family(page, expect, screenshots, ctx):
     upload(page, expect, import_rows(HEAD_ROW, ORIGINAL_ROW))
     confirm(page, expect, added_households=1, added_members=2)
@@ -89,7 +134,9 @@ def retry_skipped_family(page, expect, screenshots, ctx):
     page.goto("/chukwon")
     page.get_by_label("검색어", exact=True).fill(HEAD)
     page.get_by_role("button", name="검색", exact=True).click()
-    page.get_by_role("link", name=HEAD, exact=True).click()
+    household_link = page.get_by_role("link", name=HEAD, exact=True)
+    household_path = household_link.get_attribute("href")
+    household_link.click()
     page.get_by_role("link", name=f"{HEAD} 가족 수정", exact=True).click()
     page.get_by_label("생년", exact=True).fill("1984")
     page.get_by_role("button", name="저장", exact=True).click()
@@ -105,6 +152,28 @@ def retry_skipped_family(page, expect, screenshots, ctx):
     row.get_by_role("button", name=RETRY_LABEL, exact=True).click()
     expect(page.get_by_role("heading", name=RETRY_HEADING, exact=True)).to_be_visible()
     expect(page.get_by_role("cell", name="2", exact=True)).to_have_count(0)
+    page.get_by_label("3행 가족 처리", exact=True).select_option(value=original_id)
+    page.get_by_role("button", name="선택 검토", exact=True).click()
+    expect(page.get_by_role("button", name="확정", exact=True)).to_be_visible()
+
+    full_import = page.context.new_page()
+    edits = page.context.new_page()
+    try:
+        ordinary = import_rows(HEAD_ROW, (*ORIGINAL_ROW[:5], "2000-02-29", "양", ""))
+        upload(full_import, expect, ordinary)
+        expect(full_import.get_by_role("button", name="확정", exact=True)).to_be_visible()
+        replace_family(edits, expect, ctx, household_path, original_id)
+        reject_stale_confirmation(full_import, expect)
+        reject_stale_confirmation(page, expect)
+        expect(page.get_by_role("heading", name=RETRY_HEADING, exact=True)).to_be_visible()
+        expect(page.get_by_role("button", name="확정", exact=True)).to_have_count(0)
+        edits.goto(household_path)
+        replacement = edits.get_by_role("row").filter(has=edits.get_by_role("cell", name=ORIGINAL, exact=True))
+        expect(replacement).to_contain_text("1984.3.10 (양)")
+    finally:
+        edits.close()
+        full_import.close()
+
     page.get_by_label("3행 가족 처리", exact=True).select_option(label="새 가족으로 추가")
     page.get_by_role("button", name="선택 검토", exact=True).click()
     expect(page.get_by_role("heading", name=RETRY_HEADING, exact=True)).to_be_visible()

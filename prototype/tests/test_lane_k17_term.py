@@ -179,6 +179,125 @@ class TermHTTP(WebFixture):
         with self.connection() as conn:
             self.assertEqual(conn.execute("SELECT count(*) FROM audit_log WHERE action='term.extend'").fetchone()[0], 1)
 
+    def test_paid_descendant_blocks_cancel_and_legacy_replacement(self):
+        clerk = self.as_user("clerk")
+        prior = self.register(lamp=True)
+        extend = f"/intake/{prior}/extend"
+        middle, _ = self.renew(prior, clerk)
+        adjust = f"/intake/{middle}/adjust"
+        draft = "가상 중간 접수 취소 초안"
+        stale_cancel = self.reviewed(adjust, {"kind": "취소", "reason": draft}, clerk)
+        paid, _ = self.renew(middle, clerk)
+        status, _, body = self.request(f"/intake/{paid}/pay", {
+            "amount": 25_000, "paid_on": "2027-01-02", "worker": "가상 종무원", "method": "현금",
+        }, headers=clerk)
+        self.assertEqual(status, 303, body)
+
+        def snapshot(conn):
+            return {table: conn.execute(f"SELECT * FROM {table} ORDER BY id").fetchall()
+                    for table in ("registration", "payment", "ledger", "arrears_adjustment", "audit_log")}
+
+        with self.connection() as conn:
+            before = snapshot(conn)
+            paid_record = svc.get_registration(conn, paid)
+            self.assertEqual((paid_record["term_start"], paid_record["pledged"], paid_record["paid"]),
+                             ("2029-01-01", 100_000, 25_000))
+        fresh_cancel = self.reviewed(adjust, {"kind": "취소", "reason": draft}, clerk)
+        for fields in (fresh_cancel, stale_cancel):
+            status, _, body = self.request(adjust, fields, headers=clerk)
+            self.assertEqual(status, 409, body)
+            self.assertIn("취소할 수 없습니다", body)
+            self.assertIn(draft, body)
+            self.assertIn(f'href="/intake/{paid}/adjust"', body)
+        with self.connection() as conn:
+            self.assertEqual(snapshot(conn), before)
+            free_slot = next(slot["id"] for slot in svc.lamp_slots(conn, paid_record["event_id"])
+                             if slot["registration_id"] is None)
+            # Build the legacy cancellation with its correction and audit rows.
+            conn.execute("UPDATE registration SET status = '취소' WHERE id = ?", (paid,))
+        self.cancel_renewal(middle)
+        stale_replacement = self.reviewed(extend, {"confirm": 1, "slot_id": free_slot}, clerk)
+        with self.connection() as conn:
+            conn.execute("UPDATE registration SET status = '접수' WHERE id = ?", (paid,))
+            legacy = snapshot(conn)
+        for fields in (None, stale_replacement, stale_replacement):
+            status, _, body = self.request(extend, fields, headers=clerk)
+            self.assertEqual(status, 409, body)
+            self.assertIn(f'href="/intake/{paid}/adjust"', body)
+            self.assertNotIn("대체 접수 저장", body)
+        status, _, canceled = self.request(adjust, headers=clerk)
+        self.assertEqual(status, 200, canceled)
+        self.assertIn("진행 중인 연장 접수", canceled)
+        self.assertIn("가상 연장 취소", canceled)
+        self.assertIn(f'href="/intake/{paid}/adjust"', canceled)
+        self.assertNotIn("대체 접수 확인", canceled)
+        with self.connection() as conn:
+            self.assertEqual(snapshot(conn), legacy)
+            self.assertEqual(svc.get_registration(conn, paid), paid_record)
+            self.assertEqual([slot["registration_id"] for slot in svc.lamp_slots(conn, paid_record["event_id"])],
+                             [paid, None])
+            self.assertIsNone(auth.verify_audit_chain(conn))
+
+    def test_legacy_branches_show_all_active_descendants_through_canceled_terms(self):
+        prior = self.register()
+        middle, _ = self.renew(prior)
+        second_middle, _ = self.renew(middle)
+        first_active, _ = self.renew(second_middle)
+        with self.connection() as conn:
+            conn.execute("UPDATE registration SET status = '취소', pledged = 0 WHERE id IN (?, ?)",
+                         (middle, second_middle))
+            other_middle = conn.execute("""
+                INSERT INTO registration (event_id, household_id, applicant, created_on, reg_no, pledged,
+                                          status, renewed_from_id, term_start, term_end)
+                SELECT event_id, household_id, applicant, created_on, 5, 0, '취소', ?, term_start, term_end
+                FROM registration WHERE id = ?
+            """, (prior, middle)).lastrowid
+            other_active = conn.execute("""
+                INSERT INTO registration (event_id, household_id, applicant, created_on, reg_no, pledged,
+                                          renewed_from_id, term_start, term_end)
+                SELECT event_id, household_id, applicant, created_on, 6, pledged, ?, term_start, term_end
+                FROM registration WHERE id = ?
+            """, (other_middle, first_active)).lastrowid
+        status, _, body = self.request(f"/intake/{prior}/extend")
+        self.assertEqual(status, 409, body)
+        for active in (first_active, other_active):
+            self.assertIn(f'href="/intake/{active}/adjust"', body)
+        for canceled in (middle, second_middle, other_middle):
+            self.assertIn(f'href="/intake/{canceled}/adjust"', body)
+        status, _, body = self.request(f"/intake/{prior}/adjust", self.reviewed(
+            f"/intake/{prior}/adjust", {"kind": "취소", "reason": "가상 취소"}))
+        self.assertEqual(status, 409, body)
+        for active in (first_active, other_active):
+            self.assertIn(f'href="/intake/{active}/adjust"', body)
+        status, _, body = self.request(f"/intake/{first_active}/extend")
+        self.assertEqual(status, 409, body)
+        self.assertIn(f'href="/intake/{other_active}/adjust"', body)
+
+    def test_malformed_renewal_links_block_writes(self):
+        for malformed in ("cycle", "foreign household", "missing parent"):
+            with self.subTest(malformed=malformed):
+                prior = self.register(name=f"가상 연결 점검 {malformed}")
+                extend = f"/intake/{prior}/extend"
+                adjust = f"/intake/{prior}/adjust"
+                cancel = self.reviewed(adjust, {"kind": "취소", "reason": "가상 취소 초안"})
+                renew = self.reviewed(extend, {"confirm": 1})
+                with self.connection() as conn:
+                    parent = prior
+                    if malformed == "foreign household":
+                        parent = self.register(event_id=svc.get_registration(conn, prior)["event_id"])
+                    elif malformed == "missing parent":
+                        conn.execute("PRAGMA foreign_keys = OFF")
+                        parent = 999_999
+                    conn.execute("UPDATE registration SET renewed_from_id = ? WHERE id = ?", (parent, prior))
+                    audits = conn.execute("SELECT * FROM audit_log ORDER BY id").fetchall()
+                for path, fields in ((extend, renew), (adjust, cancel)):
+                    status, _, body = self.request(path, fields)
+                    self.assertEqual(status, 409, body)
+                    self.assertIn("연장 이력의 접수 연결을 확인할 수 없습니다", body)
+                with self.connection() as conn:
+                    self.assertEqual(svc.get_registration(conn, prior)["status"], "접수")
+                    self.assertEqual(conn.execute("SELECT * FROM audit_log ORDER BY id").fetchall(), audits)
+
     def test_replacement_preserves_legacy_cancellation_payments_and_audit_history(self):
         prior = self.register(paid=30_000, start="2028-02-01", end="2028-02-29")
         path = f"/intake/{prior}/extend"
@@ -556,6 +675,34 @@ class TermHTTP(WebFixture):
             slots = svc.lamp_slots(conn, saved["event_id"])
             self.assertEqual(slots[0]["registration_id"], saved["id"])
             self.assertEqual(conn.execute("SELECT count(*) FROM audit_log WHERE action='term.extend'").fetchone()[0], 1)
+            self.assertIsNone(auth.verify_audit_chain(conn))
+
+    def test_concurrent_cancellation_and_renewal_cannot_both_commit(self):
+        clerk = self.as_user("clerk")
+        registration_id = self.register(lamp=True)
+        middle, _ = self.renew(registration_id, clerk)
+        adjust = f"/intake/{middle}/adjust"
+        extend = f"/intake/{middle}/extend"
+        draft = "가상 동시 취소 초안"
+        cancel = self.reviewed(adjust, {"kind": "취소", "reason": draft}, clerk)
+        renew = self.reviewed(extend, {"confirm": 1}, clerk)
+        canceled, renewed = self.post_together((adjust, cancel, clerk), (extend, renew, clerk))
+        self.assertIn((canceled[0], renewed[0]), ((303, 422), (409, 303)))
+        with self.connection() as conn:
+            record = svc.get_registration(conn, middle)
+            slots = svc.lamp_slots(conn, record["event_id"])
+            descendants = conn.execute("SELECT id FROM registration WHERE renewed_from_id = ?", (middle,)).fetchall()
+            if canceled[0] == 303:
+                self.assertEqual((record["status"], descendants, slots[0]["registration_id"]), ("취소", [], None))
+                self.assertEqual(self.request(adjust, cancel, headers=clerk)[0], 200)
+            else:
+                descendant, = descendants
+                self.assertEqual(record["status"], "접수")
+                self.assertEqual(slots[0]["registration_id"], descendant["id"])
+                self.assertIn(draft, canceled[2])
+                self.assertIn(f'href="/intake/{descendant["id"]}/adjust"', canceled[2])
+                replay = self.request(extend, renew, headers=clerk)
+                self.assertEqual((replay[0], replay[1]["Location"]), (303, renewed[1]["Location"]))
             self.assertIsNone(auth.verify_audit_chain(conn))
 
     def test_concurrent_payment_and_correction_preserve_paid_floor(self):

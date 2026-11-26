@@ -12,6 +12,8 @@ from ..web import (badge, button, buttons, field, form, h, hidden, input_box, li
 
 ADJUST_KINDS = (("수정", "수정"), ("0원", "0원 처리"), ("취소", "취소"))
 CANCEL_WITH_PAYMENTS = "입금 내역이 있는 접수는 취소할 수 없습니다. 0원 처리를 사용해 주세요."
+CANCEL_WITH_DESCENDANTS = "진행 중인 후속 연장 접수가 있어 취소할 수 없습니다. 아래 접수를 확인해 주세요."
+INVALID_RENEWAL_CHAIN = "연장 이력의 접수 연결을 확인할 수 없습니다. 관리자에게 확인해 주세요."
 EXTENSION_CHANGED = "연장 정보가 바뀌었거나 확인이 만료되었습니다. 새 미리보기를 확인해 주세요."
 ADJUSTMENT_CHANGED = "접수 정보가 바뀌었거나 확인이 만료되었습니다. 현재 금액과 정정 내용을 다시 확인해 주세요."
 
@@ -39,6 +41,41 @@ def next_term(start_on, end_on):
     return new_start.isoformat(), new_end.isoformat()
 
 
+def renewal_chain(conn, record):
+    # Follow every edge, including canceled terms. UNION visits each ID once per
+    # traversal, so a legacy cycle terminates and fails the root check below.
+    rows = conn.execute("""
+        WITH RECURSIVE
+        ancestry(id, renewed_from_id) AS (
+            SELECT id, renewed_from_id FROM registration WHERE id = :id
+            UNION
+            SELECT r.id, r.renewed_from_id FROM registration r JOIN ancestry a ON r.id = a.renewed_from_id
+        ),
+        chain(id) AS (
+            SELECT id FROM ancestry
+            UNION
+            SELECT r.id FROM registration r JOIN chain c ON r.renewed_from_id = c.id
+        ),
+        descendants(id) AS (
+            SELECT id FROM registration WHERE renewed_from_id = :id
+            UNION
+            SELECT r.id FROM registration r JOIN descendants d ON r.renewed_from_id = d.id
+        )
+        SELECT r.id, r.reg_no, r.status, r.event_id, r.household_id, r.renewed_from_id,
+               r.term_start, r.term_end, e.start_on, e.end_on,
+               a.id IS NOT NULL AS on_ancestry, d.id IS NOT NULL AS is_descendant
+        FROM chain c JOIN registration r ON r.id = c.id
+        LEFT JOIN event e ON e.id = r.event_id
+        LEFT JOIN ancestry a ON a.id = r.id
+        LEFT JOIN descendants d ON d.id = r.id
+        ORDER BY r.id DESC
+    """, {"id": record["id"]}).fetchall()
+    same_scope = [row for row in rows if row["event_id"] == record["event_id"]
+                  and row["household_id"] == record["household_id"] and row["status"] in ("접수", "취소")]
+    malformed = len(same_scope) != len(rows) or not any(row["renewed_from_id"] is None for row in rows)
+    return same_scope, malformed
+
+
 def extend(page, registration_id):
     record = svc.get_registration(page.conn, registration_id)
     path = f"/intake/{registration_id}"
@@ -60,22 +97,19 @@ def extend(page, registration_id):
             return page.replay_redirect(f'/intake/{saved["id"]}/adjust', notice)
 
     event = svc.get_event(page.conn, record["event_id"])
+    chain, malformed = renewal_chain(page.conn, record)
+    canceled = [row for row in chain if row["is_descendant"] and not row["on_ancestry"] and row["status"] == "취소"]
+    history = canceled_extensions(canceled)
+    # Earlier terms stay open for payment. A live descendant or diverging branch blocks another extension.
+    active = [row for row in chain if not row["on_ancestry"] and row["status"] == "접수"]
+    if malformed or active:
+        page.error = (INVALID_RENEWAL_CHAIN if malformed else
+                      "같은 연장 이력에 진행 중인 후속 접수가 있습니다. 아래 접수를 확인해 주세요.")
+        return page.content("기간 연장", active_extensions(active) + history, back=path, status=HTTPStatus.CONFLICT)
     if event["fee_type"] != "동참금" or record["status"] != "접수":
         raise svc.RuleError("진행 중인 동참금 접수만 기간을 연장할 수 있습니다.")
-    successors = page.conn.execute("""
-        SELECT id, reg_no, status, term_start, term_end FROM registration
-        WHERE renewed_from_id = ? ORDER BY id DESC
-    """, (registration_id,)).fetchall()
-    canceled = [row for row in successors if row["status"] == "취소"]
-    history = canceled_extensions(canceled)
-    active = next((row for row in successors if row["status"] == "접수"), None)
-    if active:
-        page.error = "이미 기간을 연장한 접수입니다."
-        result = link(f'연장 접수 {active["reg_no"]}번 보기', f'/intake/{active["id"]}/adjust',
-                      class_="button secondary")
-        return page.content("기간 연장", result + history, back=path, status=HTTPStatus.CONFLICT)
 
-    replacement = canceled[0]["id"] if canceled else None
+    replacement = next((row["id"] for row in canceled if row["renewed_from_id"] == registration_id), None)
     old_start, old_end = term_dates(record)
     start, end = next_term(old_start, old_end)
     people = svc.participants(page.conn, registration_id)
@@ -90,7 +124,7 @@ def extend(page, registration_id):
         record["reg_no"], record["applicant"], event["id"], event["name"], event["intake_type"],
         old_start, old_end, start, end, record["pledged"], event["amount"],
         record["slot_id"], record["slot_no"], record["location_label"],
-        [tuple(row) for row in people], [tuple(row) for row in canceled], list(available.items()),
+        [tuple(row) for row in people], [tuple(row) for row in chain], list(available.items()),
     ])
     status = HTTPStatus.OK
     if page.fields is not None:
@@ -152,8 +186,18 @@ def canceled_extensions(canceled):
         return ""
     return panel("취소된 연장 접수", table(("접수", "시작일", "종료일", "상태"), [
         (link(f'취소 접수 {row["reg_no"]}번 보기', f'/intake/{row["id"]}/adjust'),
-         h(row["term_start"]), h(row["term_end"]), badge(row["status"]))
+         *(h(value) for value in term_dates(row)), badge(row["status"]))
         for row in canceled
+    ]))
+
+
+def active_extensions(active):
+    if not active:
+        return ""
+    return panel("진행 중인 연장 접수", table(("접수", "시작일", "종료일"), [
+        (link(f'연장 접수 {row["reg_no"]}번 보기', f'/intake/{row["id"]}/adjust'),
+         *(h(value) for value in term_dates(row)))
+        for row in active
     ]))
 
 
@@ -197,6 +241,13 @@ def adjust(page, registration_id):
     values = page.fields or {}
     active = record["status"] == "접수"
     has_payments = bool(svc.payments(page.conn, registration_id))
+    chain, malformed = renewal_chain(page.conn, record)
+    prior = next((row for row in chain if row["id"] == record["renewed_from_id"] and row["id"] != registration_id), None)
+    live = [row for row in chain if not row["on_ancestry"] and row["status"] == "접수"
+            and (row["is_descendant"] or not active)]
+    cancel_error = CANCEL_WITH_DESCENDANTS if live else ""
+    if malformed:
+        cancel_error = INVALID_RENEWAL_CHAIN
     review = db.signed_review(page.conn, "term.adjust", [
         page.user["id"], page.session_token, registration_id, history[0]["id"] if history else None,
         record["status"], record["pledged"], record["paid"], has_payments,
@@ -210,14 +261,7 @@ def adjust(page, registration_id):
             page.user["id"], page.session_token, registration_id, submitted,
             values.get("kind"), values.get("pledged"), values.get("reason"),
         ])
-        if submitted.isascii() and compare_digest(review, submitted):
-            if not active:
-                raise svc.RuleError("진행 중인 접수만 미수를 정정할 수 있습니다.")
-            correction = page.attempt(lambda: adjustment_values(record, values, has_payments))
-            if correction is not None:
-                save_adjustment(page, record, *correction, request_digest=digest)
-                return page.redirect(f"{path}/adjust", "arrears-adjusted")
-        else:
+        if not submitted.isascii() or not compare_digest(review, submitted):
             # A committed correction advances the review, including on cancellation.
             saved = len(submitted) == len(review) and page.conn.execute("""
                 SELECT 1 FROM audit_log a JOIN arrears_adjustment c ON c.id = a.entity_id
@@ -230,8 +274,21 @@ def adjust(page, registration_id):
             else:
                 page.error = ADJUSTMENT_CHANGED
                 conflict = True
+        elif not active:
+            raise svc.RuleError("진행 중인 접수만 미수를 정정할 수 있습니다.")
+        elif values.get("kind") != "취소" or not cancel_error:
+            correction = page.attempt(lambda: adjustment_values(record, values, has_payments))
+            if correction is not None:
+                save_adjustment(page, record, *correction, request_digest=digest)
+                return page.redirect(f"{path}/adjust", "arrears-adjusted")
+        if active and values.get("kind") == "취소" and cancel_error:
+            page.error = cancel_error
+            conflict = True
 
-    body = adjustment_summary(page.conn, record)
+    body = adjustment_summary(record, prior, can_replace=not active and not cancel_error)
+    if (active or malformed) and cancel_error and page.error != cancel_error:
+        body += f'<p class="hint">{h(cancel_error)}</p>'
+    body += active_extensions(live)
     kinds = dict(ADJUST_KINDS)
     body += panel("미수 정정 이력", table(("정정 시각", "처리", "이전 동참금", "정정 동참금", "사유"), [
         (h(row["created_at"][:16].replace("T", " ")), h(kinds[row["kind"]]),
@@ -258,15 +315,14 @@ def adjust(page, registration_id):
                         status=HTTPStatus.CONFLICT if conflict else page.error_status())
 
 
-def adjustment_summary(conn, record):
+def adjustment_summary(record, prior, *, can_replace):
     start, end = term_dates(record)
     details = [(h("기간"), h(f"{start} ~ {end}")), (h("신청자"), h(record["applicant"]))]
     if record["slot_id"] is not None:
         details.append((h("등 위치"), h(f'{record["slot_no"]}번 · {record["location_label"]}')))
-    if record["renewed_from_id"] is not None:
-        prior = svc.get_registration(conn, record["renewed_from_id"])
+    if prior is not None:
         details.append((h("이전 접수"), link(f'이전 접수 {prior["reg_no"]}번 보기', f'/intake/{prior["id"]}')))
-        if record["status"] == "취소" and prior["status"] == "접수":
+        if can_replace and prior["status"] == "접수":
             details.append((h("대체 접수"), link("대체 접수 확인", f'/intake/{prior["id"]}/extend')))
     amounts = metrics((("동참금", money(record["pledged"])), ("입금액", money(record["paid"])),
                        ("미수", money(record["outstanding"]))))

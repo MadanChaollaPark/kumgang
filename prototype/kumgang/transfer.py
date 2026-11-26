@@ -303,6 +303,7 @@ class PersonChange:
     previous: dict | None
     values: dict
     head: bool
+    member_identity: str | None
 
     @property
     def changed(self):
@@ -498,7 +499,8 @@ def resulting_person(existing, row_number, fields, *, head, next_order, mobile="
     previous = {key: existing[key] for key in defaults} if existing else None
     values = {**(previous or defaults), **fields}
     svc.birth_parts(values)
-    return PersonChange(row_number, previous, values, head)
+    return PersonChange(row_number, previous, values, head,
+                        member_identity=existing["reading_identity"] if existing else None)
 
 
 def family_candidate(conn, member):
@@ -508,7 +510,7 @@ def family_candidate(conn, member):
                    SELECT 1 FROM registration_participant p WHERE p.registration_id = r.id AND p.member_id = :id
                )) AS registrations
     """, {"id": member["id"]}).fetchone()
-    return {key: member[key] for key in ("id", "name", "relation")} | dict(links)
+    return {key: member[key] for key in ("id", "reading_identity", "name", "relation")} | dict(links)
 
 
 def plan_group(conn, group, members, prior_members, choices, *, replaying=False, skipped=()):
@@ -796,9 +798,11 @@ def dry_run(conn, filename, data, choices=None, *, retry_row=None):
 
 
 def review_token(conn, review, choices, actor):
+    # Numeric member IDs can be reused even when the replacement has identical import fields.
     groups = [[group.key, group.target, group.candidates, group.family_candidates, group.household,
-               group.reassign_number, [(member_id, change.row_number, change.previous, change.values, change.head)
-                                       for member_id, change in group.people]]
+               group.reassign_number,
+               [(member_id, change.member_identity, change.row_number, change.previous, change.values, change.head)
+                for member_id, change in group.people]]
               for group in review.groups]
     values = [review.digest, review.results, groups, sorted(choices.items(), key=lambda item: str(item[0])), actor["id"]]
     if review.retry_row is not None:
