@@ -7,6 +7,7 @@ FIRST_DATES = ("2027-12-31", "2028-01-07", "2028-01-14", "2028-01-21", "2028-01-
 CORRECTED_DATES = ("2028-02-29", "2028-03-07", "2028-03-14", "2028-03-21", "2028-03-28", "2028-04-04", "2028-04-11")
 CYCLES = ("초재", "2재", "3재", "4재", "5재", "6재", "칠칠재(49재)")
 PLAN_PATH = "/chukwon/{household}/spirit/{spirit}/49jae"
+CALENDAR_LOCK_NOTICE = "49재 일정에 연결된 일정의 날짜·구분·제목 변경과 삭제는 49재 일정 화면에서 해 주세요."
 LABELS = (
     ("/chukwon/{household}", "{name} 49재 일정", "link"),
     (PLAN_PATH + "#preview", "별세일", None),
@@ -17,6 +18,9 @@ LABELS = (
     (PLAN_PATH + "?death_date=2028-02-23", "정정 저장", "button"),
     (PLAN_PATH + "/print", "인쇄", "button"),
     ("/schedule?month=2028-02", "조회할 달", None),
+    ("/schedule/{schedule}", CALENDAR_LOCK_NOTICE, "note"),
+    ("/schedule/{schedule}", "메모", None),
+    ("/schedule/{schedule}", "49재 일정에서 정정·삭제", "link"),
 )
 
 
@@ -99,6 +103,33 @@ def memorial_plan_lifecycle(page, expect, screenshots, ctx):
     expect(page.get_by_role("status")).to_have_text("49재 일정을 저장했습니다.")
     assert calendar_links(page, expect, spirit, CORRECTED_DATES) == initial_links
 
+    page.get_by_role("link", name=f"{spirit} 영가 칠칠재(49재)", exact=True).click()
+    lock_notice = page.get_by_role("note").filter(has_text=CALENDAR_LOCK_NOTICE)
+    expect(lock_notice).to_be_visible()
+    for label in ("날짜", "제목"):
+        expect(page.get_by_label(label, exact=True)).to_have_attribute("readonly", "")
+    category = page.get_by_label("구분", exact=True)
+    expect(category).to_have_value("49재")
+    expect(category.locator("option")).to_have_count(1)
+    expect(page.get_by_role("button", name="일정삭제", exact=True)).to_have_count(0)
+    memo = "가상 칠칠재 준비 메모"
+    page.get_by_label("시간", exact=True).fill("09:30")
+    page.get_by_label("메모", exact=True).fill(memo)
+    page.get_by_role("button", name="저장", exact=True).click()
+    expect(page.get_by_role("status")).to_have_text("일정을 저장했습니다.")
+    title = page.get_by_role("link", name=f"{spirit} 영가 칠칠재(49재)", exact=True)
+    row = page.get_by_role("row").filter(has=title)
+    for value in (CORRECTED_DATES[-1], "09:30", "49재", memo):
+        expect(row.get_by_role("cell", name=value, exact=True)).to_be_visible()
+    title.click()
+    expect(lock_notice).to_be_visible()
+    expect(page.get_by_label("메모", exact=True)).to_have_value(memo)
+    page.screenshot(path=screenshots / "k26_calendar_locked.png", full_page=True)
+    return_to_plan = page.get_by_role("link", name="49재 일정에서 정정·삭제", exact=True)
+    expect(return_to_plan).to_have_attribute("href", path)
+    return_to_plan.click()
+    check_dates(page, expect, CORRECTED_DATES)
+
     page.goto(spirit_path)
     page.once("dialog", lambda dialog: dialog.accept())
     page.get_by_role("button", name="삭제", exact=True).click()
@@ -139,4 +170,5 @@ def memorial_plan_lifecycle(page, expect, screenshots, ctx):
         expect(page.get_by_role("link", name=f"{spirit} 영가")).to_have_count(0)
 
 
-SCENARIOS = (("K26. 49재 일정 확정·정정·인쇄·삭제", memorial_plan_lifecycle, ("k26_plan_print.png",)),)
+SCENARIOS = (("K26. 49재 일정 확정·정정·인쇄·삭제", memorial_plan_lifecycle,
+              ("k26_calendar_locked.png", "k26_plan_print.png")),)

@@ -14,20 +14,38 @@ PAYER_CONFIRM = "납부자와 기부자가 다름을 확인했습니다"
 
 
 def issue(page, household_id, member_id):
-    member = svc.get_member(page.conn, household_id, member_id)
-    household = svc.get_household(page.conn, household_id)
-    family_path = f"/chukwon/{household_id}"
-    path = f"{family_path}/member/{member_id}/receipt"
     params = page.fields or {}
+    submitted_revision = params.get("issue_revision", "")
+    family_path = f"/chukwon/{household_id}"
+    # 삭제 후 같은 ID로 다시 등록해도 이전 발급 화면을 사용할 수 없다.
+    member_revision = page.conn.execute("""
+        SELECT MAX(id) FROM audit_log WHERE entity = 'member' AND entity_id = ?
+    """, (member_id,)).fetchone()[0]
+    try:
+        member = svc.get_member(page.conn, household_id, member_id)
+    except svc.NotFound:
+        if submitted_revision:
+            page.error = "가족 정보가 변경되었습니다. 축원문에서 발급 대상을 다시 선택해 주세요."
+            return page.content("개인 기부금영수증 발급", "", back=family_path + "#family", status=409)
+        raise
+    household = svc.get_household(page.conn, household_id)
+    path = f"{family_path}/member/{member_id}/receipt"
     year_source = params if page.fields is not None else page.query
     year = svc.number(year_source.get("year", db.today().year), "기부 연도", 1900, 9999)
     donor_name = member["name"]
-    donor_addr = params.get("donor_addr", address(household))
+    household_name = household_label(household)
+    household_address = address(household)
+    donor_addr = params.get("donor_addr", household_address)
     donation_class = svc.clean(params.get("donation_class", DEFAULT_CLASS), "유형", required=True, limit=80)
     donor_id = page.attempt(lambda: svc.masked_donor_id(params.get("donor_birth")))
 
     ledger_ids = svc.selected_ids(params.get("ledger_ids", ()), "기부 내역")
     donations = svc.eligible_donations(page.conn, household_id, year)
+    review_columns = ("id", "tx_date", "account_id", "account_name", "payer_name", "payer_defaulted", "memo", "amount")
+    listed_donations = [[row[key] for key in review_columns] for row in donations]
+    issue_revision = db.signed_review(page.conn, "member_receipt.form", [
+        dict(member), member_revision, household_name, household_address, year, listed_donations, page.user["id"],
+    ])
     selected = [row for row in donations if row["id"] in ledger_ids]
     mismatches = svc.receipt_donor_mismatches(selected, donor_name)
     confirmed = params.get("donor_confirmed") == "1"
@@ -37,17 +55,27 @@ def issue(page, household_id, member_id):
         core_review = svc.receipt_review_token(
             page.conn, household_id, year, selected, donor_name, donor_addr, donor_id, page.user["id"]
         )
-        # 영수증 공통 검토에 가족과 유형을 묶어 다른 발급서에 재사용하지 못하게 한다.
-        member_review = db.signed_review(page.conn, "member_receipt", [member_id, donation_class, core_review])
+        member_review = db.signed_review(page.conn, "member_receipt", [issue_revision, donation_class, core_review])
 
-    if page.fields is not None and donor_id is not None:
-        review = ""
-        if submitted_review:
-            review = (core_review if submitted_review.isascii() and compare_digest(submitted_review, member_review)
-                      else "invalid")
+    form_changed = not (
+        submitted_revision.isascii() and compare_digest(submitted_revision, issue_revision)
+    )
+    payer_review_changed = submitted_review and not (
+        submitted_review.isascii() and compare_digest(submitted_review, member_review)
+    )
+    stale = False
+    if page.fields is not None and form_changed:
+        stale = bool(submitted_revision)
+        page.error = ("가족 정보나 시주 내역이 변경되었습니다. 화면을 다시 확인한 뒤 발급해 주세요." if stale
+                      else "발급 화면을 다시 열고 시주 내역을 확인해 주세요.")
+    elif page.fields is not None and donor_id is not None and payer_review_changed:
+        stale = True
+        page.error = "선택한 기부 내역과 기부자 정보를 다시 확인해 주세요."
+    elif page.fields is not None and donor_id is not None:
         receipt_id = page.attempt(lambda: svc.issue_receipt(
             page.conn, household_id, year, ledger_ids, donor_name=donor_name, donor_addr=donor_addr,
-            donor_birth=donor_id, donor_confirmed=confirmed, donor_review=review, user_id=page.user["id"],
+            donor_birth=donor_id, donor_confirmed=confirmed, donor_review=core_review if submitted_review else "",
+            user_id=page.user["id"],
         ))
         if receipt_id is not None:
             # 요청 트랜잭션 안에서 영수증, 시주 항목, 가족 연결과 감사 기록을 함께 저장한다.
@@ -62,19 +90,19 @@ def issue(page, household_id, member_id):
                     min=1900, max=9999, required=True, autofocus=True)
     filters += buttons(button("시주내역 조회", class_="primary"))
     body = panel("발급 대상",
-                 f'<p class="record-line">{h(household_label(household))} · {h(donor_name)}</p>'
+                 f'<p class="record-line">{h(household_name)} · {h(donor_name)}</p>'
                  + form(path, filters, method="get", class_="filters"))
     body += _issue_form(path, year, donations, ledger_ids, donor_name, donor_addr, donor_id, donation_class,
-                        member_review, mismatches)
+                        issue_revision, member_review, mismatches)
     body += _member_history(page, household_id, member_id)
     return page.content("개인 기부금영수증 발급", body,
                         actions=link("기부금발급내역", url("/receipts", household=household_id),
                                      class_="button secondary"),
-                        back=family_path + "#family", status=page.error_status())
+                        back=family_path + "#family", status=409 if stale else page.error_status())
 
 
 def _issue_form(path, year, donations, ledger_ids, donor_name, donor_addr, donor_id, donation_class,
-                member_review, mismatches):
+                issue_revision, member_review, mismatches):
     controls = (
         field("기부자 성명", input_box, "donor_name", donor_name, readonly=True)
         + field("유형", input_box, "donation_class", donation_class, maxlength=80, required=True)
@@ -98,7 +126,8 @@ def _issue_form(path, year, donations, ledger_ids, donor_name, donor_addr, donor
         label = PAYER_CONFIRM if mismatches else "선택한 기부 내역과 기부자 정보를 확인했습니다"
         review = check("donor_confirmed", label, required=True) + hidden("donor_review", member_review)
     return panel("기부자 정보 및 시주 내역", form(
-        path, hidden("year", year) + f'<div class="form-grid">{controls}</div>' + eligible + review
+        path, hidden("year", year) + hidden("issue_revision", issue_revision)
+        + f'<div class="form-grid">{controls}</div>' + eligible + review
         + buttons(button("발급", class_="primary", disabled=not donations)), class_="stack-form",
         data_confirm="선택한 시주 내역으로 개인 기부금영수증을 발급하시겠습니까?"
     ))
@@ -116,7 +145,7 @@ def _member_history(page, household_id, member_id):
 
 def print_copies(page, receipt_id):
     receipt = svc.get_receipt(page.conn, receipt_id)
-    if not receipt["donation_class"]:
+    if receipt["member_id"] is None or not receipt["donation_class"]:
         raise svc.NotFound("개인 기부금영수증을 찾을 수 없습니다.")
     rows = [
         (h(item["tx_date"]), h(item["account_name"]), h(money(item["amount"])))

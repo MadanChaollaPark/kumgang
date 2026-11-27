@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass
 from datetime import date, timedelta
 from hashlib import sha256
 from hmac import compare_digest
+from http import HTTPStatus
 import json
 import re
 from secrets import token_hex
@@ -29,6 +30,8 @@ CALLBACK = re.compile(
     r"|(1[568][0-9]{2})([0-9]{4})"
 )
 BATCH_SIZE = 1000
+REVIEW_TOKEN = re.compile(r"[0-9a-f]{64}")
+ARCHIVE_REVIEW_CHANGED = "검토 내용이 바뀌었거나 유효하지 않습니다. 다시 검토해 주세요."
 
 
 @dataclass(frozen=True)
@@ -427,16 +430,31 @@ def compose(page):
     if value is None:
         return page.content("문자 발송 준비", body, actions=actions)
 
-    audience = audience_for(page.conn, source, value)
+    archive_requested = page.fields is not None and draft.get("stage") == "archive"
+    nonce, signature = draft.get("review_id", ""), draft.get("review_token", "")
+    confirming = (archive_requested and re.fullmatch(r"[0-9a-f]{32}", nonce)
+                  and REVIEW_TOKEN.fullmatch(signature))
+    try:
+        audience = audience_for(page.conn, source, value)
+    except svc.NotFound:
+        if not confirming:
+            raise
+        page.error = ARCHIVE_REVIEW_CHANGED
+        return page.content("문자 발송 준비", body + source_panel(page, source, None),
+                            actions=actions, status=HTTPStatus.CONFLICT)
+
     total = max(1, (len(audience.recipients) + BATCH_SIZE - 1) // BATCH_SIZE)
     batch = svc.number(draft.get("batch", "1"), "대상 묶음", 1, 999_999_999)
     start = (batch - 1) * BATCH_SIZE
     people = audience.recipients[start:start + BATCH_SIZE]
     selected = None
+    conflict = False
     if page.fields is not None:
         try:
             stage = svc.choice(draft.get("stage"), "문자 작업", ("review", "edit", "archive"))
             selected = set(svc.selected_ids(draft.get("household_ids", ()), "수신자"))
+            if archive_requested and not confirming:
+                raise svc.RuleError(ARCHIVE_REVIEW_CHANGED)
             if stage in ("review", "archive"):
                 prepared = prepare(page, audience, people, draft, selected)
                 if stage == "review":
@@ -444,21 +462,24 @@ def compose(page):
                     signature = review_signature(page, audience, people, batch, selected, prepared, nonce)
                     body = review_panel(audience, people, batch, draft, selected, prepared, nonce, signature)
                     return page.content("문자 보관 검토", body, actions=actions)
-                nonce = draft.get("review_id", "")
-                signature = draft.get("review_token", "")
-                if (not re.fullmatch(r"[0-9a-f]{32}", nonce)
-                        or not re.fullmatch(r"[0-9a-f]{64}", signature)
-                        or not compare_digest(
-                            signature, review_signature(page, audience, people, batch, selected, prepared, nonce))):
-                    raise svc.RuleError("검토 내용이 바뀌었거나 유효하지 않습니다. 다시 검토해 주세요.")
-                return archive(page, audience, prepared, signature)
+                expected = review_signature(page, audience, people, batch, selected, prepared, nonce)
+                if not compare_digest(signature, expected):
+                    raise svc.RuleError(ARCHIVE_REVIEW_CHANGED)
         except svc.RuleError as exc:
-            page.error = str(exc)
+            conflict = bool(confirming)
+            page.error = ARCHIVE_REVIEW_CHANGED if conflict else str(exc)
+        else:
+            if archive_requested:
+                return archive(page, audience, prepared, signature)
 
     if batch > total:
-        raise svc.RuleError("대상 묶음이 바뀌었습니다. 출처에서 대상을 다시 불러와 주세요.")
-    body += draft_panel(page, audience, people, batch, total, draft, selected)
-    return page.content("문자 발송 준비", body, actions=actions, status=page.error_status())
+        if not conflict:
+            raise svc.RuleError("대상 묶음이 바뀌었습니다. 출처에서 대상을 다시 불러와 주세요.")
+        body += source_panel(page, source, value)
+    else:
+        body += draft_panel(page, audience, people, batch, total, draft, selected)
+    status = HTTPStatus.CONFLICT if conflict else page.error_status()
+    return page.content("문자 발송 준비", body, actions=actions, status=status)
 
 
 def template_editor(values, path, label):
@@ -509,6 +530,11 @@ def templates(page):
     )
 
 
+def template_delete_signature(page, row):
+    return db.signed_review(page.conn, "messaging.remove_template",
+                            [page.user["id"], page.session_token, dict(row)])
+
+
 def template(page, template_id):
     row = get_template(page.conn, template_id)
     if page.fields is not None:
@@ -519,16 +545,26 @@ def template(page, template_id):
     body = template_editor(page.fields if page.fields is not None else dict(row), path, "문구 저장")
     if page.user["role"] == auth.ADMIN:
         body += form(
-            f"{path}/delete", hidden("confirm", "1") + button("문구 삭제", class_="danger"),
+            f"{path}/delete", hidden("confirm", "1") + hidden("review_token", template_delete_signature(page, row))
+            + button("문구 삭제", class_="danger"),
             data_confirm="저장 문구를 삭제하시겠습니까?", class_="footer-actions",
         )
     return page.content("문구 수정", panel(row["name"], body), back="/messages/templates", status=page.error_status())
 
 
 def remove_template(page, template_id):
-    get_template(page.conn, template_id)
-    if page.fields.get("confirm") != "1":
+    signature = page.fields.get("review_token", "")
+    if page.fields.get("confirm") != "1" or not REVIEW_TOKEN.fullmatch(signature):
         raise svc.RuleError("문구 삭제를 확인해 주세요.")
+    try:
+        row = get_template(page.conn, template_id)
+    except svc.NotFound as exc:
+        page.error = str(exc)
+        return page.content("문구 삭제 확인", "", back="/messages/templates", status=HTTPStatus.CONFLICT)
+    if not compare_digest(signature, template_delete_signature(page, row)):
+        page.error = "저장 문구가 바뀌었습니다. 다시 검토해 주세요."
+        return page.content("문구 삭제 확인", "", back=f"/messages/templates/{template_id}",
+                            status=HTTPStatus.CONFLICT)
     page.conn.execute("DELETE FROM sms_template WHERE id = ?", (template_id,))
     page.record_write("sms_template", template_id, "deleted")
     return page.redirect("/messages/templates", "template-deleted")

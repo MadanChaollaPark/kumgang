@@ -524,13 +524,15 @@ def migrate_schema7(conn):
     # Round 9 contract: NULL term columns mean "follow the event's start_on/end_on", so an
     # upgraded registration and a new one for the same event show the same dates after the
     # event is edited. Round 8 upgrades copied the event dates into the columns; clear those
-    # copies when they still equal the event and the row is not a K17 renewal.
-    conn.execute("""
-        UPDATE registration SET term_start = NULL, term_end = NULL
-        WHERE renewed_from_id IS NULL AND term_start IS NOT NULL AND term_end IS NOT NULL
-          AND EXISTS (SELECT 1 FROM event WHERE event.id = registration.event_id
-                      AND event.start_on = registration.term_start AND event.end_on = registration.term_end)
-    """)
+    # copies once per database. Round 10 contract: before this marker no workflow wrote explicit
+    # terms except K17 renewals (renewed_from_id set), so every other non-NULL pair is a backfill,
+    # even when the event was moved after the Round 8 upgrade. Later explicit terms are preserved.
+    if not conn.execute("SELECT 1 FROM app_meta WHERE key = 'term_backfill_cleared'").fetchone():
+        conn.execute("""
+            UPDATE registration SET term_start = NULL, term_end = NULL
+            WHERE renewed_from_id IS NULL AND (term_start IS NOT NULL OR term_end IS NOT NULL)
+        """)
+        conn.execute("INSERT INTO app_meta (key, value) VALUES ('term_backfill_cleared', '1')")
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS registration_renewed_from ON registration(renewed_from_id)")
     conn.execute("""
         CREATE UNIQUE INDEX IF NOT EXISTS schedule_memorial ON schedule(memorial_plan_id, memorial_seq)

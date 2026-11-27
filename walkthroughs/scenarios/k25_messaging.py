@@ -1,10 +1,14 @@
 """가상 축원과 행사 자료를 사용해 문자 선택, 검토, 보관을 확인한다."""
 
+from calendar import monthrange
 from datetime import datetime, timedelta, timezone
 import re
 
 
 LABELS = (
+    ("/events?year=2026", "행사 문자 준비", "link"),
+    ("/birthdays?start=03-01&end=03-31", "이 달 생일자 문자 준비", "link"),
+    ("/modum?modum=1", "이 모듬 문자 준비", "link"),
     ("/messages", "문자 발송 준비", "heading"),
     ("/messages?source=event&event={event}", "행사", None),
     ("/messages?source=event&event={event}", "대상 불러오기", "button"),
@@ -63,11 +67,17 @@ def local_archive_journey(page, expect, screenshots, ctx):
     page.get_by_label("생일", exact=True).fill("5")
     page.get_by_role("button", name="저장", exact=True).click()
     expect(page.get_by_role("status")).to_have_text("가족 정보를 저장했습니다.")
-    page.goto("/messages?source=birthday")
-    page.get_by_role("button", name="대상 불러오기", exact=True).click()
+    page.goto("/birthdays")
+    last_day = monthrange(today.year, today.month)[1]
+    page.get_by_label("양력 시작 월일", exact=True).fill(f"{today.month:02d}-01")
+    page.get_by_label("양력 끝 월일", exact=True).fill(f"{today.month:02d}-{last_day:02d}")
+    page.get_by_role("button", name="검색", exact=True).click()
+    expect(page.get_by_role("cell", name=selected, exact=True)).to_be_visible()
+    page.get_by_role("link", name="이 달 생일자 문자 준비", exact=True).click()
+    expect(page.get_by_label("생일 월", exact=True)).to_have_value(str(today.month))
     expect(page.get_by_role("checkbox", name=f"{selected} 선택", exact=True)).to_be_checked()
 
-    page.goto("/messages?source=modum")
+    page.goto("/modum")
     group = page.get_by_label("모듬", exact=True)
     group.select_option(label="공양 봉사")
     group_id = group.input_value()
@@ -75,7 +85,10 @@ def local_archive_journey(page, expect, screenshots, ctx):
         "group": group_id, "household_ids": household.rsplit("/", 1)[1], "action": "add",
     }, max_redirects=0)
     assert response.status == 303, response.text()
-    page.get_by_role("button", name="대상 불러오기", exact=True).click()
+    page.get_by_role("button", name="검색", exact=True).click()
+    expect(page.get_by_role("cell", name=selected, exact=True)).to_be_visible()
+    page.get_by_role("link", name="이 모듬 문자 준비", exact=True).click()
+    expect(page.get_by_label("모듬", exact=True)).to_have_value(group_id)
     expect(page.get_by_role("checkbox", name=f"{selected} 선택", exact=True)).to_be_checked()
 
     event_name = "가상 연꽃 법회"
@@ -84,10 +97,10 @@ def local_archive_journey(page, expect, screenshots, ctx):
         "end_on": ending.isoformat(), "intake_type": "일반접수", "fee_type": "동참금", "amount": 0,
     }, max_redirects=0)
     assert response.status == 303, response.text()
-    page.goto("/messages?source=event")
-    events = page.get_by_label("행사", exact=True)
-    events.select_option(label=f"{today.year}년 · 일반행사 · {event_name}")
-    event_id = events.input_value()
+    event_list = f"/events?year={today.year}"
+    page.goto(event_list)
+    event_link = page.get_by_role("link", name=f"{event_name} 행사 문자 준비", exact=True)
+    event_id = re.search(r"[?&]event=(\d+)$", event_link.get_attribute("href"))[1]
     for path, editor in households.values():
         response = page.request.post("/intake", form={
             "household": path.rsplit("/", 1)[1], "event": event_id, "member_ids": editor.rsplit("/", 1)[1],
@@ -108,10 +121,17 @@ def local_archive_journey(page, expect, screenshots, ctx):
     page.get_by_role("button", name="문구 저장", exact=True).click()
     expect(page.get_by_role("status")).to_have_text("문구를 저장했습니다.")
 
-    page.goto("/messages")
-    page.get_by_role("navigation", name="문자 대상 출처").get_by_role("link", name="행사", exact=True).click()
-    page.get_by_label("행사", exact=True).select_option(event_id)
-    page.get_by_role("button", name="대상 불러오기", exact=True).click()
+    page.goto(event_list)
+    expect(page.get_by_role("heading", name="행사설정", exact=True)).to_be_visible()
+    event_link.click()
+    expect(page.get_by_label("행사", exact=True)).to_have_value(event_id)
+    expect(page.get_by_role("heading", name=f"행사 · {today.year}년 {event_name}", exact=True)).to_be_visible()
+    expect(page.get_by_role("checkbox", name=f"{selected} 선택", exact=True)).to_be_checked()
+    expect(page.get_by_role("checkbox", name=f"{omitted} 선택", exact=True)).to_be_checked()
+    expect(page.get_by_role("cell", name="수신 동의 없음", exact=True)).to_be_visible()
+    expect(page.get_by_role("cell", name="휴대전화 없음", exact=True)).to_be_visible()
+    page.screenshot(path=screenshots / "k25_handoff.png", full_page=True)
+
     page.get_by_role("checkbox", name=f"{omitted} 선택", exact=True).uncheck()
     page.get_by_label("회신번호", exact=True).fill("010-0000-7250")
     page.get_by_label("저장 문구", exact=True).select_option(label=template_name)
@@ -129,7 +149,10 @@ def local_archive_journey(page, expect, screenshots, ctx):
     }, max_redirects=0)
     assert response.status == 303, response.text()
     page.once("dialog", lambda dialog: dialog.accept())
-    page.get_by_role("button", name="보관함에 저장", exact=True).click()
+    with page.expect_response(lambda response: response.url.endswith("/messages")
+                              and response.request.method == "POST") as stale:
+        page.get_by_role("button", name="보관함에 저장", exact=True).click()
+    assert stale.value.status == 409
     expect(page.get_by_role("alert")).to_contain_text("다시 검토해 주세요")
     page.get_by_role("button", name="수신자와 본문 검토", exact=True).click()
 
@@ -160,5 +183,6 @@ def local_archive_journey(page, expect, screenshots, ctx):
 
 
 SCENARIOS = (
-    ("K25 · 문자 수신자 검토 및 로컬 보관", local_archive_journey, ("k25_review.png", "k25_archived.png")),
+    ("K25 · 문자 수신자 검토 및 로컬 보관", local_archive_journey,
+     ("k25_handoff.png", "k25_review.png", "k25_archived.png")),
 )

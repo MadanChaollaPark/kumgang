@@ -277,6 +277,27 @@ def audit(conn, actor, action, entity, entity_id, detail):
         conn.create_function("kg_audit_digest", 2, None)
 
 
+def import_change_digest(rows):
+    """Round 10 contract: bind the full import detail set to its protected audit entry.
+    rows are (entity, entity_id, fields_json) tuples; order does not matter."""
+    ordered = sorted((str(entity), int(entity_id), str(fields)) for entity, entity_id, fields in rows)
+    return hashlib.sha256(canonical_json(ordered).encode()).hexdigest()
+
+
+def verify_import_details(conn, audit_id, detail_json):
+    try:
+        detail = json.loads(detail_json)
+    except (TypeError, ValueError):
+        return False
+    expected = detail.get("changes_sha256") if isinstance(detail, dict) else None
+    rows = conn.execute("SELECT entity, entity_id, fields_json FROM import_change WHERE audit_id = ?",
+                        (audit_id,)).fetchall()
+    if expected is None:
+        # Entries written before Round 10 carry no digest; they keep the hash-chain check only.
+        return True
+    return len(rows) == detail.get("change_count") and import_change_digest(rows) == expected
+
+
 def verify_audit_chain(conn):
     previous = ""
     expected_id = 1
@@ -289,6 +310,8 @@ def verify_audit_chain(conn):
             if audit_digest(previous, row) != digest:
                 return row["id"]
         except TypeError:
+            return row["id"]
+        if row["action"] == "import.commit" and not verify_import_details(conn, row["id"], row["detail_json"]):
             return row["id"]
         previous = digest
         expected_id += 1

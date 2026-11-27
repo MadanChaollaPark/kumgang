@@ -15,7 +15,7 @@
 3–5차 드라이버 실행에서 각각 A–E, A–F, A–G가 통과했습니다. [실행 로그](output.log)
 
 <!-- RUN:BEGIN -->
-실행 시작 2026-11-27 00:43:38 KST · 종료 2026-11-27 00:44:15 KST
+실행 시작 2026-11-27 13:49:18 KST · 종료 2026-11-27 13:49:54 KST
 통과 13 · 실패 0 · 건너뜀 0 · 종료 코드 0
 
 | 화면 캡처 | SHA-256 | 바이트 |
@@ -25,7 +25,7 @@
 | `screenshots/a_spirit.png` | `c6b966b2a4e539ed917378ac3d3cd6868a4f63ab9db3134c5fa08c0eeaafb637` | 133421 |
 | `screenshots/b_intake.png` | `f99b8d6132e8867f298ae0e00a91659bacc25659326f2d0267ef1da8c2af348e` | 100123 |
 | `screenshots/b_paid.png` | `eb7deb2f8d1b35b5d5209506bc13f26954af54786a48ef6a5d098a2abfa43708` | 126297 |
-| `screenshots/c_closed.png` | `24be346675a07b02648278c50001473b3a13000e4788da6ee62efaeed06ef2e0` | 116896 |
+| `screenshots/c_closed.png` | `6be0e7171e8f67ea75573ec4a7fbcc4dd56f83f737fe75b54d0f69ffeb6189db` | 116935 |
 | `screenshots/c_ledger.png` | `84c5a284c83255aadd06779814265512ab23cc3b0fed60ee87d7b4c739a8fdce` | 124171 |
 | `screenshots/d_donor_statement.png` | `bb4f844f4689e8ed37db7c6918d4a188724c67416fcfcd59ff83f238bd0f3409` | 84724 |
 | `screenshots/d_receipt_history.png` | `d56210cf04dc32ae2340cf39a94022ccc03fea52ae930d5eff5b9217966a31e2` | 83575 |
@@ -33,17 +33,21 @@
 | `screenshots/d_statement_reissued.png` | `10871ed527ef6ce20436b37fff44ef6291a6935b1490020e1664c8f8c3ea644f` | 90875 |
 | `screenshots/e_chukwon_preview.png` | `b7d28908db23c8917dc4aad4283ee8924f4e1359ee91dbe1fb44f1fec7f20384` | 99062 |
 | `screenshots/e_print_hub.png` | `16588e71be3b199e28385c56a8f29563782850421cb6945d69ffeb8a0ed2c92d` | 63141 |
-| `screenshots/f_audit.png` | `2befcf779c553a4c1076e09d25259339f0022777f87bdf633c7eed0f2f889d83` | 130826 |
+| `screenshots/f_audit.png` | `60339050efba4702e89c967de1926863a8324fe8791fe34f48f64e9cd45dd534` | 132287 |
 | `screenshots/f_denied.png` | `a45bb965ba053ce2a8d5c2855941433c77c568b3870a48e7817882cb3e573f31` | 57186 |
 | `screenshots/f_login.png` | `533c5fbe14a8d8d064a1daec2d316844c34b3a061c130d7eb63dff7aa00e42a3` | 22411 |
 | `screenshots/foundation_skip_replay.png` | `a105aec8e3d2b4721ca50518dfb6768089a4b3145319fad67d6772b9a4579f40` | 79812 |
 | `screenshots/g_dryrun.png` | `b4c0462bef59a95fa07c608cc162341f6237d99fc6727d415986259783b71e82` | 80255 |
 | `screenshots/g_reconciled.png` | `99b26570351319657807a9d7b1c5b6cd6ea3ce9ea20630d0a496a615e73d3577` | 71937 |
+| `screenshots/k18_rite_list.png` | `c64e184128cb989182bef71f3824117049a77ad7ff3b0a7cad657d1ef5ec68bb` | 83787 |
 | `screenshots/k18_rite_print.png` | `0fe49a98b14e2c35a643370cd10ef4afb0b53c6feb2f3eb63939d4679c001799` | 76786 |
 | `screenshots/k21_two_copies.png` | `a7b0c2825696899d87017b7a5c4f531b5a8b069c84361095c89233307ed99a82` | 154459 |
-| `screenshots/k24_closed.png` | `eefa1d994bddc4d44e71504ac644183995d210a4ef9c53c2bb68958a7c9b3cd9` | 101045 |
+| `screenshots/k21_voided.png` | `e78b2de8a3405f97396ac847a12103784b9a934c61e19a43a63ac4572468948d` | 169767 |
+| `screenshots/k24_closed.png` | `4ade2f79aa259e41866e89315459368635970f4b0949f34f6993e3b9dbc00e89` | 101244 |
 | `screenshots/k24_schedule.png` | `5242df760427898bffd490fce11e10fc192256ea025dd36b36eb033a91baec2e` | 94780 |
-| `screenshots/k25_archived.png` | `1b2699215b5d79b429d6d1a00ba1103e1376fd2b7550de1751d977a0b68bd8cc` | 91860 |
+| `screenshots/k25_archived.png` | `ac3930dc41b2cd5f1773eaed7380eb68e1562d761b8c4189392b01502e81a4bd` | 92295 |
+| `screenshots/k25_handoff.png` | `e2becd8460e312726930f2030bc347bef52de7ad67c69efa01fbb8a468bbff96` | 123994 |
 | `screenshots/k25_review.png` | `abd7b042ac603a5b9906aa125c78635ab051eb6b4c6992926d7856e7703469e9` | 95924 |
+| `screenshots/k26_calendar_locked.png` | `0348028014a1399f892386282f02981fe9cd4e05d4272fa27038b3e4d0bc8666` | 86632 |
 | `screenshots/k26_plan_print.png` | `60aa2069670d312d5ff2f31a464288a814a5ea54936eb865af4dea140a7d6b0f` | 87805 |
 <!-- RUN:END -->

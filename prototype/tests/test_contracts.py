@@ -31,6 +31,21 @@ def sample_path(pattern):
     return re.sub(r"\(\[0-9\]\{1,18\}\)", lambda _: next(values), pattern)
 
 
+
+def sync_run_hashes(report, screenshots):
+    """Rewrite RUN-block hash rows from the copied PNGs so a lane's regenerated or added captures
+    (applied before the driver's walkthrough run refreshes REPORT.md) do not mask the rule under test.
+    Rows for absent files are left unchanged."""
+    def replace(match):
+        path = screenshots / match[1].removeprefix("screenshots/")
+        if not path.is_file():
+            return match[0]
+        data = path.read_bytes()
+        return f"| `{match[1]}` | `{sha256(data).hexdigest()}` | {len(data)} |"
+    text = report.read_text(encoding="utf-8")
+    report.write_text(re.sub(r"^\| `(screenshots/[^\s`]+\.png)` \| `[0-9a-f]{64}` \| [0-9]+ \|$",
+                             replace, text, flags=re.M), encoding="utf-8")
+
 class RouteContractTests(WebFixture):
     in_process = True
 
@@ -206,6 +221,25 @@ class CoreGuardContractTests(WebFixture):
             return conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0]
 
 
+class ListHandoffContractTests(WebFixture):
+    """Round 10 contract: core list pages hand their audience to K25 /messages without retyping."""
+    in_process = True
+
+    def test_core_lists_link_to_message_sources(self):
+        status, _, body = self.request("/birthdays?start=03-01&end=03-31")
+        self.assertEqual(status, 200)
+        if domains.path_ready("/messages?source=birthday&month=3"):
+            self.assertIn("/messages?source=birthday&amp;month=3", body)
+        status, _, body = self.request("/events")
+        self.assertEqual(status, 200)
+        if domains.path_ready("/messages?source=event&event=1"):
+            self.assertRegex(body, r"/messages\?source=event&amp;event=[0-9]+")
+        status, _, body = self.request("/modum?modum=1")
+        self.assertEqual(status, 200)
+        self.assertNotIn("<script>", body)
+        self.assertEqual(domains.LINKS["modum_group"][0][1], "/messages?source=modum&modum={modum}")
+
+
 class SchemaContractTests(unittest.TestCase):
     def setUp(self):
         (PROTOTYPE / "data").mkdir(exist_ok=True)
@@ -280,9 +314,63 @@ class SchemaContractTests(unittest.TestCase):
             conn.execute("""INSERT INTO registration (event_id, household_id, reg_no, applicant, pledged, created_on,
                             term_start, term_end, renewed_from_id) VALUES (1, ?, 2, '가상', 10000, '2041-01-02',
                             '2041-01-01', '2041-02-28', ?)""", (household, first))
+            # Simulate a Round 8/9 file: the one-time cleanup marker is absent.
+            conn.execute("DELETE FROM app_meta WHERE key = 'term_backfill_cleared'")
             db.init(conn)
             rows = conn.execute("SELECT term_start, term_end FROM registration ORDER BY id").fetchall()
             self.assertEqual([tuple(row) for row in rows], [(None, None), ("2041-01-01", "2041-02-28")])
+
+    def test_round8_backfill_cleared_after_prior_event_move_and_later_explicit_terms_kept(self):
+        """Round 9 review must-fix: an event moved before the upgrade must not keep its stale copy."""
+        effective = """SELECT COALESCE(r.term_start, e.start_on), COALESCE(r.term_end, e.end_on)
+                       FROM registration r JOIN event e ON e.id = r.event_id WHERE r.id = ?"""
+        with closing(db.connect(self.root / "v7-moved.db")) as conn:
+            db.init(conn)
+            household = svc.create_household(conn, '가상 이동대주')
+            conn.execute("""INSERT INTO event (year, category, name, start_on, end_on, intake_type, fee_type,
+                            amount, lamp_count) VALUES (2041, '인등행사', '가상 이동 인등', '2041-03-01',
+                            '2041-03-31', '일반접수', '동참금', 10000, 0)""")
+            # Round 8 copied the February dates; the event was moved to March before this upgrade.
+            conn.execute("""INSERT INTO registration (event_id, household_id, reg_no, applicant, pledged, created_on,
+                            term_start, term_end) VALUES (1, ?, 1, '가상', 10000, '2041-01-02',
+                            '2041-02-01', '2041-02-28')""", (household,))
+            moved = conn.execute("SELECT MAX(id) FROM registration").fetchone()[0]
+            conn.execute("DELETE FROM app_meta WHERE key = 'term_backfill_cleared'")
+            db.init(conn)
+            self.assertEqual(tuple(conn.execute(effective, (moved,)).fetchone()), ("2041-03-01", "2041-03-31"))
+            march = {row[0] for row in conn.execute(
+                "SELECT r.id FROM registration r JOIN event e ON e.id = r.event_id "
+                "WHERE COALESCE(r.term_end, e.end_on) BETWEEN '2041-03-01' AND '2041-03-31'")}
+            self.assertEqual(march, {moved})
+            # After the one-time cleanup, explicit terms written by a later workflow survive restarts.
+            conn.execute("UPDATE registration SET term_start = '2041-04-01', term_end = '2041-12-31' WHERE id = ?",
+                         (moved,))
+            db.init(conn)
+            self.assertEqual(tuple(conn.execute(effective, (moved,)).fetchone()), ("2041-04-01", "2041-12-31"))
+
+
+class ImportAuditContractTests(unittest.TestCase):
+    """Round 9 review must-fix: the full import detail set is bound to its protected audit entry."""
+
+    def test_import_detail_rows_beyond_summary_are_tamper_evident(self):
+        with TemporaryDirectory() as folder, closing(db.connect(Path(folder) / "audit.db")) as conn:
+            db.init(conn)
+            rows = [("household" if i % 2 else "member", i, json.dumps({"name": f"가상{i}"}, ensure_ascii=False))
+                    for i in range(1, 601)]
+            with conn:
+                auth.audit(conn, None, "import.commit", "household", None, {
+                    "change_count": len(rows), "changes_sha256": auth.import_change_digest(rows)})
+                audit_id = conn.execute("SELECT MAX(id) FROM audit_log").fetchone()[0]
+                conn.executemany("INSERT INTO import_change (audit_id, entity, entity_id, fields_json) "
+                                 "VALUES (?, ?, ?, ?)", ((audit_id, *row) for row in rows))
+            self.assertIsNone(auth.verify_audit_chain(conn))
+            conn.execute("DELETE FROM import_change WHERE audit_id = ? AND entity_id = 550", (audit_id,))
+            self.assertEqual(auth.verify_audit_chain(conn), audit_id)
+            conn.execute("INSERT INTO import_change VALUES (?, ?, ?, ?)", (audit_id, *rows[549]))
+            self.assertIsNone(auth.verify_audit_chain(conn))
+            conn.execute("UPDATE import_change SET fields_json = '{}' WHERE audit_id = ? AND entity_id = 599",
+                         (audit_id,))
+            self.assertEqual(auth.verify_audit_chain(conn), audit_id)
 
 
 class RestoreContractTests(unittest.TestCase):
@@ -373,6 +461,7 @@ class DiscoveryContractTests(unittest.TestCase):
                     if path.suffix in (".png", ".py"):
                         copyfile(path, root / folder / path.name)
             report = root / "walkthroughs/REPORT.md"
+            sync_run_hashes(report, root / "walkthroughs/screenshots")
             source = report.read_text(encoding="utf-8")
             summary = re.search(r"^통과 ([0-9]+) · 실패 0 · 건너뜀 0 · 종료 코드 0$", source, re.M)
             self.assertIsNotNone(summary)

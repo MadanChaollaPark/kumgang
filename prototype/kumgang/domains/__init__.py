@@ -105,6 +105,10 @@ LINKS = {
     "spirit": (("49재 일정", "/chukwon/{household}/spirit/{spirit}/49jae"),),
     "household": (("생전예수재·위패", "/rites/new?household={household}"),
                   ("이 축원 문자 준비", "/messages?household={household}")),
+    # Round 10 contract: K25 operational-list handoffs from core list pages.
+    "birthday_list": (("이 달 생일자 문자 준비", "/messages?source=birthday&month={month}"),),
+    "modum_group": (("이 모듬 문자 준비", "/messages?source=modum&modum={modum}"),),
+    "event": (("행사 문자 준비", "/messages?source=event&event={event}"),),
 }
 
 # Notice keys lane handlers may pass to page.redirect(path, notice).

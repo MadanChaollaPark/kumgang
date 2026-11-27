@@ -22,6 +22,7 @@ CLOSED_ERROR = "결산된 내역은 수정할 수 없습니다"
 MAX_MONEY = 999_999_999_999
 MAX_LAMP_SLOTS = 1000
 SCHEDULE_KINDS = ("예불", "법회", "행사", "봉사", "기타")
+MEMORIAL_SCHEDULE_LOCKED = "49재 일정에 연결된 일정의 날짜·구분·제목 변경과 삭제는 49재 일정 화면에서 해 주세요."
 SMS_ARCHIVED = "보관(미발송)"
 MASKED_DONOR_ID = "******-*******"
 
@@ -1235,12 +1236,21 @@ def get_schedule(conn, schedule_id):
 
 @writes
 def save_schedule(conn, schedule_id=None, **fields):
+    linked = get_schedule(conn, schedule_id) if schedule_id is not None else None
+    if linked is not None and linked["memorial_plan_id"] is None:
+        linked = None
     day = date_value(fields.get("date"), "일정")
     start_time = clean(fields.get("start_time"), "시간", limit=5)
     if start_time and not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", start_time):
         raise RuleError("시간은 00:00~23:59 범위로 입력해 주세요.")
-    category = choice(fields.get("category"), "일정 구분", SCHEDULE_KINDS)
     title = clean(fields.get("title"), "제목", required=True, limit=200)
+    if linked is not None:
+        # Round 10 contract: a 49재 plan owns the date, category and title of its linked rows.
+        if (day, fields.get("category"), title) != (linked["date"], linked["category"], linked["title"]):
+            raise RuleError(MEMORIAL_SCHEDULE_LOCKED)
+        category = linked["category"]
+    else:
+        category = choice(fields.get("category"), "일정 구분", SCHEDULE_KINDS)
     content = clean(fields.get("content"), "메모", limit=2000)
     values = (day, start_time, category, title, content)
     if schedule_id is None:
@@ -1257,6 +1267,8 @@ def save_schedule(conn, schedule_id=None, **fields):
 @writes
 def delete_schedule(conn, schedule_id):
     row = get_schedule(conn, schedule_id)
+    if row["memorial_plan_id"] is not None:
+        raise RuleError(MEMORIAL_SCHEDULE_LOCKED)
     conn.execute("DELETE FROM schedule WHERE id = ?", (schedule_id,))
     return row["date"]
 

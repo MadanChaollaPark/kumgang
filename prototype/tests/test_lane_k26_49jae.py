@@ -193,6 +193,10 @@ class MemorialPlanHTTPTests(WebFixture):
             self.assertEqual(svc.get_spirit(conn, self.household_id, self.spirit_id)["death_date"], "2027-12-25")
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM audit_log WHERE action = 'jae49.plan'").fetchone()[0], 1)
 
+    def remove_schedule_outside_app(self, schedule_id):
+        with self.connection() as conn, conn:
+            conn.execute("DELETE FROM schedule WHERE id = ?", (schedule_id,))
+
     def test_49jae_reconfirms_after_core_spirit_edit_or_schedule_removal(self):
         self.save()
         self.submit(self.spirit_path, {"name": "가상달빛영가", "death_date": "2028-02-23"}, "spirit-saved")
@@ -200,7 +204,13 @@ class MemorialPlanHTTPTests(WebFixture):
         self.assertEqual(self.request(self.path + "/print")[0], 422)
         self.save("2028-02-23")
         _, rows = self.state()
-        self.submit(f'/schedule/{rows[0]["id"]}/delete', {}, "schedule-deleted")
+        # Round 10 contract: the calendar refuses to delete a plan-owned row.
+        status, _, body = self.request(f'/schedule/{rows[0]["id"]}/delete', {})
+        self.assertEqual(status, 422)
+        self.assertIn("49재 일정 화면", body)
+        self.assertEqual(self.state()[1], rows)
+        # A row removed outside the app (legacy file or manual repair) still forces reconfirmation.
+        self.remove_schedule_outside_app(rows[0]["id"])
         status, _, body = self.request(self.path + "/print")
         self.assertEqual(status, 422)
         button_html = body.split('data-print-button', 1)[1].split(">", 1)[0]
@@ -234,7 +244,9 @@ class MemorialPlanHTTPTests(WebFixture):
         self.save()
         reviewed = self.reviewed_fields()
         _, rows = self.state()
-        self.submit(f'/schedule/{rows[0]["id"]}/delete', {}, "schedule-deleted")
+        first = rows[0]
+        fields = {key: first[key] for key in ("date", "category", "title", "start_time")}
+        self.submit(f'/schedule/{first["id"]}', {**fields, "content": "가상 새 메모"}, "schedule-saved")
         current = self.state()
         before_audit = self.audit_count()
 
@@ -245,6 +257,45 @@ class MemorialPlanHTTPTests(WebFixture):
         self.assertEqual(self.audit_count(), before_audit)
         self.submit(self.path + "/delete", self.reviewed_fields(), "jae49-deleted")
         self.assertEqual(self.state(), (None, []))
+
+    def test_k26_calendar_edit_keeps_49jae_category_and_print(self):
+        self.save()
+        plan, rows = self.state()
+        first = rows[0]
+        path = f'/schedule/{first["id"]}'
+        fields = {"date": first["date"], "title": first["title"], "category": "49재",
+                  "start_time": "09:30", "content": "가상 초재 준비 메모"}
+        location = self.submit(path, fields, "schedule-saved")
+        self.assertIn("month=2027-12", location)
+        listing = FormHTML(self.get(location, "일정을 저장했습니다."))
+        self.assertIn(fields["content"], listing.elements["cell"])
+        self.assertIn("49재", listing.elements["cell"])
+        edited = (plan, [{**first, "start_time": "09:30", "content": fields["content"]}, *rows[1:]])
+        self.assertEqual(self.state(), edited)
+
+        before_audit = self.audit_count()
+        for key, value in (("category", "기타"), ("date", "2028-01-01"), ("title", "가상 바뀐 제목")):
+            with self.subTest(locked_field=key):
+                status, _, body = self.request(path, {**fields, key: value, "content": "가상 덮어쓰기"})
+                self.assertEqual(status, 422, body)
+                self.assertIn("49재 일정 화면", body)
+        status, _, body = self.request(path + "/delete", {})
+        self.assertEqual(status, 422, body)
+        self.assertIn("49재 일정 화면", body)
+        self.assertEqual(self.state(), edited)
+        self.assertEqual(self.audit_count(), before_audit)
+        with self.connection() as conn:
+            audit, = conn.execute("SELECT * FROM audit_log WHERE action = 'schedule_editor'").fetchall()
+            self.assertEqual((audit["actor_id"], audit["entity"], audit["entity_id"]),
+                             (self.user_ids["admin"], "schedule", first["id"]))
+            self.assertEqual(json.loads(audit["detail_json"])["fields"], ["content", "start_time"])
+            self.assertIsNone(auth.verify_audit_chain(conn))
+
+        printed = FormHTML(self.get(self.path + "/print", "49재 일정표"))
+        self.assertIn("인쇄", printed.elements["button"])
+        self.assertEqual(printed.elements["cell"][1::3],
+                         ["2027-12-31", "2028-01-07", "2028-01-14", "2028-01-21", "2028-01-28",
+                          "2028-02-04", "2028-02-11"])
 
     def test_k26_spirit_and_household_delete_blocked_while_plan_exists(self):
         self.save()
@@ -292,9 +343,11 @@ class MemorialPlanHTTPTests(WebFixture):
         spec = spec_from_file_location("k26_49jae", source)
         scenario = module_from_spec(spec)
         spec.loader.exec_module(scenario)
-        edits = {"household": self.household_id, "spirit": self.spirit_id, "name": "가상달빛영가"}
         initial = WalkthroughHTML(self.get(self.path, "49재 일정"))
         self.save()
+        _, rows = self.state()
+        edits = {"household": self.household_id, "spirit": self.spirit_id, "name": "가상달빛영가",
+                 "schedule": rows[0]["id"]}
         pages = {self.path + "#preview": initial}
         for path, label, role in scenario.LABELS:
             path, label = path.format(**edits), label.format(**edits)

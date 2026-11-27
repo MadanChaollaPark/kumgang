@@ -36,6 +36,21 @@ def make_v4_db(path):
     return password
 
 
+
+def sync_run_hashes(report, screenshots):
+    """Rewrite RUN-block hash rows from the copied PNGs so a lane's regenerated or added captures
+    (applied before the driver's walkthrough run refreshes REPORT.md) do not mask the rule under test.
+    Rows for absent files are left unchanged."""
+    def replace(match):
+        path = screenshots / match[1].removeprefix("screenshots/")
+        if not path.is_file():
+            return match[0]
+        data = path.read_bytes()
+        return f"| `{match[1]}` | `{sha256(data).hexdigest()}` | {len(data)} |"
+    text = report.read_text(encoding="utf-8")
+    report.write_text(re.sub(r"^\| `(screenshots/[^\s`]+\.png)` \| `[0-9a-f]{64}` \| [0-9]+ \|$",
+                             replace, text, flags=re.M), encoding="utf-8")
+
 class RecoveryTests(unittest.TestCase):
     def setUp(self):
         parent = PROTOTYPE / "data"
@@ -339,6 +354,7 @@ class PackagingTests(unittest.TestCase):
             (self.root / name).write_bytes((source / name).read_bytes())
         with (self.root / "PARITY_MATRIX.md").open("a") as matrix:
             matrix.write("\n[추가 화면](walkthroughs/screenshots/fictional_missing.png)\n")
+        sync_run_hashes(self.root / "walkthroughs/REPORT.md", self.root / "walkthroughs/screenshots")
         result = subprocess.run(["bash", str(self.root / "tools/package.sh")], cwd=self.root,
                                 capture_output=True, text=True, timeout=10)
         self.assertNotEqual(result.returncode, 0)

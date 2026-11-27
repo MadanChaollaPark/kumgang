@@ -2,6 +2,7 @@
 
 from contextlib import closing
 from datetime import date
+from html import unescape
 import json
 import re
 import unittest
@@ -47,6 +48,96 @@ class MessagingHTTP(WebFixture):
         with self.connection() as conn:
             row, = svc.sms_outbox(conn)
             return row
+
+    def test_k25_list_handoffs_load_birthday_modum_event_audiences(self):
+        birthday, birthday_member = self.make_household("가상생일수신")
+        modum, _ = self.make_household("가상모듬수신")
+        event_household, event_member = self.make_household("가상행사수신")
+        event = self.make_event()
+        self.register(event, event_household, event_member)
+        self.register(event, event_household, event_member)
+        with self.connection() as conn:
+            svc.save_member(conn, birthday, birthday_member, birth_y=1980, birth_m=3, birth_d=5)
+            svc.save_member(conn, event_household, event_member, birth_y=1980, birth_m=4, birth_d=5)
+            group = conn.execute("INSERT INTO modum (name) VALUES ('가상 문자 모듬')").lastrowid
+            svc.set_modum_members(conn, group, [modum], "add")
+        for origin, action, target, heading, recipient_id, recipient_name in (
+            ("/birthdays?start=03-01&end=03-31", "이 달 생일자 문자 준비", "/messages?source=birthday&month=3",
+             "생일 · 3월", birthday_member, "가상생일수신"),
+            (f"/modum?modum={group}", "이 모듬 문자 준비", f"/messages?source=modum&modum={group}",
+             "모듬 · 가상 문자 모듬", modum, "가상모듬수신"),
+            ("/events?year=2026", "행사 문자 준비", f"/messages?source=event&event={event}",
+             "행사 · 2026년 가상 연꽃 법회", event_household, "가상행사수신"),
+        ):
+            with self.subTest(origin=origin):
+                html = self.get(origin, action)
+                links = re.findall(r'<a\b[^>]*?\bhref="([^"]+)"[^>]*>' + re.escape(action) + r"</a>", html)
+                self.assertIn(target, map(unescape, links))
+                compose = FormHTML(self.get(target, heading))
+                recipients = [control for control in compose.controls if control.get("name") == "household_ids"]
+                choice, = recipients
+                self.assertEqual(choice["value"], str(recipient_id))
+                self.assertIn("checked", choice)
+                self.assertEqual(compose.labels[choice["id"]], [f"{recipient_name} 선택"])
+                self.assertIn("수신자와 본문 검토", compose.elements["button"])
+        with self.connection() as conn:
+            self.assertEqual(svc.sms_outbox(conn), [])
+
+    def test_k25_stale_archive_confirmation_rejected_after_recipient_change(self):
+        event = self.make_event()
+        household, member = self.make_household("가상번호정정")
+        self.register(event, household, member)
+        draft = {"source": "event", "event": event, "household_ids": [household], "body": "가상 검토 본문"}
+        payload, reviewed = self.review(**draft)
+        self.assertIn("010-0000-7201", reviewed)
+        self.submit(f"/chukwon/{household}", {
+            "kind": "신도", "mobile": "010-0000-7299", "sms_ok": "1",
+        }, "household-saved")
+        status, _, html = self.request("/messages", payload)
+        self.assertEqual(status, 409)
+        self.assertIn("다시 검토해 주세요", html)
+        self.assertIn("010-0000-7299", html)
+        self.assertIn(draft["body"], html)
+        self.assertNotIn("010-0000-7201", html)
+        with self.connection() as conn:
+            self.assertEqual(svc.sms_outbox(conn), [])
+            self.assertIsNone(conn.execute("SELECT 1 FROM audit_log WHERE action = 'messaging.compose'").fetchone())
+        fresh, _ = self.review(**draft)
+        self.submit("/messages", fresh, "message-archived")
+        _, people = self.one_archive()
+        self.assertEqual([person["number"] for person in people], ["010-0000-7299"])
+
+    def test_k25_removed_member_excluded_from_audience(self):
+        household, head = self.make_household("가상유지대주")
+        removed_household, _ = self.make_household("가상삭제축원")
+        with self.connection() as conn:
+            svc.save_member(conn, household, head, birth_y=1980, birth_m=3, birth_d=5)
+            removed_member = svc.save_member(
+                conn, household, name="가상삭제가족", relation="자녀", birth_y=2000, birth_m=3, birth_d=6,
+                mobile="010-0000-7234",
+            )
+            group = conn.execute("INSERT INTO modum (name) VALUES ('가상 삭제 모듬')").lastrowid
+            svc.set_modum_members(conn, group, [household, removed_household], "add")
+        birthday, reviewed = self.review(source="birthday", month=3, household_ids=[head, removed_member])
+        modum, group_reviewed = self.review(source="modum", modum=group, household_ids=[household, removed_household])
+        self.assertIn("가상삭제가족", reviewed)
+        self.assertIn("가상삭제축원", group_reviewed)
+        self.submit(f"/chukwon/{household}/member/{removed_member}/delete", {}, "member-deleted")
+        self.submit(f"/chukwon/{removed_household}/delete", {}, "household-deleted")
+        for archived, path, removed in (
+            (birthday, "/messages?source=birthday&month=3", "가상삭제가족"),
+            (modum, f"/messages?source=modum&modum={group}", "가상삭제축원"),
+        ):
+            with self.subTest(path=path):
+                self.assertNotIn(removed, self.get(path, "가상유지대주 선택"))
+                status, _, html = self.request("/messages", archived)
+                self.assertEqual(status, 409)
+                self.assertIn("다시 검토해 주세요", html)
+                self.assertNotIn(removed, html)
+                self.assertEqual(self.request("/messages", {**archived, "stage": "review"})[0], 422)
+        with self.connection() as conn:
+            self.assertEqual(svc.sms_outbox(conn), [])
+            self.assertIsNone(conn.execute("SELECT 1 FROM audit_log WHERE action = 'messaging.compose'").fetchone())
 
     def test_compose_from_event_lists_consenting_mobiles_and_exclusions(self):
         event = self.make_event()
@@ -162,32 +253,25 @@ class MessagingHTTP(WebFixture):
         self.register(event, second, second_member)
         draft = {"source": "event", "event": event, "household_ids": [hid], "body": "가상 검토 본문"}
         payload, _ = self.review(**draft)
-        for changes, headers in (
-            ({"review_token": ""}, None), ({"body": "다른 본문"}, None),
-            ({"callback": "010-0000-7203"}, None), ({"household_ids": [hid, second]}, None),
-            ({"review_token": "a" * 63 + "가"}, None), ({}, self.as_user("clerk")),
+        for changes, headers, expected in (
+            ({"review_token": ""}, None, 422), ({"body": "다른 본문"}, None, 409),
+            ({"callback": "010-0000-7203"}, None, 409), ({"household_ids": [hid, second]}, None, 409),
+            ({"review_token": "a" * 63 + "가"}, None, 422), ({}, self.as_user("clerk"), 409),
         ):
             status, _, html = self.request("/messages", {**payload, **changes}, headers=headers)
-            self.assertEqual(status, 422)
+            self.assertEqual(status, expected)
             self.assertIn("다시 검토해 주세요", html)
-        with self.connection() as conn:
-            conn.execute("UPDATE household SET mobile = ? WHERE id = ?", ("010-0000-7299", hid))
-        status, _, html = self.request("/messages", payload)
-        self.assertEqual(status, 422)
-        self.assertIn("다시 검토해 주세요", html)
-        self.assertIn("010-0000-7299", html)
         with self.connection() as conn:
             self.assertEqual(svc.sms_outbox(conn), [])
             self.assertEqual(conn.execute(
                 "SELECT COUNT(*) FROM audit_log WHERE action = 'messaging.compose'"
             ).fetchone()[0], 0)
-        payload, _ = self.review(**draft)
         self.submit("/messages", payload, "message-archived")
         status, _, html = self.request("/messages", payload)
         self.assertEqual(status, 200)
         self.assertIn("문자 보관 기록", html)
         row, people = self.one_archive()
-        self.assertEqual(people[0]["number"], "010-0000-7299")
+        self.assertEqual(people[0]["number"], "010-0000-7201")
         with self.connection() as conn:
             audit, = conn.execute("SELECT * FROM audit_log WHERE action = 'messaging.compose'").fetchall()
             self.assertEqual((audit["actor_id"], audit["entity_id"]), (self.user_ids["admin"], row["id"]))
@@ -218,7 +302,7 @@ class MessagingHTTP(WebFixture):
                                           headers=self.as_user("clerk"))
         self.assertEqual(status, 303)
         self.assertIn("template-saved", headers["Location"])
-        self.assertEqual(self.request("/messages", payload)[0], 422)
+        self.assertEqual(self.request("/messages", payload)[0], 409)
         self.assertEqual(self.request(f"{path}/delete", {"confirm": "1"}, headers=self.as_user("clerk"))[0], 403)
         self.assertEqual(self.request(f"{path}/delete", {})[0], 422)
         payload, html = self.review(source="event", event=event, household_ids=[household], template_id=tid)
@@ -227,7 +311,9 @@ class MessagingHTTP(WebFixture):
         row, people = self.one_archive()
         self.assertEqual(row["template_id"], tid)
         self.assertEqual(people[0]["body"], "가상치환수신님, 가상 연꽃 법회 안내")
-        self.submit(f"{path}/delete", {"confirm": "1"}, "template-deleted")
+        delete_form = self.get(path, "문구 삭제")
+        delete_token = re.search(r'name="review_token" value="([0-9a-f]+)"', delete_form)[1]
+        self.submit(f"{path}/delete", {"confirm": "1", "review_token": delete_token}, "template-deleted")
         row, _ = self.one_archive()
         self.assertIsNone(row["template_id"])
         html = self.get(location, "가상 법회 알림")
@@ -235,6 +321,24 @@ class MessagingHTTP(WebFixture):
         with self.connection() as conn:
             actions = {row["action"] for row in conn.execute("SELECT action FROM audit_log")}
         self.assertTrue({"messaging.templates", "messaging.template", "messaging.remove_template"} <= actions)
+
+    def test_k25_stale_template_delete_rejected_after_edit(self):
+        self.submit("/messages/templates", {"name": "가상 삭제 확인", "body": "가상 원본"}, "template-saved")
+        with self.connection() as conn:
+            tid = conn.execute("SELECT id FROM sms_template WHERE name = '가상 삭제 확인'").fetchone()["id"]
+        path = f"/messages/templates/{tid}"
+        html = self.get(path, "문구 삭제")
+        token = re.search(r'name="review_token" value="([0-9a-f]+)"', html)[1]
+        status, _, _ = self.request(path, {"name": "가상 삭제 확인", "body": "가상 정정"},
+                                    headers=self.as_user("clerk"))
+        self.assertEqual(status, 303)
+        status, _, html = self.request(f"{path}/delete", {"confirm": "1", "review_token": token})
+        self.assertEqual(status, 409)
+        self.assertIn("다시 검토해 주세요", html)
+        with self.connection() as conn:
+            self.assertEqual(conn.execute("SELECT body FROM sms_template WHERE id = ?", (tid,)).fetchone()[0],
+                             "가상 정정")
+            self.assertIsNone(conn.execute("SELECT 1 FROM audit_log WHERE action = 'messaging.remove_template'").fetchone())
 
     def test_archive_records_source_callback_and_never_sends(self):
         event = self.make_event()

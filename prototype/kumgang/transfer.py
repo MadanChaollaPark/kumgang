@@ -1,10 +1,12 @@
-"""로컬 축원 자료 가져오기와 CSV/XLSX 내보내기."""
+"""로컬 축원·연결 의식 자료 가져오기와 CSV/XLSX 내보내기."""
 
 import csv
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from hashlib import sha256
 import hmac
 from io import BytesIO, StringIO
+import json
 from pathlib import PurePosixPath
 import re
 from xml.etree import ElementTree as ET
@@ -38,6 +40,13 @@ HOUSEHOLD_FLAGS = {"addr_unknown", "sms_ok", "flags_review"}
 MEMBER_HEADERS = ("축원번호", "대주", *HOUSEHOLD_FIELDS, "성명", "관계", "생년월일", "음양",
                   "가족 휴대전화", "순서", "대주 여부", "가족번호")
 MEMBER_CONTACT_HEADERS = set(HOUSEHOLD_FIELDS) - {"신도 구분"} | {"가족 휴대전화"}
+LINKED_RITE_HEADER = "연결 의식"
+EVENT_KEY = ("year", "category", "name")
+EVENT_FIELDS = (*EVENT_KEY, "start_on", "end_on", "intake_type", "fee_type", "amount",
+                "lamp_count", "location_prefix", "memo")
+REGISTRATION_FIELDS = ("reg_no", "applicant", "pledged", "created_on", "status")
+RITE_KEY = ("kind", "calendar", "leap_month", "rite_y", "rite_m", "rite_d")
+RITE_FIELDS = (*RITE_KEY, "patron_name", "tablet_text", "memo", "status")
 LEDGER_HEADERS = ("날짜", "수입/지출", "계정", "금액", "구분", "입금자명", "축원번호", "결산 여부")
 NEW, UPDATE, SAME, AMBIGUOUS, ERROR, SKIP = ("신규", "수정", "변경 없음", "검토 필요", "오류", "건너뛰기")
 IMPORT_LABELS = {
@@ -239,6 +248,18 @@ def read_upload(filename, data):
 
 
 def member_export_rows(conn, *, contacts):
+    # Keep the household rows and their linked records on one SQLite snapshot.
+    with read_snapshot(conn):
+        linked = list(linked_rite_export_rows(conn)) if contacts else []
+        for index, row in enumerate(household_export_rows(conn, contacts=contacts)):
+            extra = LINKED_RITE_HEADER if index == 0 else ""
+            yield (*row, extra) if linked else row
+        for number, member_id, data in linked:
+            cells = {"축원번호": number, "가족번호": member_id}
+            yield (*[cells.get(header, "") for header in MEMBER_HEADERS], data)
+
+
+def household_export_rows(conn, *, contacts):
     indices = [index for index, label in enumerate(MEMBER_HEADERS) if contacts or label not in MEMBER_CONTACT_HEADERS]
     yield tuple(MEMBER_HEADERS[index] for index in indices)
     rows = conn.execute("""
@@ -258,6 +279,56 @@ def member_export_rows(conn, *, contacts):
                  birthday, row["calendar"] or "", row["member_mobile"], row["ord"] or "",
                  row["is_head"] or 0, row["member_id"] or "")
         yield cells if contacts else tuple(cells[index] for index in indices)
+
+
+def record_fields(row, fields):
+    return {key: row[key] for key in fields}
+
+
+def registration_dependencies(conn, registration):
+    return bool(registration["term_start"] or registration["term_end"] or registration["renewed_from_id"]
+                or conn.execute("""
+                    SELECT 1 FROM payment WHERE registration_id = :id
+                    UNION ALL SELECT 1 FROM arrears_adjustment WHERE registration_id = :id
+                    UNION ALL SELECT 1 FROM registration WHERE renewed_from_id = :id
+                    LIMIT 1
+                """, {"id": registration["id"]}).fetchone())
+
+
+def linked_rite_export_rows(conn):
+    rites = conn.execute("""
+        SELECT l.*, h.chukwon_no
+        FROM living_rite l
+        JOIN household h ON h.id = l.household_id
+        JOIN member m ON m.id = l.member_id AND m.household_id = h.id
+        JOIN registration r ON r.id = l.registration_id AND r.household_id = h.id
+        ORDER BY h.chukwon_no, l.id
+    """)
+    registrations = {}
+    for rite in rites:
+        registration_id = rite["registration_id"]
+        if registration_id not in registrations:
+            registration = conn.execute("""
+                SELECT r.*, s.slot_no FROM registration r LEFT JOIN lamp_slot s ON s.id = r.slot_id
+                WHERE r.id = ?
+            """, (registration_id,)).fetchone()
+            participants = svc.participants(conn, registration_id)
+            member_ids = sorted(person["member_id"] for person in participants if person["member_id"] is not None)
+            # Transfers of departed participants require the separate spirit and sponsor records.
+            if not member_ids or len(member_ids) != len(participants):
+                registrations[registration_id] = None
+            else:
+                event = svc.get_event(conn, registration["event_id"])
+                registrations[registration_id] = {
+                    "event": record_fields(event, EVENT_FIELDS),
+                    "registration": {**record_fields(registration, REGISTRATION_FIELDS),
+                                     "slot_no": registration["slot_no"], "members": member_ids,
+                                     "requires_backup": registration_dependencies(conn, registration)},
+                }
+        linked = registrations[registration_id]
+        if linked is not None:
+            data = {"version": 1, "source_rite": rite["id"], **linked, "rite": record_fields(rite, RITE_FIELDS)}
+            yield rite["chukwon_no"], rite["member_id"], auth.canonical_json(data)
 
 
 def ledger_export_rows(conn, **filters):
@@ -318,6 +389,9 @@ class ImportGroup:
     comparison: list = field(default_factory=list)
     replayed: bool = False
     reassign_number: bool = False
+    linked_rows: list = field(default_factory=list)
+    linked_results: list = field(default_factory=list)
+    linked_changes: list = field(default_factory=list)
 
     @property
     def number(self):
@@ -379,7 +453,8 @@ class ImportReview:
 
     @property
     def results(self):
-        return sorted([*self.errors, *(result for group in self.groups for result in group.results)])
+        return sorted([*self.errors, *(result for group in self.groups
+                                       for result in (*group.results, *group.linked_results))])
 
     @property
     def counts(self):
@@ -416,14 +491,15 @@ def birth_values(value, calendar):
     return fields
 
 
-def normalized_row(number, raw):
-    values = {key: original_cell(value).strip() for key, value in raw.items()}
+def household_number(text):
+    if not re.fullmatch(r"[0-9]{1,18}", text) or int(text) == 0:
+        raise svc.RuleError("축원번호는 1~18자리 숫자로 입력해 주세요.")
+    return text.zfill(6)
+
+
+def normalized_row(number, values):
     head = svc.clean(values["대주"], "대주 이름", required=True, limit=60)
-    household_no = values.get("축원번호", "")
-    if household_no:
-        if not re.fullmatch(r"[0-9]{1,18}", household_no) or int(household_no) == 0:
-            raise svc.RuleError("축원번호는 1~18자리 숫자로 입력해 주세요.")
-        household_no = household_no.zfill(6)
+    household_no = household_number(values["축원번호"]) if values.get("축원번호") else ""
     household = {field_name: values[label] for label, field_name in HOUSEHOLD_FIELDS.items() if label in values}
     if household.get("kind") == "":
         household["kind"] = "신도"
@@ -458,28 +534,143 @@ def normalized_row(number, raw):
     return ImportRow(number, household_no, head, household, member, member_id, is_head)
 
 
+def linked_object(value, fields):
+    if not isinstance(value, dict) or set(value) != set(fields):
+        raise svc.RuleError("연결 의식 자료의 형식을 확인해 주세요.")
+    return value
+
+
+def linked_text(value, label, *, limit, required=False):
+    if not isinstance(value, str):
+        raise svc.RuleError(f"{label}은(는) 문자로 입력해 주세요.")
+    return svc.clean(value, label, limit=limit, required=required)
+
+
+def linked_event(value):
+    event = linked_object(value, EVENT_FIELDS)
+    planned = {
+        "year": svc.number(event["year"], "행사년도", 1900, 9999),
+        "category": svc.choice(event["category"], "행사분류", svc.CATEGORIES),
+        "name": linked_text(event["name"], "행사명", limit=100, required=True),
+        "start_on": svc.date_value(event["start_on"], "시작일"),
+        "end_on": svc.date_value(event["end_on"], "만료일"),
+        "intake_type": svc.choice(event["intake_type"], "접수종류", svc.INTAKE_TYPES),
+        "fee_type": svc.choice(event["fee_type"], "회비구분", svc.FEE_TYPES),
+        "amount": svc.number(event["amount"], "금액", 0, svc.MAX_MONEY),
+        "lamp_count": svc.number(event["lamp_count"], "등 위치 수", 0, svc.MAX_LAMP_SLOTS),
+        "location_prefix": linked_text(event["location_prefix"], "위치 접두어", limit=80),
+        "memo": linked_text(event["memo"], "행사 비고", limit=2000),
+    }
+    if planned["end_on"] < planned["start_on"]:
+        raise svc.RuleError("만료일은 시작일과 같거나 이후여야 합니다.")
+    if (planned["intake_type"] == "등접수") != bool(planned["lamp_count"] and planned["location_prefix"]) or (
+        planned["intake_type"] == "일반접수" and (planned["lamp_count"] or planned["location_prefix"])
+    ):
+        raise svc.RuleError("행사의 접수종류와 등 위치 설정을 확인해 주세요.")
+    return planned
+
+
+def linked_registration(value, event):
+    row = linked_object(value, (*REGISTRATION_FIELDS, "slot_no", "members", "requires_backup"))
+    if not isinstance(row["members"], list) or not isinstance(row["requires_backup"], bool):
+        raise svc.RuleError("연결한 행사 접수의 가족 목록과 백업 여부를 확인해 주세요.")
+    members = sorted(svc.record_id(member, "참가 가족번호") for member in row["members"])
+    if not members or len(set(members)) != len(members):
+        raise svc.RuleError("연결한 행사 접수에 중복 없는 참가 가족을 지정해 주세요.")
+    slot = row["slot_no"]
+    status = svc.choice(row["status"], "행사 접수 상태", ("접수", "취소"))
+    if event["intake_type"] == "등접수":
+        if len(members) != 1:
+            raise svc.RuleError("등접수에는 참가 가족 한 명을 지정해 주세요.")
+        if slot is not None or status == "접수":
+            slot = svc.number(slot, "등 위치 번호", 1, event["lamp_count"])
+    elif slot is not None:
+        raise svc.RuleError("일반접수 행사에는 등 위치를 배정할 수 없습니다.")
+    return {
+        "reg_no": svc.record_id(row["reg_no"], "행사 접수 번호"),
+        "applicant": linked_text(row["applicant"], "신청자", limit=60, required=True),
+        "pledged": svc.number(row["pledged"], "동참금", 0, svc.MAX_MONEY),
+        "created_on": svc.date_value(row["created_on"], "접수일"),
+        "status": status, "slot_no": slot, "members": members, "requires_backup": row["requires_backup"],
+    }
+
+
+def linked_rite_fields(value):
+    row = linked_object(value, RITE_FIELDS)
+    calendar = svc.choice(row["calendar"], "의식 음양", ("양", "음"))
+    leap = svc.number(row["leap_month"], "윤달", 0, 1)
+    if leap and calendar != "음":
+        raise svc.RuleError("윤달은 음력 날짜에만 선택할 수 있습니다.")
+    year = svc.number(row["rite_y"], "의식 연도", 1900, 2100)
+    month = svc.number(row["rite_m"], "의식 월", 1, 12)
+    day = svc.number(row["rite_d"], "의식 일", 1, 30 if calendar == "음" else 31)
+    if calendar == "양":
+        svc.date_value(f"{year:04d}-{month:02d}-{day:02d}", "의식")
+    return {
+        "kind": svc.choice(row["kind"], "의식 종류", ("생전예수재", "생전위패")),
+        "calendar": calendar, "leap_month": leap, "rite_y": year, "rite_m": month, "rite_d": day,
+        "patron_name": linked_text(row["patron_name"], "의식 대상 성명", limit=60, required=True),
+        "tablet_text": linked_text(row["tablet_text"], "위패 문구", limit=200),
+        "memo": linked_text(row["memo"], "의식 비고", limit=2000),
+        "status": svc.choice(row["status"], "의식 상태", ("접수", "취소")),
+    }
+
+
+def parse_linked_rite(values):
+    if any(value for key, value in values.items() if key not in ("축원번호", "가족번호", LINKED_RITE_HEADER)):
+        raise svc.RuleError("연결 의식 행에는 축원번호, 가족번호, 연결 의식만 입력해 주세요.")
+    try:
+        data = json.loads(values[LINKED_RITE_HEADER])
+    except (ValueError, RecursionError) as exc:
+        raise svc.RuleError("연결 의식 자료의 형식을 확인해 주세요.") from exc
+    data = linked_object(data, ("version", "source_rite", "event", "registration", "rite"))
+    if type(data["version"]) is not int or data["version"] != 1:
+        raise svc.RuleError("연결 의식 자료의 버전을 확인해 주세요.")
+    event = linked_event(data["event"])
+    return {
+        "source_rite": svc.record_id(data["source_rite"], "의식 번호"),
+        "member": svc.record_id(values.get("가족번호"), "의식 가족번호"),
+        "event": event, "registration": linked_registration(data["registration"], event),
+        "rite": linked_rite_fields(data["rite"]),
+    }
+
+
 def parsed_groups(filename, data):
     source = read_upload(filename, data)
     if not source:
         raise svc.RuleError("머리글과 가져올 행이 필요합니다.")
     headers = [value.strip() for value in source[0]]
     if ("대주" not in headers or len(headers) != len(set(headers))
-            or not set(headers).issubset(MEMBER_HEADERS)):
+            or not set(headers).issubset((*MEMBER_HEADERS, LINKED_RITE_HEADER))):
         raise svc.RuleError("열 이름을 확인해 주세요. 대주 열이 필요하며 지원 열은 신도 내보내기 파일에서 확인할 수 있습니다.")
-    groups, errors = {}, []
+    groups, errors, linked = {}, [], []
     for number, cells in enumerate(source[1:], 2):
         if not any(value.strip() for value in cells):
             continue
         try:
             if len(cells) > len(headers):
                 raise svc.RuleError("머리글보다 자료 열이 많습니다.")
-            raw = dict(zip(headers, cells + [""] * (len(headers) - len(cells))))
-            row = normalized_row(number, raw)
+            values = {key: original_cell(value).strip() for key, value in
+                      zip(headers, cells + [""] * (len(headers) - len(cells)))}
+            if values.get(LINKED_RITE_HEADER):
+                key = f'number:{household_number(values.get("축원번호", ""))}'
+                linked.append((key, number, parse_linked_rite(values)))
+                continue
+            row = normalized_row(number, values)
         except svc.RuleError as exc:
             errors.append((number, ERROR, str(exc)))
             continue
         group_key = f"number:{row.household_no}" if row.household_no else f"row:{number}"
         groups.setdefault(group_key, ImportGroup(group_key)).rows.append(row)
+    used = set()
+    for key, number, record in linked:
+        if key not in groups:
+            errors.append((number, ERROR, "연결 의식과 같은 축원번호의 가족 행이 필요합니다."))
+        elif record["source_rite"] in used:
+            errors.append((number, ERROR, "같은 의식 번호를 파일에 여러 번 지정할 수 없습니다."))
+        else:
+            groups[key].linked_rows.append((number, record))
+            used.add(record["source_rite"])
     if not groups and not errors:
         raise svc.RuleError("가져올 행이 없습니다.")
     return list(groups.values()), errors
@@ -716,14 +907,21 @@ def assess_import(conn, filename, data, choices):
     return ImportReview(digest, groups, errors)
 
 
-def dry_run(conn, filename, data, choices=None):
+@contextmanager
+def read_snapshot(conn):
     if conn.in_transaction:
-        return assess_import(conn, filename, data, choices or {})
+        yield
+        return
     conn.execute("BEGIN")
     try:
-        return assess_import(conn, filename, data, choices or {})
+        yield
     finally:
         conn.rollback()
+
+
+def dry_run(conn, filename, data, choices=None):
+    with read_snapshot(conn):
+        return assess_import(conn, filename, data, choices or {})
 
 
 def review_token(conn, review, choices, actor):
@@ -831,8 +1029,10 @@ def commit_import(conn, filename, data, choices, actor, token):
             preview = {"households": [], "members": [], "truncated": max(0, len(changes) - 500)}
             for entity, record in changes[:500]:
                 preview[entity + "s"].append(record)
+            detail_rows = [(entity, record["id"], auth.canonical_json(record["fields"])) for entity, record in changes]
             auth.audit(conn, actor, "import.commit", "household", None, {
                 "sha256": review.digest, "counts": review.counts, **preview,
+                "change_count": len(detail_rows), "changes_sha256": auth.import_change_digest(detail_rows),
                 "household_added": actual["household"] - before["household"],
                 "member_added": actual["member"] - before["member"],
             })
@@ -841,8 +1041,7 @@ def commit_import(conn, filename, data, choices, actor, token):
             conn.executemany("""
                 INSERT INTO import_change (audit_id, entity, entity_id, fields_json)
                 VALUES (?, ?, ?, ?)
-            """, ((audit_id, entity, record["id"], auth.canonical_json(record["fields"]))
-                  for entity, record in changes))
+            """, ((audit_id, entity, entity_id, fields) for entity, entity_id, fields in detail_rows))
         return {"counts": review.counts, "before": before, "expected": expected, "actual": actual,
                 "household_numbers": sorted(changed_numbers)}
 

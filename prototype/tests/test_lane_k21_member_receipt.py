@@ -3,6 +3,7 @@
 from contextlib import closing
 import json
 from pathlib import Path
+import re
 from runpy import run_path
 from unittest.mock import patch
 
@@ -11,6 +12,8 @@ from test_web import WebFixture, db, svc
 
 
 SCENARIO = Path(__file__).resolve().parents[2] / "walkthroughs/scenarios/k21_member_receipt.py"
+ISSUE_REVISION = re.compile(r'name="issue_revision" value="([0-9a-f]{64})"')
+DISABLED_PRINT = r'<button[^>]*\bdata-print-button\b[^>]*\bdisabled\b'
 
 
 class MemberReceiptTests(WebFixture):
@@ -27,7 +30,8 @@ class MemberReceiptTests(WebFixture):
         with self.connection() as conn:
             member = next(row for row in svc.members(conn, self.household_id) if row["name"] == self.donor)
         self.member_id = member["id"]
-        self.issue_path = f"{self.family_path}/member/{self.member_id}/receipt"
+        self.member_path = f"{self.family_path}/member/{self.member_id}"
+        self.issue_path = f"{self.member_path}/receipt"
         self.history = f"/receipts?household={self.household_id}"
 
     def connection(self):
@@ -42,8 +46,13 @@ class MemberReceiptTests(WebFixture):
                 memo="가상 시주",
             )
 
-    def fields(self, *ledger_ids, **overrides):
-        return {"year": "2026", "ledger_ids": ledger_ids, **overrides}
+    def fields(self, *ledger_ids, issue_path=None, headers=None, **overrides):
+        params = {"year": "2026", "ledger_ids": ledger_ids, **overrides}
+        if "issue_revision" not in params:
+            status, _, body = self.request(f"{issue_path or self.issue_path}?year={params['year']}", headers=headers)
+            self.assertEqual(status, 200)
+            params["issue_revision"] = ISSUE_REVISION.search(body)[1]
+        return params
 
     def issue(self, *ledger_ids, **overrides):
         location = self.submit(self.issue_path, self.fields(*ledger_ids, **overrides), "member-receipt-issued")
@@ -103,14 +112,15 @@ class MemberReceiptTests(WebFixture):
                     "member-saved")
         with self.connection() as conn:
             other_id = max(row["id"] for row in svc.members(conn, self.household_id))
-        status, _, _ = self.request(f"{self.family_path}/member/{other_id}/receipt",
-                                    self.fields(ledger_id, donor_confirmed="1", donor_review=token))
-        self.assertEqual(status, 422)
+        other_path = f"{self.family_path}/member/{other_id}/receipt"
+        status, _, _ = self.request(other_path,
+                                    self.fields(ledger_id, issue_path=other_path, donor_confirmed="1", donor_review=token))
+        self.assertEqual(status, 409)
 
         status, _, body = self.request(
             self.issue_path, self.fields(ledger_id, donor_confirmed="1", donor_review=token,
                                          donor_addr="가상시 정정길 22", donation_class="가상 기부 유형"))
-        self.assertEqual(status, 422)
+        self.assertEqual(status, 409)
         self.assertNotEqual(donor_review(body), token)
         with self.connection() as conn:
             self.assertEqual(svc.receipts(conn, self.household_id), [])
@@ -118,6 +128,98 @@ class MemberReceiptTests(WebFixture):
                                    donor_addr="가상시 정정길 22", donation_class="가상 기부 유형")
         with self.connection() as conn:
             self.assertEqual(svc.get_receipt(conn, receipt_id)["donor_addr"], "가상시 정정길 22")
+
+    def test_k21_stale_issue_review_rejected_after_member_change(self):
+        matching = self.add_income()
+        opened_form = self.fields(matching)
+        changed_relation = {"name": self.donor, "relation": "가상 정정 관계", "calendar": "양", "ord": "2"}
+        self.submit(self.member_path, changed_relation, "member-saved")
+        status, _, body = self.request(self.issue_path, opened_form)
+        self.assertEqual(status, 409)
+        self.assertIn("가족 정보나 시주 내역이 변경되었습니다", body)
+        self.assertNotEqual(ISSUE_REVISION.search(body)[1], opened_form["issue_revision"])
+
+        mismatched = self.add_income(payer="가상대리납부")
+        status, _, review = self.request(self.issue_path, self.fields(mismatched))
+        self.assertEqual(status, 422)
+        old_token = donor_review(review)
+        changed_name = "가상정정나리"
+        self.submit(self.member_path, {**changed_relation, "name": changed_name}, "member-saved")
+        stale = self.fields(mismatched, issue_revision=ISSUE_REVISION.search(review)[1],
+                            donor_confirmed="1", donor_review=old_token)
+        status, _, refreshed = self.request(self.issue_path, stale)
+        self.assertEqual(status, 409)
+        self.assertIn(changed_name, refreshed)
+        self.assertNotEqual(donor_review(refreshed), old_token)
+
+        # A current form revision cannot make an older payer confirmation valid.
+        status, _, refreshed = self.request(self.issue_path, self.fields(
+            mismatched, donor_confirmed="1", donor_review=old_token))
+        self.assertEqual(status, 409)
+        with self.connection() as conn:
+            self.assertEqual(svc.receipts(conn, self.household_id), [])
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM receipt_item").fetchone()[0], 0)
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM audit_log WHERE action = 'member_receipt.issue'"
+            ).fetchone()[0], 0)
+
+        receipt_id, _ = self.issue(mismatched, donor_confirmed="1", donor_review=donor_review(refreshed))
+        with self.connection() as conn:
+            self.assertEqual(svc.get_receipt(conn, receipt_id)["donor_name"], changed_name)
+
+    def test_k21_stale_issue_review_rejected_after_donation_change(self):
+        ledger_id = self.add_income()
+        opened_form = self.fields(ledger_id)
+        self.submit(f"/ledger/{ledger_id}/edit", {"amount": "75000"}, "ledger-saved")
+
+        status, _, body = self.request(self.issue_path, opened_form)
+        self.assertEqual(status, 409)
+        self.assertIn("75,000원", body)
+        with self.connection() as conn:
+            self.assertEqual(svc.receipts(conn, self.household_id), [])
+
+        receipt_id, _ = self.issue(ledger_id, issue_revision=ISSUE_REVISION.search(body)[1])
+        with self.connection() as conn:
+            self.assertEqual(svc.get_receipt(conn, receipt_id)["total"], 75_000)
+
+    def test_k21_removed_member_excluded_from_receipt_lookup_and_certificate(self):
+        receipt_id, print_path = self.issue(self.add_income())
+        queued_issue = self.fields(self.add_income())
+        entry = f'href="{self.issue_path}"'
+        self.assertIn(entry, self.get(self.family_path, "가족사항"))
+        self.get(print_path, "개인 기부금영수증 미리보기")
+
+        self.submit(f"{self.member_path}/delete", {}, "member-deleted")
+        family = self.get(self.family_path, "가족사항")
+        self.assertNotIn(entry, family)
+        self.assertNotIn(self.donor, family)
+        for path in (self.issue_path, print_path):
+            with self.subTest(path=path):
+                status, _, body = self.request(path)
+                self.assertEqual(status, 404)
+                self.assertNotIn(self.donor, body)
+        status, _, body = self.request(self.issue_path, queued_issue)
+        self.assertEqual(status, 409)
+        self.assertIn("가족 정보가 변경되었습니다", body)
+        self.assertNotIn(self.donor, body)
+
+        with self.connection() as conn:
+            receipt, = svc.receipts(conn, self.household_id)
+            self.assertEqual((receipt["id"], receipt["member_id"], receipt["donor_name"]),
+                             (receipt_id, None, self.donor))
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM audit_log WHERE action = 'member_receipt.issue'"
+            ).fetchone()[0], 1)
+        self.assertIn(f'href="/receipts/{receipt_id}/print"', self.get(self.history, receipt["receipt_no"]))
+
+        # SQLite may reuse the deleted member's ID for a new family entry with identical field values.
+        self.submit(f"{self.family_path}/member/new", {"name": self.donor, "relation": "배우자", "calendar": "양"},
+                    "member-saved")
+        self.get(self.issue_path, "개인 기부금영수증 발급")
+        self.assertEqual(self.request(self.issue_path, queued_issue)[0], 409)
+        self.assertEqual(self.request(print_path)[0], 404)
+        with self.connection() as conn:
+            self.assertEqual(len(svc.receipts(conn, self.household_id)), 1)
 
     def test_member_receipt_print_shows_two_labelled_copies(self):
         _, path = self.issue(self.add_income(), donation_class="<가상유형>")
@@ -157,13 +259,37 @@ class MemberReceiptTests(WebFixture):
         history = self.get(self.history, first["receipt_no"])
         self.assertIn(second["receipt_no"], history)
 
+    def test_k21_core_history_void_disables_print(self):
+        receipt_id, _ = self.issue(self.add_income())
+        core_path = f"/receipts/{receipt_id}/print"
+        with self.connection() as conn:
+            serial = svc.get_receipt(conn, receipt_id)["receipt_no"]
+        self.assertIn(f'href="{core_path}"', self.get(self.history, serial))
+        active = self.get(core_path, "기부금영수증 미리보기")
+        self.assertIn("data-print-button", active)
+        self.assertNotRegex(active, DISABLED_PRINT)
+
+        reason = "가상 주소 정정"
+        result = self.submit(f"/receipts/{receipt_id}/void", {"reason": reason}, "receipt-voided")
+        self.assertEqual(result.split("?")[0], core_path)
+        self.get(result, "기부금영수증을 취소했습니다.")
+        voided = self.get(core_path, reason)
+        self.assertIn(serial, voided)
+        self.assertRegex(voided, DISABLED_PRINT)
+        self.assertIn('class="print-stack no-print"', voided)
+        self.assertIn('class="void-watermark">취소', voided)
+        self.assertNotIn("영수증 취소</button>", voided)
+
     def test_member_receipt_rejects_member_of_other_household(self):
         other_path, household_id, _ = self.household("가상다른세대")
         ledger_id = self.add_income(household_id=household_id)
         crossed_path = f"{other_path}/member/{self.member_id}/receipt"
-        for fields in (None, self.fields(ledger_id)):
+        requests = ((None, 404), (self.fields(ledger_id, issue_revision=""), 404), (self.fields(ledger_id), 409))
+        for fields, expected_status in requests:
             with self.subTest(fields=fields):
-                self.assertEqual(self.request(crossed_path, fields)[0], 404)
+                status, _, body = self.request(crossed_path, fields)
+                self.assertEqual(status, expected_status)
+                self.assertNotIn(self.donor, body)
         self.assertEqual(self.request(self.issue_path, self.fields(ledger_id))[0], 422)
 
     def test_member_receipt_role_denials_and_audit_rollback(self):
@@ -178,7 +304,8 @@ class MemberReceiptTests(WebFixture):
             self.assertEqual(len(svc.eligible_donations(conn, self.household_id, 2026)), 1)
             denials = conn.execute("SELECT * FROM audit_log WHERE action='access.denied'").fetchall()
             self.assertEqual([row["actor_id"] for row in denials], [self.user_ids["viewer"]] * 2)
-        status, headers, _ = self.request(self.issue_path, self.fields(ledger_id), headers=self.as_user("clerk"))
+        clerk = self.as_user("clerk")
+        status, headers, _ = self.request(self.issue_path, self.fields(ledger_id, headers=clerk), headers=clerk)
         self.assertEqual(status, 303)
         self.assertIn("/member-receipts/", headers["Location"])
         self.assertEqual(self.request(headers["Location"], headers=viewer)[0], 403)

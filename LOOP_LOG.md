@@ -308,3 +308,214 @@
 - `2026-11-27 00:52:34 KST` END iter09_review_sol ok (/workspace/kumgang/STATE/logs/iter09_review_sol.log)
 - `2026-11-27 00:52:35 KST` Per-row review kept VERIFIED for none; withheld K26
 - `2026-11-27 00:52:35 KST` iter09 verdict: FAIL (review findings or invalid output)
+- `2026-11-27 00:52:41 KST` push rc=0 v09-round09 attempt 1 To https://github.com/MadanChaollaPark/kumgang.git
+   6671e13..97febe9  main -> main
+ * [new tag]         v09-round09 -> v09-round09
+- `2026-11-27 00:52:41 KST` iter09 timing round_s=7486.3 plan_s=1923.7 build_s=2189.1 integrate_s=2932.4 review_s=434.6 publish_s=6.1 VERIFIED=0 IN-PROGRESS=24 TODO=2 DEFERRED=0
+- `2026-11-27 00:52:41 KST` Round boundary failed: 'kumgang'
+- `2026-11-27 00:52:42 KST` NEXT RUN DRIVER STARTED pid=1919636
+- `2026-11-27 00:52:42 KST` === iter10 === kumgang round 10 (next-run round 3). At round entry 300.0 box-running minutes remained. Finish this round even if the cutoff passes. Review: round diff.
+- `2026-11-27 00:52:42 KST` START iter10_plan (1800.0s limit)
+- `2026-11-27 00:58:00 KST` [RESUMED after VM pause: wall +159.2s vs mono +159.2s]
+- `2026-11-27 01:27:47 KST` [RESUMED after VM pause: wall +1645.8s vs mono +1645.8s]
+- `2026-11-27 06:48:32 KST` [RESUMED after VM pause: wall +19207.8s vs mono +14.9s]
+- `2026-11-27 06:49:11 KST` END iter10_plan failed (/workspace/kumgang/STATE/logs/iter10_plan.log)
+- `2026-11-27 06:49:11 KST` RETRY iter10_plan after failed (1/2)
+- `2026-11-27 06:49:11 KST` START iter10_plan_retry1 (1409.1s limit)
+- `2026-11-27 08:59:57 KST` [RESUMED after VM pause: wall +7722.8s vs mono +4.5s]
+- `2026-11-27 09:03:13 KST` [RESUMED after VM pause: wall +61.0s vs mono +61.0s]
+- `2026-11-27 09:32:37 KST` [RESUMED after VM pause: wall +1751.4s vs mono +11.5s]
+- `2026-11-27 09:36:07 KST` END iter10_plan_retry1 ok (/workspace/kumgang/STATE/logs/iter10_plan_retry1.log)
+- `2026-11-27 09:38:28 KST` iter10_contract_smoke driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter10_contract_smoke_unit_api_tests.txt); walkthrough exit=0 (/workspace/kumgang/STATE/logs/iter10_contract_smoke_walkthrough_tests.txt)
+- `2026-11-27 09:38:28 KST` START iter10_k11-sinsu_build (2700.0s limit)
+- `2026-11-27 09:38:31 KST` START iter10_k17-term_build (2700.0s limit)
+- `2026-11-27 09:38:34 KST` START iter10_k26-49jae_build (2700.0s limit)
+- `2026-11-27 09:38:37 KST` START iter10_foundation-import_build (2700.0s limit)
+- `2026-11-27 09:38:40 KST` START iter10_k18-rites_build (2700.0s limit)
+- `2026-11-27 09:38:43 KST` START iter10_k21-member-receipt_build (2700.0s limit)
+- `2026-11-27 09:38:46 KST` START iter10_k24-accounting_build (2700.0s limit)
+- `2026-11-27 09:38:49 KST` START iter10_k25-messaging_build (2700.0s limit)
+- `2026-11-27 09:46:55 KST` [RESUMED after VM pause: wall +390.1s vs mono +11.5s]
+- `2026-11-27 09:46:55 KST` [RESUMED after VM pause: wall +390.0s vs mono +11.4s]
+- `2026-11-27 09:46:55 KST` [RESUMED after VM pause: wall +390.1s vs mono +11.5s]
+- `2026-11-27 09:46:55 KST` [RESUMED after VM pause: wall +390.1s vs mono +11.5s]
+- `2026-11-27 09:46:55 KST` [RESUMED after VM pause: wall +390.1s vs mono +11.5s]
+- `2026-11-27 09:46:55 KST` [RESUMED after VM pause: wall +390.1s vs mono +11.5s]
+- `2026-11-27 09:46:55 KST` [RESUMED after VM pause: wall +390.1s vs mono +11.5s]
+- `2026-11-27 09:46:55 KST` [RESUMED after VM pause: wall +390.1s vs mono +11.5s]
+- `2026-11-27 10:06:36 KST` [RESUMED after VM pause: wall +1021.9s vs mono +10.1s]
+- `2026-11-27 10:06:36 KST` [RESUMED after VM pause: wall +1021.9s vs mono +10.1s]
+- `2026-11-27 10:06:37 KST` [RESUMED after VM pause: wall +1022.0s vs mono +10.2s]
+- `2026-11-27 10:06:37 KST` [RESUMED after VM pause: wall +1021.7s vs mono +9.9s]
+- `2026-11-27 10:06:37 KST` [RESUMED after VM pause: wall +1022.1s vs mono +10.4s]
+- `2026-11-27 10:06:36 KST` [RESUMED after VM pause: wall +1021.9s vs mono +10.1s]
+- `2026-11-27 10:06:37 KST` [RESUMED after VM pause: wall +1022.1s vs mono +10.3s]
+- `2026-11-27 10:06:39 KST` [RESUMED after VM pause: wall +1015.5s vs mono +3.8s]
+- `2026-11-27 10:26:09 KST` [RESUMED after VM pause: wall +1022.7s vs mono +14.4s]
+- `2026-11-27 10:26:09 KST` [RESUMED after VM pause: wall +1022.9s vs mono +14.6s]
+- `2026-11-27 10:26:09 KST` [RESUMED after VM pause: wall +1022.7s vs mono +14.3s]
+- `2026-11-27 10:26:09 KST` [RESUMED after VM pause: wall +1022.8s vs mono +14.4s]
+- `2026-11-27 10:26:09 KST` [RESUMED after VM pause: wall +1022.8s vs mono +14.4s]
+- `2026-11-27 10:26:09 KST` [RESUMED after VM pause: wall +1022.7s vs mono +14.4s]
+- `2026-11-27 10:26:12 KST` [RESUMED after VM pause: wall +1011.8s vs mono +3.6s]
+- `2026-11-27 10:26:12 KST` [RESUMED after VM pause: wall +1011.7s vs mono +3.3s]
+- `2026-11-27 10:46:27 KST` [RESUMED after VM pause: wall +1052.8s vs mono +3.0s]
+- `2026-11-27 10:46:27 KST` [RESUMED after VM pause: wall +1052.8s vs mono +3.0s]
+- `2026-11-27 10:46:27 KST` [RESUMED after VM pause: wall +1052.8s vs mono +3.0s]
+- `2026-11-27 10:46:27 KST` [RESUMED after VM pause: wall +1052.8s vs mono +3.0s]
+- `2026-11-27 10:46:27 KST` [RESUMED after VM pause: wall +1052.8s vs mono +3.0s]
+- `2026-11-27 10:46:27 KST` [RESUMED after VM pause: wall +1052.8s vs mono +3.0s]
+- `2026-11-27 10:46:27 KST` [RESUMED after VM pause: wall +1052.8s vs mono +3.0s]
+- `2026-11-27 10:46:27 KST` [RESUMED after VM pause: wall +1052.8s vs mono +3.0s]
+- `2026-11-27 10:49:55 KST` [RESUMED after VM pause: wall +43.2s vs mono +5.8s]
+- `2026-11-27 10:49:55 KST` [RESUMED after VM pause: wall +43.2s vs mono +5.7s]
+- `2026-11-27 10:49:55 KST` [RESUMED after VM pause: wall +43.2s vs mono +5.7s]
+- `2026-11-27 10:49:58 KST` [RESUMED after VM pause: wall +40.4s vs mono +3.0s]
+- `2026-11-27 10:49:58 KST` [RESUMED after VM pause: wall +40.4s vs mono +3.0s]
+- `2026-11-27 10:49:58 KST` [RESUMED after VM pause: wall +40.4s vs mono +3.0s]
+- `2026-11-27 10:49:58 KST` [RESUMED after VM pause: wall +40.4s vs mono +3.0s]
+- `2026-11-27 10:49:58 KST` [RESUMED after VM pause: wall +40.4s vs mono +3.0s]
+- `2026-11-27 11:06:03 KST` [RESUMED after VM pause: wall +764.0s vs mono +3.0s]
+- `2026-11-27 11:06:03 KST` [RESUMED after VM pause: wall +764.0s vs mono +3.0s]
+- `2026-11-27 11:06:03 KST` [RESUMED after VM pause: wall +764.0s vs mono +3.0s]
+- `2026-11-27 11:06:03 KST` [RESUMED after VM pause: wall +764.0s vs mono +3.0s]
+- `2026-11-27 11:06:03 KST` [RESUMED after VM pause: wall +764.0s vs mono +3.0s]
+- `2026-11-27 11:06:03 KST` [RESUMED after VM pause: wall +764.0s vs mono +3.0s]
+- `2026-11-27 11:06:03 KST` [RESUMED after VM pause: wall +764.0s vs mono +3.0s]
+- `2026-11-27 11:06:03 KST` [RESUMED after VM pause: wall +764.0s vs mono +3.0s]
+- `2026-11-27 11:30:37 KST` [RESUMED after VM pause: wall +1286.7s vs mono +8.1s]
+- `2026-11-27 11:30:37 KST` [RESUMED after VM pause: wall +1286.7s vs mono +8.1s]
+- `2026-11-27 11:30:37 KST` [RESUMED after VM pause: wall +1286.7s vs mono +7.9s]
+- `2026-11-27 11:30:37 KST` [RESUMED after VM pause: wall +1286.7s vs mono +8.1s]
+- `2026-11-27 11:30:37 KST` [RESUMED after VM pause: wall +1286.6s vs mono +8.0s]
+- `2026-11-27 11:30:37 KST` [RESUMED after VM pause: wall +1286.6s vs mono +8.0s]
+- `2026-11-27 11:30:37 KST` [RESUMED after VM pause: wall +1286.7s vs mono +8.1s]
+- `2026-11-27 11:30:40 KST` [RESUMED after VM pause: wall +1281.9s vs mono +3.3s]
+- `2026-11-27 11:47:31 KST` [RESUMED after VM pause: wall +847.0s vs mono +8.3s]
+- `2026-11-27 11:47:31 KST` [RESUMED after VM pause: wall +847.0s vs mono +8.3s]
+- `2026-11-27 11:47:31 KST` [RESUMED after VM pause: wall +847.0s vs mono +8.3s]
+- `2026-11-27 11:47:31 KST` [RESUMED after VM pause: wall +846.9s vs mono +8.1s]
+- `2026-11-27 11:47:31 KST` [RESUMED after VM pause: wall +847.2s vs mono +8.5s]
+- `2026-11-27 11:47:31 KST` [RESUMED after VM pause: wall +846.9s vs mono +8.2s]
+- `2026-11-27 11:47:31 KST` [RESUMED after VM pause: wall +846.9s vs mono +8.1s]
+- `2026-11-27 11:47:31 KST` [RESUMED after VM pause: wall +847.3s vs mono +8.6s]
+- `2026-11-27 12:09:36 KST` [RESUMED after VM pause: wall +1183.9s vs mono +9.8s]
+- `2026-11-27 12:09:36 KST` [RESUMED after VM pause: wall +1183.7s vs mono +9.6s]
+- `2026-11-27 12:09:36 KST` [RESUMED after VM pause: wall +1183.8s vs mono +9.7s]
+- `2026-11-27 12:09:36 KST` [RESUMED after VM pause: wall +1183.7s vs mono +9.6s]
+- `2026-11-27 12:09:36 KST` [RESUMED after VM pause: wall +1183.5s vs mono +9.4s]
+- `2026-11-27 12:09:36 KST` [RESUMED after VM pause: wall +1183.8s vs mono +9.7s]
+- `2026-11-27 12:09:36 KST` [RESUMED after VM pause: wall +1183.7s vs mono +9.3s]
+- `2026-11-27 12:09:39 KST` [RESUMED after VM pause: wall +1177.5s vs mono +3.4s]
+- `2026-11-27 12:23:17 KST` [RESUMED after VM pause: wall +643.0s vs mono +10.1s]
+- `2026-11-27 12:23:17 KST` [RESUMED after VM pause: wall +643.0s vs mono +10.1s]
+- `2026-11-27 12:23:17 KST` [RESUMED after VM pause: wall +643.0s vs mono +10.1s]
+- `2026-11-27 12:23:17 KST` [RESUMED after VM pause: wall +643.0s vs mono +10.1s]
+- `2026-11-27 12:23:20 KST` [RESUMED after VM pause: wall +635.9s vs mono +3.0s]
+- `2026-11-27 12:23:20 KST` [RESUMED after VM pause: wall +635.9s vs mono +3.0s]
+- `2026-11-27 12:23:20 KST` [RESUMED after VM pause: wall +635.9s vs mono +3.0s]
+- `2026-11-27 12:23:20 KST` [RESUMED after VM pause: wall +635.9s vs mono +3.0s]
+- `2026-11-27 12:24:59 KST` END iter10_k18-rites_build failed (/workspace/kumgang/STATE/logs/iter10_k18-rites_build.log)
+- `2026-11-27 12:24:59 KST` RETRY iter10_k18-rites_build after failed (1/2)
+- `2026-11-27 12:24:59 KST` START iter10_k18-rites_build_retry1 (2700.0s limit)
+- `2026-11-27 12:25:05 KST` END iter10_foundation-import_build failed (/workspace/kumgang/STATE/logs/iter10_foundation-import_build.log)
+- `2026-11-27 12:25:05 KST` RETRY iter10_foundation-import_build after failed (1/2)
+- `2026-11-27 12:25:05 KST` END iter10_k11-sinsu_build failed (/workspace/kumgang/STATE/logs/iter10_k11-sinsu_build.log)
+- `2026-11-27 12:25:05 KST` START iter10_foundation-import_build_retry1 (2700.0s limit)
+- `2026-11-27 12:25:05 KST` RETRY iter10_k11-sinsu_build after failed (1/2)
+- `2026-11-27 12:25:05 KST` START iter10_k11-sinsu_build_retry1 (2700.0s limit)
+- `2026-11-27 12:25:05 KST` END iter10_k18-rites_build_retry1 failed (/workspace/kumgang/STATE/logs/iter10_k18-rites_build_retry1.log)
+- `2026-11-27 12:25:05 KST` RETRY iter10_k18-rites_build after failed (2/2)
+- `2026-11-27 12:25:05 KST` START iter10_k18-rites_build_retry2 (2700.0s limit)
+- `2026-11-27 12:25:05 KST` END iter10_k21-member-receipt_build failed (/workspace/kumgang/STATE/logs/iter10_k21-member-receipt_build.log)
+- `2026-11-27 12:25:05 KST` RETRY iter10_k21-member-receipt_build after failed (1/2)
+- `2026-11-27 12:25:05 KST` START iter10_k21-member-receipt_build_retry1 (2700.0s limit)
+- `2026-11-27 12:25:05 KST` END iter10_k25-messaging_build failed (/workspace/kumgang/STATE/logs/iter10_k25-messaging_build.log)
+- `2026-11-27 12:25:05 KST` RETRY iter10_k25-messaging_build after failed (1/2)
+- `2026-11-27 12:25:05 KST` START iter10_k25-messaging_build_retry1 (2700.0s limit)
+- `2026-11-27 12:25:05 KST` END iter10_k26-49jae_build failed (/workspace/kumgang/STATE/logs/iter10_k26-49jae_build.log)
+- `2026-11-27 12:25:05 KST` RETRY iter10_k26-49jae_build after failed (1/2)
+- `2026-11-27 12:25:05 KST` START iter10_k26-49jae_build_retry1 (2700.0s limit)
+- `2026-11-27 12:25:05 KST` END iter10_k24-accounting_build failed (/workspace/kumgang/STATE/logs/iter10_k24-accounting_build.log)
+- `2026-11-27 12:25:05 KST` RETRY iter10_k24-accounting_build after failed (1/2)
+- `2026-11-27 12:25:05 KST` START iter10_k24-accounting_build_retry1 (2700.0s limit)
+- `2026-11-27 12:25:08 KST` END iter10_k11-sinsu_build_retry1 failed (/workspace/kumgang/STATE/logs/iter10_k11-sinsu_build_retry1.log)
+- `2026-11-27 12:25:08 KST` RETRY iter10_k11-sinsu_build after failed (2/2)
+- `2026-11-27 12:25:08 KST` START iter10_k11-sinsu_build_retry2 (2700.0s limit)
+- `2026-11-27 12:25:08 KST` END iter10_foundation-import_build_retry1 failed (/workspace/kumgang/STATE/logs/iter10_foundation-import_build_retry1.log)
+- `2026-11-27 12:25:08 KST` RETRY iter10_foundation-import_build after failed (2/2)
+- `2026-11-27 12:25:08 KST` START iter10_foundation-import_build_retry2 (2700.0s limit)
+- `2026-11-27 12:25:08 KST` END iter10_k18-rites_build_retry2 failed (/workspace/kumgang/STATE/logs/iter10_k18-rites_build_retry2.log)
+- `2026-11-27 12:25:08 KST` END iter10_k21-member-receipt_build_retry1 failed (/workspace/kumgang/STATE/logs/iter10_k21-member-receipt_build_retry1.log)
+- `2026-11-27 12:25:08 KST` RETRY iter10_k21-member-receipt_build after failed (2/2)
+- `2026-11-27 12:25:08 KST` START iter10_k21-member-receipt_build_retry2 (2700.0s limit)
+- `2026-11-27 12:25:08 KST` END iter10_k25-messaging_build_retry1 failed (/workspace/kumgang/STATE/logs/iter10_k25-messaging_build_retry1.log)
+- `2026-11-27 12:25:08 KST` RETRY iter10_k25-messaging_build after failed (2/2)
+- `2026-11-27 12:25:08 KST` START iter10_k25-messaging_build_retry2 (2700.0s limit)
+- `2026-11-27 12:25:08 KST` END iter10_k26-49jae_build_retry1 failed (/workspace/kumgang/STATE/logs/iter10_k26-49jae_build_retry1.log)
+- `2026-11-27 12:25:08 KST` RETRY iter10_k26-49jae_build after failed (2/2)
+- `2026-11-27 12:25:08 KST` START iter10_k26-49jae_build_retry2 (2700.0s limit)
+- `2026-11-27 12:25:08 KST` END iter10_k24-accounting_build_retry1 failed (/workspace/kumgang/STATE/logs/iter10_k24-accounting_build_retry1.log)
+- `2026-11-27 12:25:08 KST` RETRY iter10_k24-accounting_build after failed (2/2)
+- `2026-11-27 12:25:08 KST` START iter10_k24-accounting_build_retry2 (2700.0s limit)
+- `2026-11-27 12:25:08 KST` iter10 k18-rites builder was interrupted or failed; testing its partial patch
+- `2026-11-27 12:25:08 KST` iter10 k18-rites matrix proposal ignored: [Errno 2] No such file or directory: '/workspace/kumgang/STATE/logs/iter10_k18-rites_matrix.json'
+- `2026-11-27 12:25:11 KST` END iter10_k11-sinsu_build_retry2 failed (/workspace/kumgang/STATE/logs/iter10_k11-sinsu_build_retry2.log)
+- `2026-11-27 12:25:11 KST` iter10 k11-sinsu builder was interrupted or failed; testing its partial patch
+- `2026-11-27 12:25:11 KST` iter10 k11-sinsu matrix proposal ignored: [Errno 2] No such file or directory: '/workspace/kumgang/STATE/logs/iter10_k11-sinsu_matrix.json'
+- `2026-11-27 12:25:11 KST` END iter10_k21-member-receipt_build_retry2 failed (/workspace/kumgang/STATE/logs/iter10_k21-member-receipt_build_retry2.log)
+- `2026-11-27 12:25:11 KST` END iter10_k25-messaging_build_retry2 failed (/workspace/kumgang/STATE/logs/iter10_k25-messaging_build_retry2.log)
+- `2026-11-27 12:25:11 KST` END iter10_k26-49jae_build_retry2 failed (/workspace/kumgang/STATE/logs/iter10_k26-49jae_build_retry2.log)
+- `2026-11-27 12:25:11 KST` iter10 k21-member-receipt builder was interrupted or failed; testing its partial patch
+- `2026-11-27 12:25:11 KST` iter10 k21-member-receipt matrix proposal ignored: [Errno 2] No such file or directory: '/workspace/kumgang/STATE/logs/iter10_k21-member-receipt_matrix.json'
+- `2026-11-27 12:25:11 KST` iter10 k26-49jae builder was interrupted or failed; testing its partial patch
+- `2026-11-27 12:25:11 KST` iter10 k26-49jae matrix proposal ignored: [Errno 2] No such file or directory: '/workspace/kumgang/STATE/logs/iter10_k26-49jae_matrix.json'
+- `2026-11-27 12:25:11 KST` END iter10_k24-accounting_build_retry2 failed (/workspace/kumgang/STATE/logs/iter10_k24-accounting_build_retry2.log)
+- `2026-11-27 12:25:11 KST` iter10 k25-messaging builder was interrupted or failed; testing its partial patch
+- `2026-11-27 12:25:11 KST` iter10 k25-messaging matrix proposal ignored: [Errno 2] No such file or directory: '/workspace/kumgang/STATE/logs/iter10_k25-messaging_matrix.json'
+- `2026-11-27 12:25:11 KST` iter10 k24-accounting builder was interrupted or failed; testing its partial patch
+- `2026-11-27 12:25:11 KST` iter10 k24-accounting matrix proposal ignored: [Errno 2] No such file or directory: '/workspace/kumgang/STATE/logs/iter10_k24-accounting_matrix.json'
+- `2026-11-27 12:25:14 KST` END iter10_k17-term_build failed (/workspace/kumgang/STATE/logs/iter10_k17-term_build.log)
+- `2026-11-27 12:25:14 KST` RETRY iter10_k17-term_build after failed (1/2)
+- `2026-11-27 12:25:14 KST` START iter10_k17-term_build_retry1 (2700.0s limit)
+- `2026-11-27 12:25:14 KST` END iter10_foundation-import_build_retry2 failed (/workspace/kumgang/STATE/logs/iter10_foundation-import_build_retry2.log)
+- `2026-11-27 12:25:14 KST` iter10 foundation-import builder was interrupted or failed; testing its partial patch
+- `2026-11-27 12:25:14 KST` iter10 foundation-import matrix proposal ignored: [Errno 2] No such file or directory: '/workspace/kumgang/STATE/logs/iter10_foundation-import_matrix.json'
+- `2026-11-27 12:25:17 KST` END iter10_k17-term_build_retry1 failed (/workspace/kumgang/STATE/logs/iter10_k17-term_build_retry1.log)
+- `2026-11-27 12:25:17 KST` RETRY iter10_k17-term_build after failed (2/2)
+- `2026-11-27 12:25:17 KST` START iter10_k17-term_build_retry2 (2700.0s limit)
+- `2026-11-27 12:25:20 KST` END iter10_k17-term_build_retry2 failed (/workspace/kumgang/STATE/logs/iter10_k17-term_build_retry2.log)
+- `2026-11-27 12:25:20 KST` iter10 k17-term builder was interrupted or failed; testing its partial patch
+- `2026-11-27 12:25:20 KST` iter10 k17-term matrix proposal ignored: [Errno 2] No such file or directory: '/workspace/kumgang/STATE/logs/iter10_k17-term_matrix.json'
+- `2026-11-27 12:47:11 KST` [RESUMED after VM pause: wall +1265.9s vs mono +12.0s]
+- `2026-11-27 12:49:29 KST` iter10_int_k11-sinsu driver tests: unit_api exit=1 (/workspace/kumgang/STATE/logs/iter10_int_k11-sinsu_unit_api_tests.txt); walkthrough exit=1 (/workspace/kumgang/STATE/logs/iter10_int_k11-sinsu_walkthrough_tests.txt)
+- `2026-11-27 12:49:30 KST` iter10 k11-sinsu failing test is a frozen contract (prototype/tests/test_web.py); skipping intfix and flagging lane for the integrator
+- `2026-11-27 13:07:04 KST` [RESUMED after VM pause: wall +1017.7s vs mono +3.0s]
+- `2026-11-27 13:08:25 KST` iter10_int_k17-term driver tests: unit_api exit=1 (/workspace/kumgang/STATE/logs/iter10_int_k17-term_unit_api_tests.txt); walkthrough exit=1 (/workspace/kumgang/STATE/logs/iter10_int_k17-term_walkthrough_tests.txt)
+- `2026-11-27 13:08:26 KST` iter10 k17-term failing test is a frozen contract (prototype/tests/test_web.py); skipping intfix and flagging lane for the integrator
+- `2026-11-27 13:25:04 KST` [RESUMED after VM pause: wall +906.4s vs mono +3.0s]
+- `2026-11-27 13:26:46 KST` iter10_int_k26-49jae driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter10_int_k26-49jae_unit_api_tests.txt); walkthrough exit=0 (/workspace/kumgang/STATE/logs/iter10_int_k26-49jae_walkthrough_tests.txt)
+- `2026-11-27 13:26:46 KST` iter10 k26-49jae integrated
+- `2026-11-27 13:32:25 KST` [RESUMED after VM pause: wall +254.9s vs mono +3.0s]
+- `2026-11-27 13:34:28 KST` iter10_int_foundation-import driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter10_int_foundation-import_unit_api_tests.txt); walkthrough exit=0 (/workspace/kumgang/STATE/logs/iter10_int_foundation-import_walkthrough_tests.txt)
+- `2026-11-27 13:34:29 KST` iter10 foundation-import integrated
+- `2026-11-27 13:37:20 KST` iter10_int_k18-rites driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter10_int_k18-rites_unit_api_tests.txt); walkthrough exit=0 (/workspace/kumgang/STATE/logs/iter10_int_k18-rites_walkthrough_tests.txt)
+- `2026-11-27 13:37:20 KST` iter10 k18-rites integrated
+- `2026-11-27 13:40:05 KST` iter10_int_k21-member-receipt driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter10_int_k21-member-receipt_unit_api_tests.txt); walkthrough exit=0 (/workspace/kumgang/STATE/logs/iter10_int_k21-member-receipt_walkthrough_tests.txt)
+- `2026-11-27 13:40:05 KST` iter10 k21-member-receipt integrated
+- `2026-11-27 13:43:02 KST` iter10_int_k24-accounting driver tests: unit_api exit=1 (/workspace/kumgang/STATE/logs/iter10_int_k24-accounting_unit_api_tests.txt); walkthrough exit=1 (/workspace/kumgang/STATE/logs/iter10_int_k24-accounting_walkthrough_tests.txt)
+- `2026-11-27 13:43:02 KST` iter10 k24-accounting failing test is a frozen contract (prototype/tests/test_web.py); skipping intfix and flagging lane for the integrator
+- `2026-11-27 13:45:06 KST` iter10_int_k25-messaging driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter10_int_k25-messaging_unit_api_tests.txt); walkthrough exit=1 (/workspace/kumgang/STATE/logs/iter10_int_k25-messaging_walkthrough_tests.txt)
+- `2026-11-27 13:45:06 KST` iter10_int_k25-messaging only the walkthrough failed; retrying both test steps once
+- `2026-11-27 13:48:09 KST` iter10_int_k25-messaging_walkthrough_retry driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter10_int_k25-messaging_walkthrough_retry_unit_api_tests.txt); walkthrough exit=0 (/workspace/kumgang/STATE/logs/iter10_int_k25-messaging_walkthrough_retry_walkthrough_tests.txt)
+- `2026-11-27 13:48:09 KST` iter10 k25-messaging integrated
+- `2026-11-27 13:51:03 KST` iter10_pre_review driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter10_pre_review_unit_api_tests.txt); walkthrough exit=0 (/workspace/kumgang/STATE/logs/iter10_pre_review_walkthrough_tests.txt)
+- `2026-11-27 13:51:04 KST` START iter10_review_sol (900.0s limit)
+- `2026-11-27 14:02:35 KST` [RESUMED after VM pause: wall +655.6s vs mono +11.5s]
+- `2026-11-27 14:22:01 KST` [RESUMED after VM pause: wall +989.8s vs mono +3.1s]
+- `2026-11-27 14:25:26 KST` [RESUMED after VM pause: wall +69.8s vs mono +69.8s]
+- `2026-11-27 14:43:44 KST` [RESUMED after VM pause: wall +1080.1s vs mono +12.4s]
+- `2026-11-27 15:05:52 KST` [RESUMED after VM pause: wall +1150.6s vs mono +3.0s]
+- `2026-11-27 15:07:58 KST` END iter10_review_sol ok (/workspace/kumgang/STATE/logs/iter10_review_sol.log)
+- `2026-11-27 15:07:58 KST` Per-row review kept VERIFIED for none; withheld none
+- `2026-11-27 15:07:58 KST` iter10 verdict: FAIL (review findings or invalid output)

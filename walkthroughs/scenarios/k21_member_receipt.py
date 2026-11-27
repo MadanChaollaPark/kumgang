@@ -4,6 +4,7 @@
 PAYER_CONFIRM = "납부자와 기부자가 다름을 확인했습니다"
 DONOR_ID_LABEL = "기부자 식별번호 (뒷자리 가림)"
 CAPTURE = "k21_two_copies.png"
+VOID_CAPTURE = "k21_voided.png"
 
 LABELS = (
     ("{family}", "가족사항", "heading"),
@@ -21,6 +22,7 @@ LABELS = (
     ("{print}", "개인 기부금영수증 · 보관용", "heading"),
     ("{print}", "인쇄", "button"),
     ("{history}", "{receipt_no}", "link"),
+    ("{core}", "인쇄", "button"),
     ("{core}", "취소 사유", None),
     ("{core}", "영수증 취소", "button"),
 )
@@ -102,17 +104,32 @@ def member_receipt_copies_and_correction(page, expect, screenshots, ctx):
     first_entry = page.get_by_role("row").filter(has=page.get_by_role("link", name=first_no, exact=True))
     expect(first_entry.get_by_role("cell", name=donor, exact=True)).to_be_visible()
     first_entry.get_by_role("link", name=first_no, exact=True).click()
-    page.get_by_label("취소 사유", exact=True).fill("가상 기부자 주소 정정")
+    print_button = page.get_by_role("button", name="인쇄", exact=True)
+    expect(print_button).to_be_enabled()
+    void_reason = "가상 기부자 주소 정정"
+    page.get_by_label("취소 사유", exact=True).fill(void_reason)
     page.once("dialog", lambda dialog: dialog.accept())
     page.get_by_role("button", name="영수증 취소", exact=True).click()
     expect(page.get_by_role("status")).to_have_text("기부금영수증을 취소했습니다.")
+    expect(print_button).to_be_disabled()
+    expect(page.get_by_role("article")).to_contain_text(first_no)
+    page.emulate_media(media="print")
+    expect(page.get_by_role("article", include_hidden=True)).to_be_hidden()
+    page.emulate_media(media="screen")
 
     page.goto(first_url.split("?")[0])
-    expect(page.get_by_role("button", name="인쇄", exact=True)).to_be_disabled()
+    expect(print_button).to_be_disabled()
     expect(page.locator(".void-watermark")).to_have_text(["취소", "취소"])
+    for copy in ("기부자용", "보관용"):
+        sheet = page.get_by_role("article", name=copy, exact=True)
+        expect(sheet).to_be_visible()
+        for value in (first_no, donor, address, "125,000원", void_reason):
+            expect(sheet).to_contain_text(value)
     page.emulate_media(media="print")
-    expect(page.get_by_role("article", name="기부자용", exact=True, include_hidden=True)).to_be_hidden()
+    for copy in ("기부자용", "보관용"):
+        expect(page.get_by_role("article", name=copy, exact=True, include_hidden=True)).to_be_hidden()
     page.emulate_media(media="screen")
+    page.screenshot(path=screenshots / VOID_CAPTURE, full_page=True)
     back.click()
     expect(first_entry.get_by_role("cell", name="취소", exact=True)).to_be_visible()
     back.click()
@@ -128,7 +145,6 @@ def member_receipt_copies_and_correction(page, expect, screenshots, ctx):
         for text in (f"{day[:4]}-0002", donor, corrected_address, "종교단체 기부금", "125,000원", "(직인)"):
             expect(sheet).to_contain_text(text)
     expect(page.get_by_role("article")).to_have_count(2)
-    print_button = page.get_by_role("button", name="인쇄", exact=True)
     expect(print_button).to_be_enabled()
     page.evaluate("window.print = () => { window.didPrint = true; }")
     print_button.click()
@@ -137,4 +153,4 @@ def member_receipt_copies_and_correction(page, expect, screenshots, ctx):
 
 
 SCENARIOS = (("K21. 가족 개인 영수증 발급·취소·재발급과 두 부 인쇄",
-              member_receipt_copies_and_correction, (CAPTURE,)),)
+              member_receipt_copies_and_correction, (CAPTURE, VOID_CAPTURE)),)

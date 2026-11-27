@@ -1052,6 +1052,9 @@ class Page:
             "/birthdays/letter", results + buttons(button("생일 편지 미리보기", class_="primary")),
             method="get", class_="stack-form"
         ) if entries else results)
+        start = params["start"] or ""
+        if re.fullmatch(r"(0[1-9]|1[0-2])-[0-3][0-9]", start):
+            body += buttons(domain_links("birthday_list", month=int(start[:2])))
         return self.content("생일관리", body, status=self.error_status())
 
     def birthday_letters(self):
@@ -1143,6 +1146,8 @@ class Page:
                 data_selection_form=True
             )
         body += panel(f"검색 결과 · {len(entries)}세대", results)
+        if group_id.isdigit():
+            body += buttons(domain_links("modum_group", modum=group_id))
         return self.content("모듬관리", body, status=self.error_status())
 
     def sms(self):
@@ -1227,18 +1232,41 @@ class Page:
                 result = svc.get_schedule(self.conn, saved)
                 self.record_update("schedule", saved, previous, result)
                 return self.redirect("/schedule", "schedule-saved", month=result["date"][:7])
-        controls = (
-            field("날짜", input_box, "date", values.get("date"), type="date", required=True, autofocus=True)
-            + field("시간", input_box, "start_time", values.get("start_time"), type="time")
-            + field("구분", select_box, "category", svc.SCHEDULE_KINDS, values.get("category"))
-            + field("제목", input_box, "title", values.get("title"), required=True, maxlength=200, wide=True)
-            + field("메모", textarea, "content", values.get("content"), rows=4, maxlength=2000, wide=True)
-            + buttons(button("저장", class_="primary"))
-        )
-        body = form(path, controls, class_="form-grid")
+        plan = None
         if schedule_id is not None:
-            body += form(f"{path}/delete", button("일정삭제", class_="danger"), class_="footer-actions",
-                         data_confirm="이 일정을 삭제하시겠습니까?")
+            plan = self.conn.execute("""
+                SELECT p.spirit_id, s.household_id FROM schedule c
+                JOIN memorial_plan p ON p.id = c.memorial_plan_id JOIN spirit s ON s.id = p.spirit_id
+                WHERE c.id = ?
+            """, (schedule_id,)).fetchone()
+        if plan is not None:
+            # Round 10 contract: linked 49재 rows keep their plan-owned date, category and title.
+            saved = svc.get_schedule(self.conn, schedule_id)
+            plan_path = f'/chukwon/{plan["household_id"]}/spirit/{plan["spirit_id"]}/49jae'
+            controls = (
+                f'<p class="notice" role="note">{h(svc.MEMORIAL_SCHEDULE_LOCKED)}</p>'
+                + field("날짜", input_box, "date", saved["date"], type="date", readonly=True)
+                + field("시간", input_box, "start_time", values.get("start_time"), type="time", autofocus=True)
+                + field("구분", select_box, "category", ((saved["category"], saved["category"]),), saved["category"])
+                + field("제목", input_box, "title", saved["title"], readonly=True, maxlength=200, wide=True)
+                + field("메모", textarea, "content", values.get("content"), rows=4, maxlength=2000, wide=True)
+                + buttons(button("저장", class_="primary"))
+            )
+            body = form(path, controls, class_="form-grid")
+            body += buttons(link("49재 일정에서 정정·삭제", plan_path, class_="button"))
+        else:
+            controls = (
+                field("날짜", input_box, "date", values.get("date"), type="date", required=True, autofocus=True)
+                + field("시간", input_box, "start_time", values.get("start_time"), type="time")
+                + field("구분", select_box, "category", svc.SCHEDULE_KINDS, values.get("category"))
+                + field("제목", input_box, "title", values.get("title"), required=True, maxlength=200, wide=True)
+                + field("메모", textarea, "content", values.get("content"), rows=4, maxlength=2000, wide=True)
+                + buttons(button("저장", class_="primary"))
+            )
+            body = form(path, controls, class_="form-grid")
+            if schedule_id is not None:
+                body += form(f"{path}/delete", button("일정삭제", class_="danger"), class_="footer-actions",
+                             data_confirm="이 일정을 삭제하시겠습니까?")
         title = "일정수정" if schedule_id is not None else "일정추가"
         return self.content(title, panel("일정 정보", body), back=url("/schedule", month=month),
                             status=self.error_status())
@@ -1263,7 +1291,8 @@ class Page:
              h(f'{row["start_on"]} ~ {row["end_on"]}'), h(row["intake_type"]), h(row["fee_type"]),
              h(money(row["amount"])), h(f'{row["lamp_count"]}칸' if row["lamp_count"] else "—"),
              h(f'{row["member_count"]}명'),
-             link("접수", url("/intake", event=row["id"]), class_="button quiet"))
+             link("접수", url("/intake", event=row["id"]), class_="button quiet")
+             + domain_links("event", subject=row["name"], event=row["id"]))
             for row in rows
         ]
         if year and str(year).isdigit():
