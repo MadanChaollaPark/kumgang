@@ -519,3 +519,57 @@
 - `2026-11-27 15:07:58 KST` END iter10_review_sol ok (/workspace/kumgang/STATE/logs/iter10_review_sol.log)
 - `2026-11-27 15:07:58 KST` Per-row review kept VERIFIED for none; withheld none
 - `2026-11-27 15:07:58 KST` iter10 verdict: FAIL (review findings or invalid output)
+- `2026-11-27 15:08:04 KST` push rc=0 v10-round10 attempt 1 To https://github.com/MadanChaollaPark/kumgang.git
+   97febe9..ad75033  main -> main
+ * [new tag]         v10-round10 -> v10-round10
+- `2026-11-27 15:08:04 KST` iter10 timing round_s=7229.0 plan_s=2895.0 build_s=1840.4 integrate_s=1719.3 review_s=768.5 publish_s=5.6 VERIFIED=0 IN-PROGRESS=24 TODO=2 DEFERRED=0
+- `2026-11-27 17:49:32 KST` === iter11 === kumgang round 11 (next-run round 4). At round entry 80.0 box-running minutes remained. Finish this round even if the cutoff passes. PACKAGE_MODE. Prioritize the benchmark, clean-install checks and kumgang-deliverables.zip. Keep pilot scope fixed. Review: dual audit.
+- `2026-11-27 17:49:32 KST` START iter11_plan (1800.0s limit)
+- `2026-11-27 18:10:14 KST` [RESUMED after VM pause: wall +1158.5s vs mono +11.5s]
+- `2026-11-27 18:10:29 KST` END iter11_plan failed (/workspace/kumgang/STATE/logs/iter11_plan.log)
+- `2026-11-27 18:10:30 KST` RETRY iter11_plan after failed (1/2)
+- `2026-11-27 18:10:30 KST` START iter11_plan_retry1 (1695.6s limit)
+- `2026-11-27 18:27:57 KST` [RESUMED after VM pause: wall +878.7s vs mono +3.0s]
+- `2026-11-27 18:44:18 KST` [RESUMED after VM pause: wall +814.8s vs mono +3.3s]
+- `2026-11-27 18:46:33 KST` END iter11_plan_retry1 ok (/workspace/kumgang/STATE/logs/iter11_plan_retry1.log)
+- `2026-11-27 19:07:54 KST` [RESUMED after VM pause: wall +1256.5s vs mono +12.3s]
+- `2026-11-27 19:10:42 KST` iter11_contract_smoke driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter11_contract_smoke_unit_api_tests.txt); walkthrough exit=1 (/workspace/kumgang/STATE/logs/iter11_contract_smoke_walkthrough_tests.txt)
+- `2026-11-27 19:10:42 KST` iter11_contract_smoke only the walkthrough failed; retrying both test steps once
+- `2026-11-27 19:23:10 KST` [RESUMED after VM pause: wall +726.6s vs mono +3.0s]
+- `2026-11-27 19:26:51 KST` [RESUMED after VM pause: wall +95.1s vs mono +95.1s]
+- `2026-11-27 19:47:51 KST` [RESUMED after VM pause: wall +1242.1s vs mono +11.9s]
+- `2026-11-27 19:48:06 KST` iter11_contract_smoke_walkthrough_retry driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter11_contract_smoke_walkthrough_retry_unit_api_tests.txt); walkthrough exit=0 (/workspace/kumgang/STATE/logs/iter11_contract_smoke_walkthrough_retry_walkthrough_tests.txt)
+- `2026-11-27 19:48:07 KST` START iter11_build (2700.0s limit)
+- `2026-11-27 20:02:37 KST` [RESUMED after VM pause: wall +683.6s vs mono +3.1s]
+- `2026-11-27 20:23:06 KST` [RESUMED after VM pause: wall +1040.3s vs mono +3.0s]
+- `2026-11-27 20:26:23 KST` [RESUMED after VM pause: wall +61.9s vs mono +61.9s]
+- `2026-11-27 20:48:27 KST` [RESUMED after VM pause: wall +1267.0s vs mono +3.1s]
+- `2026-11-27 20:52:13 KST` [RESUMED after VM pause: wall +109.4s vs mono +109.4s]
+- `2026-11-27 21:10:33 KST` [RESUMED after VM pause: wall +1055.3s vs mono +3.2s]
+- `2026-11-27 21:14:28 KST` [RESUMED after VM pause: wall +91.1s vs mono +91.1s]
+- `2026-11-27 21:24:28 KST` [RESUMED after VM pause: wall +565.0s vs mono +3.1s]
+- `2026-11-27 21:27:02 KST` [RESUMED after VM pause: wall +34.0s vs mono +34.0s]
+- `2026-11-27 21:43:00 KST` [RESUMED after VM pause: wall +935.8s vs mono +13.4s]
+- `2026-11-27 21:46:08 KST` [RESUMED after VM pause: wall +68.4s vs mono +68.4s]
+- `2026-11-27 22:06:10 KST` [RESUMED after VM pause: wall +1186.3s vs mono +15.1s]
+- `2026-11-27 22:10:07 KST` [RESUMED after VM pause: wall +93.6s vs mono +93.6s]
+- `2026-11-27 22:21:26 KST` [RESUMED after VM pause: wall +654.3s vs mono +14.5s]
+- `2026-11-27 22:22:08 KST` END iter11_build ok (/workspace/kumgang/STATE/logs/iter11_build.log)
+- `2026-11-27 22:47:04 KST` [RESUMED after VM pause: wall +1373.8s vs mono +3.4s]
+- `2026-11-27 22:48:16 KST` iter11_pre_review driver tests: unit_api exit=0 (/workspace/kumgang/STATE/logs/iter11_pre_review_unit_api_tests.txt); walkthrough exit=0 (/workspace/kumgang/STATE/logs/iter11_pre_review_walkthrough_tests.txt)
+- `2026-11-27 22:48:17 KST` START iter11_review_opus (2100.0s limit)
+- `2026-11-27 22:48:17 KST` START iter11_review_sol (2100.0s limit)
+- `2026-11-27 22:49:59 KST` [RESUMED after VM pause: wall +51.0s vs mono +51.0s]
+- `2026-11-27 22:49:59 KST` [RESUMED after VM pause: wall +51.0s vs mono +51.0s]
+- `2026-11-27 23:04:24 KST` [RESUMED after VM pause: wall +845.6s vs mono +12.6s]
+- `2026-11-27 23:04:23 KST` [RESUMED after VM pause: wall +845.6s vs mono +12.7s]
+- `2026-11-27 23:09:45 KST` [RESUMED after VM pause: wall +182.9s vs mono +182.9s]
+- `2026-11-27 23:09:45 KST` [RESUMED after VM pause: wall +182.9s vs mono +182.9s]
+- `2026-11-27 23:28:15 KST` [RESUMED after VM pause: wall +1073.9s vs mono +14.9s]
+- `2026-11-27 23:28:18 KST` [RESUMED after VM pause: wall +1062.1s vs mono +3.1s]
+- `2026-11-27 23:28:48 KST` END iter11_review_opus ok (/workspace/kumgang/STATE/logs/iter11_review_opus.log)
+- `2026-11-27 23:31:04 KST` [RESUMED after VM pause: wall +49.2s vs mono +49.2s]
+- `2026-11-27 23:49:52 KST` [RESUMED after VM pause: wall +1098.1s vs mono +3.2s]
+- `2026-11-27 23:51:40 KST` END iter11_review_sol ok (/workspace/kumgang/STATE/logs/iter11_review_sol.log)
+- `2026-11-27 23:51:40 KST` Per-row review kept VERIFIED for K26; withheld K18, K21
+- `2026-11-27 23:51:40 KST` iter11 verdict: FAIL (review findings or invalid output)

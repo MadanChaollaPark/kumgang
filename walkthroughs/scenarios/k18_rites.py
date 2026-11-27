@@ -27,6 +27,8 @@ LABELS = (
 
 def living_rites_journey(page, expect, screenshots, ctx):
     head, patron = "가상서연등", "가상하늘등"
+    corrected_patron = "가상솔빛등"
+    inscription = "가상 연꽃 발원 문구"
 
     def label(name):
         return page.get_by_label(name, exact=True)
@@ -43,6 +45,11 @@ def living_rites_journey(page, expect, screenshots, ctx):
     role("link", "가족입력").click()
     label("성명").fill(patron)
     label("관계").fill("배우자")
+    role("button", "저장").click()
+    expect(page.get_by_role("status")).to_have_text("가족 정보를 저장했습니다.")
+    role("link", "가족입력").click()
+    label("성명").fill(corrected_patron)
+    label("관계").fill("자녀")
     role("button", "저장").click()
     expect(page.get_by_role("status")).to_have_text("가족 정보를 저장했습니다.")
 
@@ -111,7 +118,7 @@ def living_rites_journey(page, expect, screenshots, ctx):
         editing = editing_context.new_page()
         editing.goto(rite_path)
         editing.get_by_label("의식 일", exact=True).fill("13")
-        editing.get_by_label("위패 문구", exact=True).fill(patron + " 님 생전예수재")
+        editing.get_by_label("위패 문구", exact=True).fill(inscription)
         editing.get_by_role("button", name="저장", exact=True).click()
         expect(editing.get_by_role("status")).to_have_text("생전예수재·위패 자료를 저장했습니다.")
         assert urlsplit(editing.url).path == rite_path
@@ -124,10 +131,18 @@ def living_rites_journey(page, expect, screenshots, ctx):
     expect(page.get_by_role("alert")).to_contain_text("현재 기록을 다시 확인해 주세요.")
     expect(page.locator(".record-line")).to_contain_text("음력 윤달 2025년 6월 13일")
     expect(page.locator(".record-line")).to_contain_text("접수")
+    expect(label("위패 문구")).to_have_value(inscription)
+    member.select_option(label=corrected_patron + " · 자녀")
+    role("button", "저장").click()
+    expect(page.get_by_role("status")).to_have_text("생전예수재·위패 자료를 저장했습니다.")
+    expect(page.locator(".record-line")).to_contain_text(corrected_patron)
+    expect(label("위패 문구")).to_have_value(inscription)
+    page.screenshot(path=screenshots / "k18_custom_kept.png", full_page=True)
     role("link", "인쇄 미리보기").click()
     expect(role("heading", "생전예수재 미리보기")).to_be_visible()
     expect(paper).to_contain_text("음력 윤달 2025년 6월 13일")
-    expect(paper).to_contain_text(patron + " 님 생전예수재")
+    expect(paper).to_contain_text(corrected_patron)
+    expect(paper).to_contain_text(inscription)
     expect(paper).to_contain_text("(직인)")
     expect(paper).not_to_contain_text("가상 종무실 보관 메모")
     expect(role("button", "인쇄")).to_be_enabled()
@@ -146,8 +161,8 @@ def living_rites_journey(page, expect, screenshots, ctx):
     expect(menu_entry).to_have_attribute("aria-current", "page")
     expect(role("heading", "기록 목록")).to_be_visible()
     expect(role("link", head)).to_have_attribute("href", tablet_path)
-    expect(role("link", patron)).to_have_attribute("href", rite_path)
-    expect(page.get_by_role("row").filter(has_text=patron)).to_contain_text("음력 윤달 2025년 6월 13일")
+    expect(role("link", corrected_patron)).to_have_attribute("href", rite_path)
+    expect(page.get_by_role("row").filter(has_text=corrected_patron)).to_contain_text("음력 윤달 2025년 6월 13일")
     expect(page.get_by_role("row").filter(has_text=head)).to_contain_text("양력 2026년 7월 12일")
     expect(role("cell", "접수")).to_have_count(2)
     page.screenshot(path=screenshots / "k18_rite_list.png", full_page=True)
@@ -159,7 +174,7 @@ def living_rites_journey(page, expect, screenshots, ctx):
     label("연도").fill("2025")
     role("button", "검색").click()
     expect(role("link", head)).to_have_count(0)
-    role("link", patron).click()
+    role("link", corrected_patron).click()
     page.once("dialog", lambda dialog: dialog.dismiss())
     role("button", "기록 취소").click()
     expect(page.locator(".record-line")).to_contain_text("접수")
@@ -170,7 +185,7 @@ def living_rites_journey(page, expect, screenshots, ctx):
     expect(label("의식 일")).not_to_be_editable()
     role("link", "인쇄 미리보기").click()
     expect(paper).to_contain_text("취소")
-    expect(paper).not_to_contain_text(patron)
+    expect(paper).not_to_contain_text(corrected_patron)
     expect(role("button", "인쇄")).to_be_disabled()
     page.emulate_media(media="print")
     expect(paper).to_be_hidden()
@@ -179,13 +194,13 @@ def living_rites_journey(page, expect, screenshots, ctx):
     page.keyboard.press("Alt+y")
     expect(page).to_have_url(ctx.base_url + "/rites")
     expect(role("link", head)).to_have_attribute("href", tablet_path)
-    expect(role("link", patron)).to_have_count(0)
+    expect(role("link", corrected_patron)).to_have_count(0)
     label("상태").select_option("취소")
     role("button", "검색").click()
     expect(role("link", head)).to_have_count(0)
-    expect(role("link", patron)).to_have_attribute("href", rite_path)
-    expect(role("link", patron + " 생전예수재 미리보기")).to_have_count(0)
-    role("link", patron).click()
+    expect(role("link", corrected_patron)).to_have_attribute("href", rite_path)
+    expect(role("link", corrected_patron + " 생전예수재 미리보기")).to_have_count(0)
+    role("link", corrected_patron).click()
     review = page.locator('input[name="review_token"]').input_value()
 
     role("button", "로그아웃").click()
@@ -199,16 +214,16 @@ def living_rites_journey(page, expect, screenshots, ctx):
     page.goto(rite_path)
     page.once("dialog", lambda dialog: dialog.dismiss())
     role("button", "기록 삭제").click()
-    expect(page.locator(".record-line")).to_contain_text(patron)
+    expect(page.locator(".record-line")).to_contain_text(corrected_patron)
     page.once("dialog", lambda dialog: dialog.accept())
     role("button", "기록 삭제").click()
     expect(page.get_by_role("status")).to_have_text("생전예수재·위패 자료를 삭제했습니다.")
-    expect(role("link", patron)).to_have_count(0)
+    expect(role("link", corrected_patron)).to_have_count(0)
     expect(role("link", head)).to_have_attribute("href", tablet_path)
     assert page.request.get(rite_path + "/print").status == 404
 
     page.goto("/admin/audit?action=rites.editor")
-    expect(role("cell", "rites.editor")).to_have_count(4)
+    expect(role("cell", "rites.editor")).to_have_count(5)
     expect(page.get_by_role("status")).to_have_text("감사 기록 연결이 정상입니다.")
     page.goto("/admin/audit?action=rites.remove")
     expect(role("cell", "rites.remove")).to_have_count(1)
@@ -216,4 +231,4 @@ def living_rites_journey(page, expect, screenshots, ctx):
 
 
 SCENARIOS = (("K18. 생전예수재·생전위패 접수·정정·인쇄", living_rites_journey,
-              ("k18_rite_print.png", "k18_rite_list.png")),)
+              ("k18_rite_print.png", "k18_rite_list.png", "k18_custom_kept.png")),)

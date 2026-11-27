@@ -7,6 +7,7 @@ import json
 import re
 import unittest
 from unittest.mock import patch
+from urllib.parse import urlencode
 
 from test_round3 import FormHTML
 from test_web import WebFixture, auth, db, svc
@@ -19,9 +20,9 @@ class MessagingHTTP(WebFixture):
     def connection(self):
         return closing(db.connect(self.db_path))
 
-    def make_household(self, name, mobile="010-0000-7201", consent=True):
+    def make_household(self, name, mobile="010-0000-7201", consent=True, kind="신도"):
         with self.connection() as conn:
-            household = svc.create_household(conn, name, mobile=mobile, sms_ok=consent)
+            household = svc.create_household(conn, name, mobile=mobile, sms_ok=consent, kind=kind)
             return household, svc.get_household(conn, household)["head_member_id"]
 
     def make_event(self):
@@ -62,8 +63,8 @@ class MessagingHTTP(WebFixture):
             group = conn.execute("INSERT INTO modum (name) VALUES ('가상 문자 모듬')").lastrowid
             svc.set_modum_members(conn, group, [modum], "add")
         for origin, action, target, heading, recipient_id, recipient_name in (
-            ("/birthdays?start=03-01&end=03-31", "이 달 생일자 문자 준비", "/messages?source=birthday&month=3",
-             "생일 · 3월", birthday_member, "가상생일수신"),
+            ("/birthdays?start=03-01&end=03-31", "이 달 생일자 문자 준비", "/messages?source=birthday&month=3&start=03-01&end=03-31",
+             "생일 · 생일관리 검색 결과", birthday_member, "가상생일수신"),
             (f"/modum?modum={group}", "이 모듬 문자 준비", f"/messages?source=modum&modum={group}",
              "모듬 · 가상 문자 모듬", modum, "가상모듬수신"),
             ("/events?year=2026", "행사 문자 준비", f"/messages?source=event&event={event}",
@@ -82,6 +83,58 @@ class MessagingHTTP(WebFixture):
                 self.assertIn("수신자와 본문 검토", compose.elements["button"])
         with self.connection() as conn:
             self.assertEqual(svc.sms_outbox(conn), [])
+
+    def test_k25_birthday_handoff_keeps_reviewed_filters(self):
+        fixtures = (
+            ("가상양력신도", "신도", "양", 5, 5, 46),
+            ("가상음력비신도", "비신도", "음", 5, 25, 46),
+            ("가상양력비신도", "비신도", "양", 5, 5, 46),
+            ("가상양력범위밖", "신도", "양", 5, 25, 46),
+            ("가상양력나이밖", "신도", "양", 5, 5, 30),
+            ("가상다음달생일", "신도", "양", 6, 4, 46),
+        )
+        member_ids = {}
+        for name, kind, calendar, month, day, age in fixtures:
+            household, member = self.make_household(name, kind=kind)
+            member_ids[name] = member
+            with self.connection() as conn:
+                svc.save_member(conn, household, member, calendar=calendar, birth_y=db.today().year - age + 1,
+                                birth_m=month, birth_d=day)
+        filters = {"start": "05-01", "end": "05-07", "min_age": "45", "max_age": "50", "kind": "신도"}
+        source = {"source": "birthday", "month": 5}
+        url = "/messages?" + urlencode({**source, **filters})
+        origin = self.get("/birthdays?" + urlencode(filters), "검색 결과 · 1명")
+        self.assertIn(url, unescape(origin))
+        included = "가상양력신도"
+        next_month = "가상다음달생일"
+        expected_ids = [str(member_ids[included])]
+        compose = FormHTML(self.get(url, "생일관리 검색 결과"))
+        self.assertEqual([field["value"] for field in compose.controls if field.get("name") == "household_ids"],
+                         expected_ids)
+        for name in member_ids.keys() - {included}:
+            self.assertNotIn(name, compose.elements["cell"])
+        monthly = self.get("/messages?" + urlencode(source), "생일 · 5월")
+        self.assertIn("가상음력비신도 선택", monthly)
+        self.assertNotIn(next_month, monthly)
+        spanning = self.get("/messages?" + urlencode({**source, **filters, "end": "06-05"}), "생일관리 검색 결과")
+        self.assertIn(next_month, spanning)
+        self.assertIn(f"{db.today().year}-06-04", spanning)
+
+        payload, review = self.review(**source, **filters, household_ids=expected_ids)
+        self.assertIn("양력 시작 월일 05-01 · 양력 끝 월일 05-07 · 최소 나이 45 · 최대 나이 50 · 신도 구분 신도",
+                      review)
+        for key, value in filters.items():
+            self.assertIn(f'name="{key}" value="{value}"', review)
+        status, _, edit = self.request("/messages", {**payload, "stage": "edit"})
+        self.assertEqual(status, 200)
+        recipient, = [field for field in FormHTML(edit).controls if field.get("name") == "household_ids"]
+        self.assertEqual(recipient["value"], expected_ids[0])
+        self.assertIn("checked", recipient)
+        self.assertEqual(self.request("/messages", {**payload, "end": "05-08"})[0], 409)
+        self.assertEqual(self.request("/messages", {**payload, "end": "invalid"})[0], 409)
+        self.submit("/messages", payload, "message-archived")
+        _, recipients = self.one_archive()
+        self.assertEqual([person["name"] for person in recipients], [included])
 
     def test_k25_stale_archive_confirmation_rejected_after_recipient_change(self):
         event = self.make_event()

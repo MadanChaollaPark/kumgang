@@ -1,6 +1,6 @@
 """K25 문자 발송 준비와 로컬 보관 기록."""
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field as dataclass_field
 from datetime import date, timedelta
 from hashlib import sha256
 from hmac import compare_digest
@@ -21,6 +21,10 @@ SOURCES = {
     "event": ("행사", "event"),
     "birthday": ("생일", "month"),
     "expiry": ("기간 만료", "days"),
+}
+BIRTHDAY_FILTERS = {
+    "start": "양력 시작 월일", "end": "양력 끝 월일", "min_age": "최소 나이",
+    "max_age": "최대 나이", "kind": "신도 구분",
 }
 PLACEHOLDERS = ("이름", "행사", "날짜")
 TOKEN = re.compile(r"\{([^{}]+)\}|([{}])")
@@ -51,6 +55,7 @@ class Audience:
     value: int
     label: str
     recipients: list
+    filters: dict[str, str] = dataclass_field(default_factory=dict)
 
 
 def phone_parts(value, pattern):
@@ -93,7 +98,7 @@ def expiry_entries(conn, start, end):
     """, (start, end)).fetchall()
 
 
-def audience_for(conn, source, value):
+def audience_for(conn, source, value, filters=None):
     today = db.today()
     day = today.isoformat()
     title, _ = SOURCES[source]
@@ -104,9 +109,11 @@ def audience_for(conn, source, value):
 
     households = {row["id"]: row for row in svc.search_households(conn)}
     if source == "birthday":
+        filters = filters or {}
         people = []
-        for member in svc.birthdays(conn):
-            if member["birth_m"] != value:
+        for member in svc.birthdays(conn, **filters):
+            month = member["birth_m"]
+            if not filters and month != value:
                 continue
             household = households.get(member["household_id"])
             if household is None:
@@ -114,17 +121,18 @@ def audience_for(conn, source, value):
             mobile = member["mobile"]
             if member["id"] == household["head_member_id"]:
                 mobile = mobile or household["mobile"]
-            month_day = f'{value:02d}-{member["birth_d"]:02d}'
+            month_day = f'{month:02d}-{member["birth_d"]:02d}'
             birthday = month_day
             if member["calendar"] == "양":
                 try:
-                    birthday = date(today.year, value, member["birth_d"]).isoformat()
+                    birthday = date(today.year, month, member["birth_d"]).isoformat()
                 except ValueError:
                     pass
             else:
                 birthday = f"음력 {month_day}"
             people.append(recipient(household, member["name"], mobile, birthday, key=member["id"]))
-        return Audience(source, value, f"{title} · {value}월", people)
+        label = f"{title} · 생일관리 검색 결과" if filters else f"{title} · {value}월"
+        return Audience(source, value, label, people, filters)
 
     if source == "expiry":
         end = (today + timedelta(days=value)).isoformat()
@@ -203,7 +211,7 @@ def source_navigation(source):
 
 def audience_fields(audience, batch):
     return (hidden("source", audience.source) + hidden(SOURCES[audience.source][1], audience.value)
-            + hidden("batch", batch))
+            + hidden("batch", batch) + "".join(hidden(key, value) for key, value in audience.filters.items()))
 
 
 def batch_navigation(audience, batch, total):
@@ -214,7 +222,7 @@ def batch_navigation(audience, batch, total):
         if 1 <= number <= total:
             adjacent.append(link(label, url(
                 "/messages", source=audience.source, batch=number,
-                **{SOURCES[audience.source][1]: audience.value},
+                **{SOURCES[audience.source][1]: audience.value, **audience.filters},
             ), class_="button quiet"))
     return f'<p class="hint">대상 묶음 {batch} / {total} · 묶음마다 검토하고 보관합니다.</p>{buttons(*adjacent)}'
 
@@ -291,9 +299,10 @@ def draft_fields(page, draft):
 
 
 def draft_panel(page, audience, people, batch, total, draft, selected):
+    scope = audience_filter_summary(audience) + batch_navigation(audience, batch, total)
     if not any(not person.exclusions for person in people):
-        return panel(audience.label, batch_navigation(audience, batch, total) + recipient_table(people, selected))
-    return panel(audience.label, batch_navigation(audience, batch, total) + form(
+        return panel(audience.label, scope + recipient_table(people, selected))
+    return panel(audience.label, scope + form(
         "/messages", audience_fields(audience, batch)
         + hidden("stage", "review") + recipient_table(people, selected)
         + '<div class="form-grid footer-actions">' + draft_fields(page, draft)
@@ -331,10 +340,13 @@ def prepare(page, audience, people, draft, selected):
 
 
 def review_signature(page, audience, people, batch, selected, prepared, nonce):
-    return db.signed_review(page.conn, "messaging.compose", [
+    revision = [
         page.user["id"], page.session_token, nonce, audience.source, audience.value, audience.label,
         batch, sorted(selected), [asdict(person) for person in people], prepared,
-    ])
+    ]
+    if audience.source == "birthday":
+        revision.append(audience.filters)
+    return db.signed_review(page.conn, "messaging.compose", revision)
 
 
 def carry_draft(audience, batch, draft, selected):
@@ -355,6 +367,13 @@ def preview_records(records):
     ])
 
 
+def audience_filter_summary(audience):
+    if not audience.filters:
+        return ""
+    summary = " · ".join(f"{BIRTHDAY_FILTERS[key]} {value}" for key, value in audience.filters.items())
+    return f'<p class="hint">{h(summary)}</p>'
+
+
 def review_panel(audience, people, batch, draft, selected, prepared, nonce, signature):
     excluded = [(h(person.name), h(" · ".join(person.exclusions))) for person in people if person.exclusions]
     omitted = sum(not person.exclusions and person.key not in selected for person in people)
@@ -364,7 +383,8 @@ def review_panel(audience, people, batch, draft, selected, prepared, nonce, sign
     source_label = f'<p class="record-line">출처 <strong>{h(audience.label)}</strong></p>'
     draft_data = carry_draft(audience, batch, draft, selected)
     return (
-        panel("수신자 검토", source_label + metrics(info) + preview_records(prepared["records"]))
+        panel("수신자 검토", source_label + audience_filter_summary(audience) + metrics(info)
+              + preview_records(prepared["records"]))
         + panel("자동 제외", table(("이름", "제외 사유"), excluded, "자동 제외 대상이 없습니다."))
         + buttons(
             form("/messages", draft_data + hidden("stage", "edit") + button("선택·본문 수정", class_="secondary")),
@@ -434,9 +454,10 @@ def compose(page):
     nonce, signature = draft.get("review_id", ""), draft.get("review_token", "")
     confirming = (archive_requested and re.fullmatch(r"[0-9a-f]{32}", nonce)
                   and REVIEW_TOKEN.fullmatch(signature))
+    filters = {key: draft[key] for key in BIRTHDAY_FILTERS if draft.get(key)} if source == "birthday" else {}
     try:
-        audience = audience_for(page.conn, source, value)
-    except svc.NotFound:
+        audience = audience_for(page.conn, source, value, filters)
+    except (svc.NotFound, svc.RuleError):
         if not confirming:
             raise
         page.error = ARCHIVE_REVIEW_CHANGED

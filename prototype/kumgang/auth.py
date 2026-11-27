@@ -280,7 +280,12 @@ def audit(conn, actor, action, entity, entity_id, detail):
 def import_change_digest(rows):
     """Round 10 contract: bind the full import detail set to its protected audit entry.
     rows are (entity, entity_id, fields_json) tuples; order does not matter."""
-    ordered = sorted((str(entity), int(entity_id), str(fields)) for entity, entity_id, fields in rows)
+    rows = list(rows)
+    # Round 11: exact values only. A stored ID changed to 1.5 or "x" must not normalize to a valid digest.
+    if any(type(entity_id) is not int or type(entity) is not str or type(fields) is not str
+           for entity, entity_id, fields in rows):
+        raise ValueError("import detail row has a malformed value")
+    ordered = sorted((entity, entity_id, fields) for entity, entity_id, fields in rows)
     return hashlib.sha256(canonical_json(ordered).encode()).hexdigest()
 
 
@@ -295,7 +300,10 @@ def verify_import_details(conn, audit_id, detail_json):
     if expected is None:
         # Entries written before Round 10 carry no digest; they keep the hash-chain check only.
         return True
-    return len(rows) == detail.get("change_count") and import_change_digest(rows) == expected
+    try:
+        return len(rows) == detail.get("change_count") and import_change_digest(rows) == expected
+    except ValueError:
+        return False
 
 
 def verify_audit_chain(conn):

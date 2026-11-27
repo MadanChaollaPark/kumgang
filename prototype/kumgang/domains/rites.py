@@ -90,10 +90,7 @@ def validated_fields(fields, household_id, prior, members, registrations):
     member_id = member["id"] if member is not None else None
     name = member["name"] if member is not None else prior["patron_name"]
     tablet = svc.clean(fields.get("tablet_text"), "위패 문구", limit=200)
-    if not tablet or (prior is not None and (
-        tablet == default_tablet(prior["kind"], prior["patron_name"])
-        or (member_id != prior["member_id"] and tablet == prior["tablet_text"])
-    )):
+    if not tablet or (prior is not None and tablet == default_tablet(prior["kind"], prior["patron_name"])):
         tablet = default_tablet(kind, name)
     return dict(household_id=household_id, member_id=member_id, registration_id=registration_id,
                 kind=kind, patron_name=name, calendar=calendar, leap_month=leap_month, rite_y=year,

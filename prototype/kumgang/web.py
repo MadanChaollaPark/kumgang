@@ -1054,7 +1054,10 @@ class Page:
         ) if entries else results)
         start = params["start"] or ""
         if re.fullmatch(r"(0[1-9]|1[0-2])-[0-3][0-9]", start):
-            body += buttons(domain_links("birthday_list", month=int(start[:2])))
+            carried = {name: params[name] for name in ("start", "end", "min_age", "max_age", "kind")
+                       if params.get(name) not in (None, "")}
+            filters = "&" + urlencode(carried) if carried else ""
+            body += buttons(domain_links("birthday_list", month=int(start[:2]), filters=filters))
         return self.content("생일관리", body, status=self.error_status())
 
     def birthday_letters(self):

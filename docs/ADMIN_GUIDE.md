@@ -1,5 +1,11 @@
 # 연화 사찰 사무실 관리자 안내
 
+## 배포판에서 검증한 시범 업무
+
+이 배포판에서 가상 자료의 저장과 정정, 출력까지 검증한 업무는 생전예수재·생전위패(K18), 가족 개인 기부금영수증 두 부(K21), 별세일 기준 49재 일정표(K26)입니다. 49재는 보관된 업체 자료에서 확인한 일정표 업무를 기준으로 검증했습니다. 영수증은 견본이며 현행 유형 코드와 승인 양식 및 직인 기준은 확인이 필요합니다. [업무 검증표](../PARITY_MATRIX.md)
+
+K01–K26은 전체 시범 목표입니다. 신수보기(K11), 동참금 연장·미수 정정(K17), 회계 계정과목 관리(K24), 연결된 행사 접수와 생전예수재·위패의 CSV/XLSX 검토·가져오기는 후속 작업으로 남아 있습니다. 문자(K25)는 축원·모듬·행사·생일·만료 대상의 텍스트를 로컬에 검토·보관할 수 있습니다. 전체신도검색과 특수 대상 연결, MMS 이미지 및 이후 작업에서의 수신자 선택 재사용은 남아 있습니다. 나머지 `IN-PROGRESS` 행의 미완료 사항도 업무 검증표에 있습니다. [업무 검증표](../PARITY_MATRIX.md)
+
 ## 설치와 시작
 
 1. Python 3.13이 있는 컴퓨터에서 배포 압축을 새 폴더에 풉니다. 그 폴더에서 `python3 prototype/run.py`를 실행합니다.
@@ -50,4 +56,4 @@ CLI에서는 `python3 prototype/run.py --db PATH --import MEMBERS.csv --actor ad
 
 - **감사 기록**에서 날짜와 작업 유형으로 조회하고 해시 연결 상태를 확인합니다. `import.commit`, `export.members`, `export.ledger`, `maintenance.restore`로 자료 이동을 찾을 수 있습니다.
 - 서버의 로컬 요청 기록에는 메서드·경로·상태 코드가 표시됩니다. 비밀번호 또는 검토 양식의 데이터는 터미널 로그에 붙여 넣지 않습니다.
-- `bash prototype/run_tests.sh`는 깨끗한 배포 폴더에서도 실행할 수 있습니다. `bash walkthroughs/run.sh`는 로컬 TCP와 Playwright Chromium이 준비된 컴퓨터에서 실행합니다.
+- `bash prototype/run_tests.sh`는 깨끗한 배포 폴더에서도 실행할 수 있습니다. `bash walkthroughs/run.sh`는 로컬 TCP와 Playwright Chromium이 준비된 컴퓨터에서 임시 가상 자료, 임시 브라우저 프로필과 자동 배정된 루프백 포트를 사용해 시나리오를 실행합니다. [브라우저 검증 결과](../walkthroughs/REPORT.md) · [가상 신도 10,000명 계측](BENCHMARK.md)

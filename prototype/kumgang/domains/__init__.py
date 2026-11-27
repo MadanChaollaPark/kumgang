@@ -106,7 +106,9 @@ LINKS = {
     "household": (("생전예수재·위패", "/rites/new?household={household}"),
                   ("이 축원 문자 준비", "/messages?household={household}")),
     # Round 10 contract: K25 operational-list handoffs from core list pages.
-    "birthday_list": (("이 달 생일자 문자 준비", "/messages?source=birthday&month={month}"),),
+    # Round 11: {filters} carries the reviewed 생일관리 search (start/end/min_age/max_age/kind), URL-encoded
+    # with a leading "&", so the K25 audience matches the list the operator saw.
+    "birthday_list": (("이 달 생일자 문자 준비", "/messages?source=birthday&month={month}{filters}"),),
     "modum_group": (("이 모듬 문자 준비", "/messages?source=modum&modum={modum}"),),
     "event": (("행사 문자 준비", "/messages?source=event&event={event}"),),
 }

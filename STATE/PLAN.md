@@ -1,91 +1,71 @@
-# STATE/PLAN.md — Round 10 (next-run round 3), contract-first
+# STATE/PLAN.md — Round 11 (next-run round 4), PACKAGE_MODE, contract-first
 
-Written 2026-11-27 KST by the planner (retry after the first plan attempt was cut off by a connection reset; its uncommitted contract edits were kept and finished here). Lanes: `STATE/logs/iter10_lanes.json` (8 lanes, disjoint paths). Target round: 105 minutes; each package is sized for 45 minutes.
+Written 2026-11-27 KST by the planner (retry after the first plan attempt ended on a connection reset; that attempt left no repository changes). Lanes: `STATE/logs/iter11_lanes.json` (1 lane). Target round: 105 minutes; the package is sized for 45 minutes. 80 box-running minutes remained at round entry, so this is the release round: finish it even past the cutoff.
 
-Inputs: `STATE/REVIEW.md` (iter09 FAIL, tests PASS, regressions FOUND, row gate withheld K26), `STATE/logs/iter09_review_sol.log`, `STATE/BUILD_REPORT.md`, `LOOP_LOG.md` (iter09: five lanes flagged on frozen packaging tests; VERIFIED=0 IN-PROGRESS=24 TODO=2), owner close-out focus 2026-11-26, saved patches in `/workspace/vendor-hunt/screenshot-fix/retries/` and `STATE/logs/iter09_*.patch`. Map K01–K26 and evidence are unchanged; new findings go to `docs/lanes/<lane>.md` as proposed appendix entries.
+Inputs: `STATE/REVIEW.md` (iter10 FAIL, tests PASS, regressions FOUND, row gate kept none and withheld none), `STATE/logs/iter10_review_sol.log`, `STATE/BUILD_REPORT.md` (no builder reports: every iter10 builder stopped on a Codex 401 token expiry; partial patches were tested), `LOOP_LOG.md` (iter10 integrated k26, foundation-import, k18, k21, k25 partials; k11, k17, k24 partials failed their own lane tests with 422 and were not integrated; VERIFIED=0 IN-PROGRESS=24 TODO=2), `PARITY_MATRIX.md`, owner close-out focus 2026-11-26. Map K01–K26 and existing evidence are unchanged; new findings go to `docs/lanes/pilot-release.md` as proposed appendix entries.
 
-Goal: close 7 pilot rows to VERIFIED: K11, K17, K18, K21, K24, K25, K26. FOUNDATION carries the remaining shared Must-fix work.
+## Scope decision
 
-## 1. Must-fix carried from iter09 (regressions first)
+The round brief caps this round at 1 lane and asks for one serial release package that puts the benchmark, clean install, guides and the archive first. The owner focus asks for 4 re-queued patch lanes plus K18/K21/K24/K25. Both cannot fit, so the lane cap and PACKAGE_MODE win. The single lane targets the 4 rows that are closest to done on main and need no frozen-contract change beyond what the planner made below: **K18, K21, K25, K26**. Pilot scope stays fixed.
 
-| # | Finding | Resolution | Evidence |
+Not in this round (stay IN-PROGRESS/TODO in the matrix, listed as deferred work in the guides):
+- K11, K17, K24: the iter10 partial patches (`STATE/logs/iter10_{k11-sinsu,k17-term,k24-accounting}.patch`) fail their own lane tests with 422 on `/chukwon/26/member/67`, `/intake/21/pay` and `/accounting/close`. The iter08 saved patches in `/workspace/vendor-hunt/screenshot-fix/retries/` remain the starting point for a later round.
+- FOUNDATION linked-rite CSV/XLSX import (Must-fix M3 below) needs `transfer.py` planning and commit work that does not fit in the 45-minute package next to the release steps.
+
+## 1. Must-fix carried from iter10 (regressions first)
+
+| # | Finding | Resolution this round | Evidence |
 |---|---|---|---|
-| M1 | REGRESSION: calendar editor dropped the `49재` category (print 422) and calendar delete left a 6-ceremony plan | FIXED in contract. `save_schedule` keeps plan-owned date/category/title, `delete_schedule` refuses linked rows, editor shows them read-only and links to the 49재 screen | `test_49jae_reconfirms_after_core_spirit_edit_or_schedule_removal`, `test_k26_stale_delete_confirmation_rejected_after_schedule_change`; lane k26 adds `test_k26_calendar_edit_keeps_49jae_category_and_print` and the UI capture |
-| M2 | Round 8 term copies kept after a pre-upgrade event move | FIXED in contract (one-time cleanup marker) | `test_round8_backfill_cleared_after_prior_event_move_and_later_explicit_terms_kept` |
-| M3 | Import detail rows beyond the 500-row summary not protected | FIXED in contract (`changes_sha256` checked by `verify_audit_chain`) | `test_import_detail_rows_beyond_summary_are_tamper_evident`; lane foundation-import adds the end-to-end test through `commit_import` |
-| M4 | K11/K17 placeholders; K18 list, K21 voided and K24 accounts captures missing; K25 list handoffs missing; CSV/XLSX round trip done through SQLite backup only | Lanes 3.1–3.8. K25 entry links added to the contract (`LINKS` birthday_list / modum_group / event) | per lane below |
-| M5 | iter09 lanes failed frozen packaging tests on stale RUN-block hashes | FIXED in contract (`sync_run_hashes` in `test_contracts.py`, `test_round6.py`) | `test_package_rejects_pass_count_below_scenario_count`, `test_package_requires_all_linked_screenshots` |
+| M1 | Import audit digest accepted entity ID `1` → `1.5`; a nonnumeric ID raised `ValueError` | FIXED in contract (`auth.import_change_digest` takes exact `int`/`str` values only; `verify_import_details` returns the damaged audit id on malformed rows) | `test_contracts.ImportAuditContractTests.test_import_audit_rejects_altered_or_malformed_detail_ids` |
+| M2 | K25 birthday handoff ignored the reviewed filters (May 1–7 solar 신도 search preselected a lunar-May 비신도) | Contract part FIXED: `LINKS["birthday_list"]` now carries `{filters}` (start/end/min_age/max_age/kind, URL-encoded) from `web.py` 생일관리. Lane fixes `messaging.audience_for` | lane test `test_k25_birthday_handoff_keeps_reviewed_filters` |
+| M3 | Linked-rite import: CSV/XLSX export with a leap-month rite linked to a cancelled registration; dry run omitted it and commit saved neither record | OPEN, deferred (see Scope decision). Keep FOUNDATION IN-PROGRESS | — |
+| M4 | K18 patron change replaced an explicit custom inscription with generated text | Lane (rites.py `_values`) | `test_k18_patron_change_keeps_custom_inscription` |
+| M5 | K11, K17, K24 placeholders and missing captures | OPEN, deferred (see Scope decision) | — |
 
-Withheld last round: K26 (only the shared calendar regression, M1). Re-claim it in lane k26-49jae.
+Withheld last round: none (no lane claimed VERIFIED because every builder stopped on the token error).
 
-## 2. Frozen contracts (do not edit in lanes)
+## 2. Frozen contracts (do not edit in the lane)
 
-Exactly the `frozen_contracts` list in `STATE/logs/iter10_lanes.json`: schema and migrations (`db.py`, `maintenance.py`, `seed.py`), auth/roles/audit (`auth.py`), routing, menus, shell and entry links (`web.py`, `services.py`, `domains/__init__.py`, `static/`, `run.py`), print interface (`page.print_document`), tests and walkthrough discovery (`run_tests.sh`, `test_contracts.py`, `test_round*.py`, `test_web.py`, `test_services.py`, `check_evidence.py`, `run.sh`, `run_walkthroughs.py`, `REPORT.md`, `output.log`), the 18 A–G screenshot files by exact path, `tools/`, `PARITY_MATRIX.md` and the release docs. Round 10 changes are listed in `docs/CONTRACTS.md` § Round 10.
+Exactly the `frozen_contracts` list in `STATE/logs/iter11_lanes.json`: schema and migrations (`db.py`, `maintenance.py`, `seed.py`), auth/roles/audit (`auth.py`), routing, menus, shell and entry links (`web.py`, `services.py`, `__init__.py`, `domains/__init__.py`, `static/`, `run.py`), print interface (`page.print_document`), test and walkthrough discovery (`run_tests.sh`, `test_contracts.py`, `test_round*.py`, `test_web.py`, `test_services.py`, `check_evidence.py`, `fixtures/`, `bench/`, `run.sh`, `run_walkthroughs.py`, `REPORT.md`, `output.log`), the 18 A–G screenshot files by exact path, `tools/`, `PARITY_MATRIX.md`, `README.md`, and the evidence docs (`WORKFLOW_GUIDE`, `EVIDENCE_INDEX`, `MIGRATION_NOTE`, `QUESTIONS_FOR_TEMPLE_ADMIN`, `CONTRACTS`, `docs/evidence/`). `docs/BENCHMARK.md`, `docs/ADMIN_GUIDE.md` and `docs/USER_GUIDE.md` move to the release lane this round.
 
-Planner baseline (after the contract edits): `nice -n 5 bash prototype/run_tests.sh` and `flock --close /workspace/vendor-hunt/next-run/run/browser.lock bash walkthroughs/run.sh`; results recorded in `STATE/CHECKLIST.md` § Round 10 planner baseline.
+Round 11 planner contract edits: `prototype/kumgang/auth.py` (M1), `prototype/kumgang/domains/__init__.py` and `prototype/kumgang/web.py` (M2 link), `prototype/tests/test_contracts.py` (M1 test), `docs/CONTRACTS.md` § Round 11, and the expected K25 birthday link in `prototype/tests/test_lane_k25_messaging.py` (lane-owned file, updated so the tree stays green).
 
-## 3. Lanes
+## 3. Lane `pilot-release` — K18, K21, K25, K26 + release (serial, 45 minutes)
 
-Common rules for every lane:
-- Edit only your `paths`. Fictional data only. No network clients; K25 writes only the local outbox.
-- Every confirm step signs the reviewed revision; a changed record after review must return 409 and write nothing (named stale-confirmation test).
-- Lookups, exports and certificates exclude removed/inactive members (named exclusion test) where the workflow has them.
-- Capture with `flock --close /workspace/vendor-hunt/next-run/run/browser.lock /workspace/venv/bin/python walkthroughs/run_walkthroughs.py --only <prefix> --out walkthroughs/screenshots`, open each PNG and confirm it shows the saved outcome, then commit your PNGs. Flat file names only.
-- Before handoff run: `cd prototype && PYTHONPATH=.:tests python3 -m unittest -v test_lane_<file>` and `test_contracts`, then the full `nice -n 5 bash prototype/run_tests.sh` (exit 0). Report commands, exit codes and PNG SHA-256 in `docs/lanes/<lane>.md` with the matrix proposal (ID, status, test, screenshot, open items). Do not edit PARITY_MATRIX.md.
+Rules: edit only the lane `paths`. Fictional data only. K25 writes only the local outbox; no network clients. Every confirm step signs the reviewed revision. Capture with `flock --close /workspace/vendor-hunt/next-run/run/browser.lock /workspace/venv/bin/python walkthroughs/run_walkthroughs.py --only <prefix> --out walkthroughs/screenshots`, open each PNG and confirm it shows the saved outcome, then keep the PNGs (flat file names). Do not edit PARITY_MATRIX.md; put the proposal in `docs/lanes/pilot-release.md`.
 
-### 3.1 k11-sinsu — K11 신수보기
-- Package: `git apply /workspace/vendor-hunt/screenshot-fix/retries/iter08_k11-sinsu.patch` (clean on this baseline). If it cannot pass inside lane paths, restore the lane paths and apply `STATE/logs/iter09_k11-sinsu.patch` (newer, also clean).
-- Saved outcome: a `sinsu_reading` row for a fictional member with prefilled birth data, zodiac, age and 삼재 years; printable reading.
-- Correction path: edit regenerates the reading; admin-only audited delete.
-- Named tests: `test_sinsu_prefills_stored_birth_data_and_asks_only_missing`, `test_sinsu_edit_regenerates_and_delete_is_admin_only_and_audited`, `test_k11_stale_reading_confirmation_rejected_after_member_birth_change`, `test_k11_member_lookup_excludes_removed_members` (add the last two if missing).
-- Scenario `K11. 신수보기 저장·정정·인쇄·삭제` (`--only k11`). Screenshot `walkthroughs/screenshots/k11_reading.png`.
+### 3.1 K18 생전예수재·생전위패 (10 min)
+- Saved outcome: rite row in the saved list with corrected patron and the custom 위패 문구 kept; printable preview.
+- Correction path: edit (patron reassignment, custom inscription) and audited delete from the list.
+- Change: in `domains/rites.py`, regenerate `tablet_text` only when the submitted value is blank or equals the previous generated default; a submitted custom value always wins.
+- Named tests (`cd prototype && PYTHONPATH=.:tests python3 -m unittest -v test_lane_k18_rites`): new `test_k18_patron_change_keeps_custom_inscription`, plus `test_k18_stale_rite_confirmation_rejected_after_household_change` (stale confirmation) and `test_k18_removed_member_excluded_from_rite_lookup_and_tablet` (exclusion); add either if missing.
+- Scenario `K18. 생전예수재·생전위패 접수·정정·인쇄` (`living_rites_journey`, `--only k18`): add a patron change with a custom inscription. Screenshots `walkthroughs/screenshots/k18_rite_list.png`, `walkthroughs/screenshots/k18_rite_print.png`, new `walkthroughs/screenshots/k18_custom_kept.png`.
 
-### 3.2 k17-term — K17 기간 연장·미수 정정
-- Package: `git apply /workspace/vendor-hunt/screenshot-fix/retries/iter08_k17-term.patch` (clean).
-- Saved outcome: linked renewal registration starting the day after the prior expiry with new dues and the transferred lamp slot; arrears 수정/0원/취소 history with reasons; ledger unchanged.
-- Correction path: arrears edit, zero and cancel with reason; cancel refused when payments exist.
-- Named tests: patch tests (`test_extend_term_from_prior_expiry_creates_new_dues`, `test_arrears_edit_zero_and_cancel_are_audited_and_keep_ledger`, `test_stale_browser_adjustment_rechecks_payment_and_history`, `test_term_writes_roll_back_when_audit_fails`) plus new `test_k17_stale_extension_review_rejected_after_registration_change` and `test_k17_cancelled_registration_excluded_from_renewal_and_expiry`. Original registrations must keep NULL terms (Round 9/10 term contract).
-- Scenario `K17. 동참금 기간 연장과 미수 수정·0원·취소` (`--only k17`). Screenshots `walkthroughs/screenshots/k17_extended.png`, `walkthroughs/screenshots/k17_adjusted.png`.
-
-### 3.3 k26-49jae — K26 49재 일정 (re-claim)
-- Package: the saved patch is already on main; confirm, do not re-apply. Verify the plan against the new calendar lock.
-- Saved outcome: memorial plan with 7 linked schedule rows (category `49재`) and printable 49재 일정표.
-- Correction path: re-plan from the 49재 screen after a death-date change; calendar edits limited to 시간/메모; deletion only from the 49재 screen with a reviewed revision.
-- Named tests: `test_k26_stale_plan_confirmation_rejected_after_death_date_change`, `test_k26_stale_delete_confirmation_rejected_after_schedule_change`, new `test_k26_calendar_edit_keeps_49jae_category_and_print`.
-- Scenario `K26. 49재 일정 확정·정정·인쇄·삭제` (function `memorial_plan_lifecycle`, `--only k26`): add a step that opens a linked row in 일정관리, saves a memo, sees the lock notice and the print page still lists 7 dates. Screenshots `walkthroughs/screenshots/k26_plan_print.png`, `walkthroughs/screenshots/k26_calendar_locked.png`.
-
-### 3.4 foundation-import — FOUNDATION (shared Must-fix)
-- Package: saved patch already on main. Add an end-to-end audit tamper test and a real file round trip.
-- Saved outcome: committed import with full detail rows bound to the protected audit entry; CSV and XLSX exports re-imported with no changes.
-- Correction path: dry run → reviewed confirmation → commit; stale confirmation rejected; failed commit rolls back all rows.
-- Named tests: `test_foundation_import_audit_detects_deleted_detail_row_beyond_summary` (600 rows via `commit_import`, delete row 550, `verify_audit_chain` returns the audit id), `test_foundation_csv_xlsx_round_trip_preserves_lunar_leap_and_status` (linked rite leap-month lunar dates and registration status, CSV and XLSX), `test_foundation_restore_checks_schema_before_replacing_data`, `test_foundation_stale_import_confirmation_rejected_after_file_or_row_change`, `test_foundation_export_excludes_removed_members`. Keep `change_count`/`changes_sha256` in the audit detail.
-- Scenarios `FOUNDATION. 가족 가져오기 건너뛰기·재검토·정정` plus a new round-trip scenario (`--only foundation`). Screenshots `walkthroughs/screenshots/foundation_skip_replay.png`, `walkthroughs/screenshots/foundation_roundtrip.png`.
-
-### 3.5 k18-rites — K18 생전예수재·생전위패
-- Saved outcome: rite registration listed in the saved list with corrected fields and printable preview.
-- Correction path: edit and audited delete from the list.
-- Named tests: existing lane tests plus `test_k18_stale_rite_confirmation_rejected_after_household_change`, `test_k18_removed_member_excluded_from_rite_lookup_and_tablet` (add if missing). Alt Y is wired in the shared script since Round 9; assert the menu entry in the scenario.
-- Scenario `K18. 생전예수재·생전위패 접수·정정·인쇄` (function `living_rites_journey`, `--only k18`). Screenshots `walkthroughs/screenshots/k18_rite_list.png`, `walkthroughs/screenshots/k18_rite_print.png`.
-
-### 3.6 k21-member-receipt — K21 개인 기부금영수증
-- Saved outcome: two-copy member receipt reissued after correction; voided receipt preview with print disabled.
-- Correction path: void and reissue; core history uses the same void state.
-- Named tests: `test_k21_stale_issue_review_rejected_after_member_change`, `test_k21_removed_member_excluded_from_receipt_lookup_and_certificate`, `test_k21_core_history_void_disables_print`, `test_member_receipt_void_and_reissue_through_core_history`.
-- Scenario `K21. 가족 개인 영수증 발급·취소·재발급과 두 부 인쇄` (function `member_receipt_copies_and_correction`, `--only k21`). Screenshots `walkthroughs/screenshots/k21_two_copies.png`, `walkthroughs/screenshots/k21_voided.png`.
-
-### 3.7 k24-accounting — K24 결산·계표·계정과목
-- Package: replace the 계정과목관리 placeholders at the end of `domains/accounting.py` (routes and roles are frozen: GET all roles, POST 관리자, audit action `accounting.account`, notice `account-renamed`).
-- Saved outcome: saved month/year close totals, printed 계표, renamed account visible in the schedule.
-- Correction path: admin reopen with reason and reclose; account rename audited.
-- Named tests: `test_month_close_requires_daily_closes_and_saves_totals`, `test_reopen_requires_reason_admin_and_reclose_updates`, `test_k24_account_rename_admin_only_audited_and_reflected_in_schedule`, `test_k24_stale_close_confirmation_rejected_after_ledger_change`, `test_k24_deleted_ledger_rows_excluded_from_close_and_prints`. Accounts used to post event payments stay reserved.
-- Scenario `K24. 기간 결산·다시 열기 및 회계 인쇄` (`--only k24`). Screenshots `walkthroughs/screenshots/k24_closed.png`, `walkthroughs/screenshots/k24_schedule.png`, `walkthroughs/screenshots/k24_accounts.png`.
-
-### 3.8 k25-messaging — K25 문자 준비 (local outbox only)
-- Package: make the Round 10 core links load the reviewed audience without retyping: `/messages?source=birthday&month=M` (생일관리), `source=modum&modum=ID` (모듬관리), `source=event&event=ID` (행사설정 row "행사 문자 준비").
-- Saved outcome: reviewed recipient list archived to the local outbox as 보관(미발송); nothing is sent.
+### 3.2 K25 문자 준비, local outbox only (10 min)
+- Saved outcome: reviewed recipient list archived as 보관(미발송); nothing is sent.
 - Correction path: exclude recipients and re-review; stale archive confirmation rejected.
-- Named tests: `test_k25_list_handoffs_load_birthday_modum_event_audiences`, `test_k25_stale_archive_confirmation_rejected_after_recipient_change`, `test_k25_removed_member_excluded_from_audience`, `test_domain_modules_have_no_network_clients` (contract).
-- Scenario `K25 · 문자 수신자 검토 및 로컬 보관` (function `local_archive_journey`, `--only k25`) starting from 행사설정. Screenshots `walkthroughs/screenshots/k25_handoff.png`, `walkthroughs/screenshots/k25_review.png`, `walkthroughs/screenshots/k25_archived.png`.
+- Change: `audience_for(conn, "birthday", …)` applies the carried `start`, `end`, `min_age`, `max_age`, `kind` through `svc.birthdays(conn, …)`; missing filters keep the month-only behaviour. Show the carried filters on the review page.
+- Named tests (`test_lane_k25_messaging`): new `test_k25_birthday_handoff_keeps_reviewed_filters` (fictional May 1–7 solar 신도 search excludes a consenting 비신도 with lunar May 25), `test_k25_list_handoffs_load_birthday_modum_event_audiences`, `test_k25_stale_archive_confirmation_rejected_after_recipient_change`, `test_k25_removed_member_excluded_from_audience`, contract `test_domain_modules_have_no_network_clients`.
+- Scenario `K25 · 문자 수신자 검토 및 로컬 보관` (`local_archive_journey`, `--only k25`). Screenshots `walkthroughs/screenshots/k25_handoff.png`, `walkthroughs/screenshots/k25_review.png`, `walkthroughs/screenshots/k25_archived.png`.
 
-## 4. Driver after integration
-Run `nice -n 5 bash prototype/run_tests.sh` and `bash walkthroughs/run.sh`; both must exit 0 with the RUN-block pass count equal to the discovered scenario count. Matrix updates come from the lane proposals only after those runs.
+### 3.3 K21 개인 기부금영수증 re-claim (5 min)
+- Saved outcome: two-copy member receipt reissued after correction; voided preview with print disabled.
+- Correction path: void and reissue through core history.
+- Named tests (`test_lane_k21_member_receipt`): `test_k21_stale_issue_review_rejected_after_member_change`, `test_k21_removed_member_excluded_from_receipt_lookup_and_certificate`, `test_k21_core_history_void_disables_print`, `test_member_receipt_void_and_reissue_through_core_history`.
+- Scenario `K21. 가족 개인 영수증 발급·취소·재발급과 두 부 인쇄` (`member_receipt_copies_and_correction`, `--only k21`). Screenshots `walkthroughs/screenshots/k21_two_copies.png`, `walkthroughs/screenshots/k21_voided.png`.
+
+### 3.4 K26 49재 일정 re-claim (5 min)
+- Saved outcome: memorial plan with 7 linked schedule rows (category `49재`) and printable 49재 일정표.
+- Correction path: re-plan after a death-date change; calendar edits limited to 시간/메모; delete only from the 49재 screen with a reviewed revision.
+- Named tests (`test_lane_k26_49jae`): `test_k26_stale_plan_confirmation_rejected_after_death_date_change`, `test_k26_stale_delete_confirmation_rejected_after_schedule_change`, `test_k26_calendar_edit_keeps_49jae_category_and_print`, `test_k26_spirit_and_household_delete_blocked_while_plan_exists`.
+- Scenario `K26. 49재 일정 확정·정정·인쇄·삭제` (`memorial_plan_lifecycle`, `--only k26`). Screenshots `walkthroughs/screenshots/k26_plan_print.png`, `walkthroughs/screenshots/k26_calendar_locked.png`.
+
+### 3.5 Release (15 min, after 3.1–3.4)
+1. Benchmark: `cd prototype && nice -n 10 python3 bench/bench.py --members 10000 --seed 20261122` (check `--help` for the exact entry); record environment, thresholds (search p95 ≤300 ms, intake p95 ≤300 ms, monthly report ≤1000 ms, XLSX export ≤5000 ms) and measured results in `docs/BENCHMARK.md`.
+2. Guides: `docs/ADMIN_GUIDE.md` and `docs/USER_GUIDE.md` state the shipped pilot scope (rows VERIFIED after this round) and the deferred work (K11, K17, K24, FOUNDATION linked-rite import, the remaining IN-PROGRESS rows).
+3. Suites: `nice -n 5 bash prototype/run_tests.sh` (exit 0) and `flock --close /workspace/vendor-hunt/next-run/run/browser.lock bash walkthroughs/run.sh` (exit 0, pass count equals the discovered scenario count).
+4. Archive and clean install: `bash tools/package.sh --output /tmp/<tmpdir>/candidate.zip` then `bash tools/check_release.sh /tmp/<tmpdir>/candidate.zip kumgang-deliverables.zip` (see the script header for its arguments); confirm the zip excludes vendor stills, `work/`, `sources/`, databases and backups. Remove temporary folders.
+5. Report in `docs/lanes/pilot-release.md`: commands, exit codes, benchmark numbers, PNG SHA-256, and matrix proposals (ID, status, test, screenshot, open items) for K18, K21, K25, K26 (VERIFIED only if their named tests and scenarios passed in this run).
+
+## 4. Driver after the build
+Run `nice -n 5 bash prototype/run_tests.sh` and `bash walkthroughs/run.sh`; both must exit 0. Matrix updates come from the lane proposal only after those runs. Known flake: `test_round6.RecoveryTests.test_restore_into_missing_destination_rejects_wrong_password` timed out once at the 10 s subprocess limit under CPU load during planning (frozen test; rerun once before treating it as a regression).

@@ -372,6 +372,29 @@ class ImportAuditContractTests(unittest.TestCase):
                          (audit_id,))
             self.assertEqual(auth.verify_audit_chain(conn), audit_id)
 
+    def test_import_audit_rejects_altered_or_malformed_detail_ids(self):
+        # Round 11 contract (iter10 Must-fix): 1 -> 1.5 must not normalize back to 1, and a
+        # nonnumeric ID must identify the damaged audit entry instead of raising.
+        with TemporaryDirectory() as folder, closing(db.connect(Path(folder) / "audit.db")) as conn:
+            db.init(conn)
+            rows = [("household", 1, "{}"), ("member", 2, "{}")]
+            with conn:
+                auth.audit(conn, None, "import.commit", "household", None, {
+                    "change_count": len(rows), "changes_sha256": auth.import_change_digest(rows)})
+                audit_id = conn.execute("SELECT MAX(id) FROM audit_log").fetchone()[0]
+                conn.executemany("INSERT INTO import_change (audit_id, entity, entity_id, fields_json) "
+                                 "VALUES (?, ?, ?, ?)", ((audit_id, *row) for row in rows))
+            self.assertIsNone(auth.verify_audit_chain(conn))
+            for damaged in (1.5, "가상"):
+                conn.execute("UPDATE import_change SET entity_id = ? WHERE audit_id = ? AND entity = 'household'",
+                             (damaged, audit_id))
+                self.assertEqual(auth.verify_audit_chain(conn), audit_id, damaged)
+            conn.execute("UPDATE import_change SET entity_id = 1 WHERE audit_id = ? AND entity = 'household'",
+                         (audit_id,))
+            self.assertIsNone(auth.verify_audit_chain(conn))
+            with self.assertRaises(ValueError):
+                auth.import_change_digest([("household", 1.0, "{}")])
+
 
 class RestoreContractTests(unittest.TestCase):
     def setUp(self):

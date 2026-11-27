@@ -1,6 +1,5 @@
 """가상 축원과 행사 자료를 사용해 문자 선택, 검토, 보관을 확인한다."""
 
-from calendar import monthrange
 from datetime import datetime, timedelta, timezone
 import re
 
@@ -28,9 +27,10 @@ LABELS = (
 )
 
 
-def add_household(page, expect, name, mobile="", consent=False):
+def add_household(page, expect, name, mobile="", consent=False, kind="신도"):
     page.goto("/chukwon/new")
     page.get_by_label("대주 성명", exact=True).fill(name)
+    page.get_by_label("신도 구분", exact=True).select_option(label=kind)
     page.get_by_label("휴대전화", exact=True).fill(mobile)
     page.get_by_label("문자 수신 동의", exact=True).set_checked(consent)
     page.get_by_role("button", name="저장", exact=True).click()
@@ -54,28 +54,44 @@ def local_archive_journey(page, expect, screenshots, ctx):
         (no_consent, "010-0000-7253", False),
         (no_number, "", True),
     ):
-        households[name] = add_household(page, expect, name, mobile, consent)
+        households[name] = add_household(page, expect, name, mobile, consent,
+                                         kind="비신도" if name == omitted else "신도")
 
     household, member_editor = households[selected]
     page.goto(household)
     page.get_by_role("link", name="이 축원 문자 준비", exact=True).click()
     expect(page.get_by_role("checkbox", name=f"{selected} 선택", exact=True)).to_be_checked()
 
-    page.goto(member_editor)
-    page.get_by_label("생년", exact=True).fill("1980")
-    page.get_by_label("생월", exact=True).fill(str(today.month))
-    page.get_by_label("생일", exact=True).fill("5")
-    page.get_by_role("button", name="저장", exact=True).click()
-    expect(page.get_by_role("status")).to_have_text("가족 정보를 저장했습니다.")
+    for editor, calendar, day in ((member_editor, "양", "5"), (households[omitted][1], "음", "25")):
+        page.goto(editor)
+        page.get_by_label("음양", exact=True).select_option(calendar)
+        page.get_by_label("생년", exact=True).fill(str(today.year - 45))
+        page.get_by_label("생월", exact=True).fill("5")
+        page.get_by_label("생일", exact=True).fill(day)
+        page.get_by_role("button", name="저장", exact=True).click()
+        expect(page.get_by_role("status")).to_have_text("가족 정보를 저장했습니다.")
     page.goto("/birthdays")
-    last_day = monthrange(today.year, today.month)[1]
-    page.get_by_label("양력 시작 월일", exact=True).fill(f"{today.month:02d}-01")
-    page.get_by_label("양력 끝 월일", exact=True).fill(f"{today.month:02d}-{last_day:02d}")
+    page.get_by_label("양력 시작 월일", exact=True).fill("05-01")
+    page.get_by_label("양력 끝 월일", exact=True).fill("05-07")
+    page.get_by_label("최소 나이", exact=True).fill("45")
+    page.get_by_label("최대 나이", exact=True).fill("50")
+    page.get_by_label("신도 구분", exact=True).select_option(label="신도")
     page.get_by_role("button", name="검색", exact=True).click()
     expect(page.get_by_role("cell", name=selected, exact=True)).to_be_visible()
+    expect(page.get_by_role("cell", name=omitted, exact=True)).to_have_count(0)
     page.get_by_role("link", name="이 달 생일자 문자 준비", exact=True).click()
-    expect(page.get_by_label("생일 월", exact=True)).to_have_value(str(today.month))
+    expect(page.get_by_label("생일 월", exact=True)).to_have_value("5")
     expect(page.get_by_role("checkbox", name=f"{selected} 선택", exact=True)).to_be_checked()
+    expect(page.get_by_role("checkbox", name=f"{omitted} 선택", exact=True)).to_have_count(0)
+    page.get_by_label("회신번호", exact=True).fill("010-0000-7250")
+    page.get_by_label("문자 본문", exact=True).fill("{이름}님, {날짜} 생일을 축하합니다.")
+    page.get_by_role("button", name="수신자와 본문 검토", exact=True).click()
+    expect(page.get_by_role("heading", name="수신자 검토", exact=True)).to_be_visible()
+    expect(page.get_by_text("양력 시작 월일 05-01 · 양력 끝 월일 05-07 · 최소 나이 45 · 최대 나이 50 · 신도 구분 신도",
+                            exact=True)).to_be_visible()
+    expect(page.get_by_role("cell", name=selected, exact=True)).to_be_visible()
+    expect(page.get_by_role("cell", name=omitted, exact=True)).to_have_count(0)
+    page.screenshot(path=screenshots / "k25_handoff.png", full_page=True)
 
     page.goto("/modum")
     group = page.get_by_label("모듬", exact=True)
@@ -130,7 +146,6 @@ def local_archive_journey(page, expect, screenshots, ctx):
     expect(page.get_by_role("checkbox", name=f"{omitted} 선택", exact=True)).to_be_checked()
     expect(page.get_by_role("cell", name="수신 동의 없음", exact=True)).to_be_visible()
     expect(page.get_by_role("cell", name="휴대전화 없음", exact=True)).to_be_visible()
-    page.screenshot(path=screenshots / "k25_handoff.png", full_page=True)
 
     page.get_by_role("checkbox", name=f"{omitted} 선택", exact=True).uncheck()
     page.get_by_label("회신번호", exact=True).fill("010-0000-7250")

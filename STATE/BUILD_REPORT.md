@@ -1,36 +1,41 @@
-# iter10 build
+# Round 11 build report · 2026-11-27 KST
 
-## Lane k26-49jae
+Implemented the serial PACKAGE_MODE lane. The verified local workflows are K18 생전예수재·생전위패, K21 family receipt with two copies, and K26 the archived 49재 schedule. K25's birthday filter handoff and local archive passed their checks. K25 stays IN-PROGRESS because mapped general search and special audiences, direct calendar-list handoffs, MMS image preparation and reuse of recipient selections remain open. The matrix has 3 VERIFIED, 21 IN-PROGRESS and 2 TODO rows in the original K01–K26 order. [Parity matrix](../PARITY_MATRIX.md) · [Scenario evidence and source appendix proposals](../docs/lanes/pilot-release.md)
 
-# k26-49jae
+## Results
 
-The builder did not leave a report. See its raw logs.
+| Check | Command | Actual outcome |
+| --- | --- | --- |
+| Research provenance | `sha256sum -c SHA256SUMS` from the retained lesson directory | Exit 0, all 12 hashes matched. |
+| Benchmark | `cd prototype`, then `nice -n 10 python3 bench/bench.py --members 10000 --seed 20261122 --db <temp>/fictional.db` | Exit 0. 10,000 fictional members, 3,999 households and linked memorial, event, payment and ledger data. Search p95 69.09 ms, intake p95 11.80 ms, monthly report 356.90 ms, XLSX export 687.12 ms. Limits 300, 300, 1,000 and 5,000 ms. |
+| Unit/API and research evidence | `nice -n 5 bash prototype/run_tests.sh` | Exit 0. Four evidence checks and 271 unit/API tests in 108.486 s. All named K18/K21/K25/K26 tests and the import-audit integrity test passed. |
+| Targeted browser | `flock --close /workspace/vendor-hunt/next-run/run/browser.lock /workspace/venv/bin/python walkthroughs/run_walkthroughs.py --only <prefix> --out walkthroughs/screenshots` | Exit 0 for each of `k18`, `k21`, `k25`, `k26`. Inspected all ten screenshots with fictional data. |
+| First full browser and package | `flock --close /workspace/vendor-hunt/next-run/run/browser.lock bash walkthroughs/run.sh` in a temporary copy | Exit 0, 13/13 scenarios, 31 PNGs. ZIP gate, clean initialization, three packaged evidence tests and 271 unit/API tests passed. |
+| Extra clean extraction, first attempt | `bash tools/check_release.sh <staged>/kumgang-deliverables.zip kumgang-deliverables.zip` | Exit 1. The restore subprocess in `test_restore_refuses_newer_schema_and_corrupt_backup_without_overwriting` hit its 10-second timeout. The existing root archive was retained by the script. |
+| Full browser retry | Same `flock … bash walkthroughs/run.sh` in a new temporary copy | Exit 1, 12 passes. The viewer bootstrap subprocess for the FOUNDATION scenario hit its 10-second timeout. |
+| Final browser capture | `flock --close /workspace/vendor-hunt/next-run/run/browser.lock /workspace/venv/bin/python -c <bounded scenario retry wrapper>` using the frozen runner's discovered scenarios and report writer in staging | Exit 0, 13/13 passed and 31 PNGs. The final package contains the generated report and hashes from 21:11:47–21:12:23 KST. |
+| Archive build | `bash tools/package.sh --output <staged>/candidate.zip` | Exit 0, 98 ZIP entries including manifest and 31 original walkthrough images. Checked every entry and content hash. |
+| Final clean extraction and install | `bash tools/check_release.sh <staged>/install-candidate.zip kumgang-deliverables.zip` | First extraction exited 1 on the 10-second subprocess timeout in `test_restore_schema4_backup_onto_schema4_and_schema5_destinations` (version 7). A fresh extraction of the same candidate exited 0. Clean initialization with `--reset --check --port 0`, three packaged evidence checks and 271 unit/API tests in 69.280 s. Published bytes match the checked candidate. |
+| Final verification and cleanup | `unzip -tq kumgang-deliverables.zip`, `sha256sum kumgang-deliverables.zip`, `git diff --check` | Exit 0 for each. Checked verified matrix PNGs and lane code against the ZIP. Temporary release, app and inspection directories were cleaned. |
 
+[Benchmark and reproduction](../docs/BENCHMARK.md) · [Unit/API transcript](logs/iter11_builder_unit_api.txt) · [First browser/clean-install transcript](logs/iter11_builder_browser_release.txt) · [Full browser retry transcript](logs/iter11_builder_browser_release_retry.txt)
 
-## Lane foundation-import
+The final ZIP is 3,146,400 bytes with SHA-256 `1608fd7a77c00254515127c7dbe881581db05e9d212bdf21b7fcd68b9c74bc30`. Its allowlist covers the app, documentation, test entry points and original walkthrough images. The candidate inspection checked for vendor media, local research directories, caches, live databases, backups and credentials. [ZIP](../kumgang-deliverables.zip) · [Final archive transcript](logs/iter11_builder_final_archive.txt)
 
-# foundation-import
+The first temporary retry wrapper stopped on a K21 startup-readiness timeout. After adding a bounded retry for that timeout, all 13 scenarios and packaging passed. The first Gitleaks invocation then flagged a manifest hash and stopped promotion. The baseline ZIP produced the same finding class and path. The final scan requires any such finding to match an independently recomputed content hash. [Startup attempt](logs/iter11_builder_release_final.txt) · [Package scan attempt](logs/iter11_builder_promotion.txt)
 
-The builder did not leave a report. See its raw logs.
+Security checks included the browser's sign-in, denied direct request and audit scenario, plus `test_denied_domain_requests_are_403_and_audited`, `test_role_change_invalidates_sessions_and_applies`, `test_rite_print_escapes_and_shows_seal_placeholder`, `test_import_review_escapes_head_and_search_treats_sql_as_text` and `test_domain_modules_have_no_network_clients`. The code review checked parameter binding in the birthday query, escaping of the carried filter values and inscriptions, the role gate and the local archive transaction. [Unit/API transcript](logs/iter11_builder_unit_api.txt)
 
+`nice -n 10 /workspace/venv/bin/python -m coverage run --source=prototype -m unittest discover -s prototype/tests -p 'test_*.py'` exited 0 with 271 tests in 152.114 s. `coverage report` exited 0. Statement coverage met each risk target in `prototype/tests/coverage_target.md`. Auth 90% (target 88%), maintenance 90% (88%), transfer 91% (88%), services 95% (90%), web 96% (90%) and `run.py` 36% (35%). The changed rites and messaging modules each reached 96%. CLI subprocesses are outside this statement measurement. [Coverage transcript](logs/iter11_builder_coverage.txt)
 
-## Lane k18-rites
+## Changes
 
-# k18-rites
+- K18 code and evidence in `prototype/kumgang/domains/rites.py`, `prototype/tests/test_lane_k18_rites.py`, `walkthroughs/scenarios/k18_rites.py` and the three `k18_*.png` captures. Patron reassignment preserves the explicit inscription. A blank field or prior generated default refreshes the default. The first targeted unit invocation had one failure because the deleted-member fixture still submitted a custom inscription and expected regeneration. The updated fixture explicitly clears the field to request a default and still checks removal from lookup and print. The new regression covers preserving explicitly submitted custom text.
+- K25 code and evidence in `prototype/kumgang/domains/messaging.py`, `prototype/tests/test_lane_k25_messaging.py`, `walkthroughs/scenarios/k25_messaging.py` and the three `k25_*.png` captures. The birthday audience uses the same validated date/age/kind filters as 생일관리 and carries them through review, edit, paging and confirmation. A filtered range can span months. The month-only entry keeps its standalone behavior. A pre-existing birthday confirmation needs a fresh review after this change. Non-birthday signatures retain their format.
+- K21 and K26 used the existing app, tests and browser journeys. The verified images are `k21_two_copies.png`, `k21_voided.png`, `k26_plan_print.png` and `k26_calendar_locked.png`.
+- Updated `PARITY_MATRIX.md`, `docs/ADMIN_GUIDE.md`, `docs/USER_GUIDE.md`, `docs/BENCHMARK.md`, `docs/lanes/pilot-release.md`, `kumgang-deliverables.zip` and this report. Used the direct Round 11 instruction to update the four matrix rows, and ran the full browser and packaging workflow in a temporary copy to preserve the checkout's frozen aggregate report, log and A–G screenshots. The archive carries the current aggregate evidence, and the checkout's `walkthroughs/run.sh` regenerates that evidence for the next package run. The planner's contract changes were already in the worktree at entry.
 
-The builder did not leave a report. See its raw logs.
+## Remaining pilot work
 
-
-## Lane k21-member-receipt
-
-# k21-member-receipt
-
-The builder did not leave a report. See its raw logs.
-
-
-## Lane k25-messaging
-
-# k25-messaging
-
-The builder did not leave a report. See its raw logs.
-
+- K11 신수보기, K17 term extension and arrears correction, K24 account maintenance and report presets, and FOUNDATION linked-rite CSV/XLSX planning, commit and reconciliation remain open under the single-package plan. The rest of the outstanding Tier 1 behavior is itemized in the matrix. Full pilot status remains partial.
+- **Needs confirmation** Vendor date, form and seal rules and the newer 3.0 calendar's 상주 and 준비물 persistence. The proposed entries are dated in the lane appendix.

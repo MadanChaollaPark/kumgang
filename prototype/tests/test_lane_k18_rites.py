@@ -131,6 +131,22 @@ class LivingRiteTests(WebFixture):
             self.assertEqual((cancel["before"], cancel["after"]), ({"status": "접수"}, {"status": "취소"}))
             self.assertIsNone(auth.verify_audit_chain(conn))
 
+    def test_k18_patron_change_keeps_custom_inscription(self):
+        custom = "가상 연꽃 추원 문구"
+        path = self.create_rite(tablet_text=custom)
+        self.submit(path, self.save_fields(path, member_id=self.head_id, tablet_text=custom), "rite-saved")
+        saved = self.record(path)
+        self.assertEqual((saved["member_id"], saved["patron_name"], saved["tablet_text"]),
+                         (self.head_id, "가상서연등", custom))
+        self.get(path + "/print", custom)
+
+        self.submit(path, self.save_fields(path, member_id=self.family_id, tablet_text=""), "rite-saved")
+        generated = "가상하늘등 생전예수재"
+        self.assertEqual(self.record(path)["tablet_text"], generated)
+        self.submit(path, self.save_fields(path, member_id=self.head_id, kind="생전위패",
+                                           tablet_text=generated), "rite-saved")
+        self.assertEqual(self.record(path)["tablet_text"], "가상서연등 생전위패")
+
     def test_k18_stale_cancel_confirmation_rejected_after_rite_edit(self):
         path = self.create_rite()
         clerk = self.as_user("clerk")
@@ -331,7 +347,7 @@ class LivingRiteTests(WebFixture):
         self.assertRegex(preview, r"<button[^>]*data-print-button[^>]*disabled[^>]*>인쇄</button>")
 
         self.submit(path, self.save_fields(path, member_id=self.head_id, kind="생전위패",
-                                          tablet_text=inscription), "rite-saved")
+                                          tablet_text=""), "rite-saved")
         preview = self.get(path + "/print", "가상서연등 생전위패")
         self.assertNotIn("가상하늘등", preview)
 
