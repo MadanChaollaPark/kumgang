@@ -7,6 +7,7 @@ from .. import auth, services as svc
 from ..web import (
     button, buttons, field, form, format_jesa, h, hidden, input_box, link, panel, select_box, table, textarea, url,
 )
+from . import household_print
 
 
 VIEWS = (("spirit", "영가명·복위·코드"), ("household", "축원번호·대주"))
@@ -25,6 +26,9 @@ PAGE_SIZE = 50
 MAX_PRINT = 1000
 PRESETS = "/spirits/presets"
 RITE_TEXT_LIMIT = 8000
+MAIL_PATH = "/spirits/mail"
+MAIL_CONTENT_PATH = MAIL_PATH + "/content"
+MAIL_FORMATS = {"envelope": "우편봉투", "labels": "우편 라벨", "postcard": "엽서", "letter": "편지"}
 
 
 def filters(query):
@@ -51,6 +55,10 @@ def matches(conn, selection, limit, offset=0):
               " OR INSTR(s.public_code, :upper_q)")
     return conn.execute(f"""
         SELECT s.*, h.chukwon_no, h.kind, head.name AS head_name,
+               h.road_addr, h.addr_detail, h.zipcode, h.addr_unknown, h.flags_review,
+               head.household_id AS head_household_id,
+               CASE WHEN s.bokwi_member_id IS NULL THEN head.household_id
+                    ELSE sponsor.household_id END AS sponsor_household_id,
                COALESCE(sponsor.name, head.name, '') AS sponsor_name,
                COALESCE(sponsor.id, head.id) AS sponsor_id, COUNT(*) OVER () AS total
         FROM spirit s JOIN household h ON h.id = s.household_id
@@ -118,9 +126,9 @@ def settings_form(query, options, text="", preset_id=None):
     return form("/spirits/print", controls, class_="form-grid")
 
 
-def index(page, saved=None):
+def index(page, saved=None, *, directory_query=None):
     current = json.loads(saved["settings_json"]) if saved else {}
-    params = current | page.query
+    params = current | (page.query if directory_query is None else directory_query)
     selection = filters(params)
     page_no = svc.number(page.query.get("page", "1"), "페이지", 1, 100_000)
     rows = matches(page.conn, selection, PAGE_SIZE, (page_no - 1) * PAGE_SIZE)
@@ -150,11 +158,77 @@ def index(page, saved=None):
                     list_rows(rows, actions=True), "조건에 맞는 영가가 없습니다.")
     content = panel("검색 조건", form(directory, controls, method="get", class_="filters"))
     content += panel("검색 결과", f"<p>{total:,}명</p>" + output + results + buttons(*paging))
+    if rows:
+        postal = mailing_form(query, *(button(label, name="format", value=kind, class_="secondary")
+                                       for kind, label in MAIL_FORMATS.items()))
+        content += panel("검색 결과 우편 인쇄", postal)
     if page.user["role"] in (auth.ADMIN, auth.CLERK):
         name = saved["name"] if saved else "인쇄 설정"
         content += panel(name, settings_form(query, print_options(params), current.get("rite_text", ""),
                                              saved["id"] if saved else None))
     return page.content("영가관리", content)
+
+
+def mailing_form(scope, *actions):
+    carried = "".join(hidden(key, value) for key, value in scope.items())
+    return form(MAIL_PATH, carried + buttons(*actions))
+
+
+def mailing_content(page):
+    return mailing(page, compose=True)
+
+
+def mailing(page, *, compose=False):
+    params = page.fields
+    formats = tuple(household_print.POSTAL_PAPERS) if compose else (*MAIL_FORMATS, "directory")
+    kind = svc.choice(params.get("format"), "우편 양식", formats)
+    selection = filters(params)
+    if kind == "directory":
+        return index(page, directory_query=selection)
+
+    rows = matches(page.conn, selection, MAX_PRINT + 1)
+    if len(rows) > MAX_PRINT:
+        raise svc.RuleError("한 번에 영가 1,000명의 검색 결과까지 처리할 수 있습니다. 검색 조건을 더 좁혀 주세요.")
+    candidate_ids = {row["household_id"] for row in rows}
+    recipients = {}
+    for row in rows:
+        household_id = row["household_id"]
+        if (row["sponsor_household_id"] == household_id == row["head_household_id"]
+                and row["head_name"] and household_print.postal_address(row)):
+            recipients.setdefault(household_id, row)
+
+    scope = {key: value for key, value in selection.items() if value not in (None, "")}
+    excluded = len(candidate_ids) - len(recipients)
+    content = ('<div class="no-print">'
+               f"<p>검색 영가 {len(rows):,}명 · 우편 인쇄 대상 {len(recipients):,}세대 · 확인 필요 {excluded:,}세대</p>"
+               + mailing_form(scope, button("같은 검색 결과로 돌아가기", name="format", value="directory")))
+    staff = page.user["role"] in (auth.ADMIN, auth.CLERK)
+    if kind in household_print.POSTAL_PAPERS:
+        paper = household_print.postal_paper(params, kind)
+        body = household_print.postal_body(params, kind) if compose else ""
+        cards = household_print.postal_cards(recipients.values(), kind, paper, page.office, body)
+        if recipients and staff:
+            content += household_print.postal_editor(MAIL_CONTENT_PATH, kind, paper, body, scope | {"format": kind})
+        elif recipients and kind == "postcard":
+            content += mailing_form(scope | {"format": kind}, *(
+                button(label, name="paper", value=value, class_="secondary")
+                for value, label in household_print.POSTAL_PAPERS[kind]
+            ))
+    elif kind == "envelope":
+        cards = household_print.envelope_cards(recipients.values())
+    else:
+        cards = household_print.label_cards(recipients.values())
+
+    if not recipients:
+        content += '<p class="empty">선택한 조건에 우편 인쇄할 자료가 없습니다.</p>'
+    elif not cards:
+        message = ("편지 본문을 입력하고 미리보기를 확인해 주세요." if staff
+                   else "편지 본문은 종무원 또는 관리자가 입력할 수 있습니다.")
+        content += f'<p class="empty">{h(message)}</p>'
+    content += "</div>"
+    if cards:
+        content += '<div class="print-stack">' + "".join(cards) + "</div>"
+    return page.print_document(f"영가 {MAIL_FORMATS[kind]} 미리보기", content, "/spirits", printable=bool(cards))
 
 
 def grouping(rows):

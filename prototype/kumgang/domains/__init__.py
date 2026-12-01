@@ -54,6 +54,7 @@ ROUTES = (
     _r(r"/ledger/selected", "ledger_batch", "review", POST=STAFF),
     _r(r"/spirits", "memorial_directory", "index", GET=ALL),
     _r(r"/spirits/print", "memorial_directory", "preview", GET=ALL, POST=STAFF),
+    _r(r"/spirits/mail/content", "memorial_directory", "mailing_content", POST=STAFF),
     _r(r"/spirits/presets", "memorial_directory", "presets", GET=STAFF, POST=STAFF),
     _r(rf"/spirits/presets/{ID}", "memorial_directory", "saved_preset", GET=STAFF),
     _r(r"/print/postcard", "household_print", "postal_preview", GET=ALL, POST=STAFF),

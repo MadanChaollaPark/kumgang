@@ -61,6 +61,7 @@ ROLE_POLICY = {
     ("modum_settings", "GET"): (ADMIN,), ("modum_export", "GET"): (ADMIN, CLERK),
     ("saved_road_address_lookup", "GET"): (ADMIN, CLERK),
     ("receipt_statement", "GET"): (ADMIN, CLERK),
+    ("memorial_mail", "POST"): ROLES,
     ("account_password", "GET"): ROLES, ("account_password", "POST"): ROLES,
     ("logout", "POST"): ROLES,
     # Lane routes: roles are frozen in kumgang/domains/__init__.py.

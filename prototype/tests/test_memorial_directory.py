@@ -125,3 +125,84 @@ class MemorialDirectoryTests(WebFixture):
             self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 22)
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM memorial_print_preset").fetchone()[0], 0)
             self.assertEqual(dict(svc.spirits(conn, 1)[0]), spirit)
+
+    def test_memorial_mail_uses_current_exact_participants_and_deduplicates_verified_households(self):
+        with closing(db.connect(self.db_path)) as conn:
+            known = svc.create_household(conn, "가상 받는 집", road_addr="가상 꽃길", zipcode="01234",
+                                         mobile="010-0000-9712")
+            other = svc.create_household(conn, "가상 대주 대체", road_addr="가상 둘째길")
+            pending = svc.create_household(conn, "가상 주소 검토", road_addr="가상 검토길")
+            corrupt = svc.create_household(conn, "가상 연결 오류", road_addr="가상 연결길")
+            outside = svc.create_household(conn, "가상 범위 밖", road_addr="가상 범위길")
+            conn.execute("UPDATE household SET flags_review=1 WHERE id=?", (pending,))
+            sponsor = svc.save_member(conn, known, name="가상 이름이 다른 복위", relation="자녀")
+            first = svc.save_spirit(conn, known, name="가상대상 01", bokwi_member_id=sponsor)
+            second = svc.save_spirit(conn, known, name="가상대상 02", bokwi_member_id=sponsor)
+            fallback = svc.save_spirit(conn, other, name="가상대상 03")
+            review = svc.save_spirit(conn, pending, name="가상대상 04")
+            invalid = svc.save_spirit(conn, corrupt, name="가상대상 05")
+            conn.execute("UPDATE spirit SET bokwi_member_id=? WHERE id=?", (sponsor, invalid))
+            svc.save_spirit(conn, outside, name="가상대상 06")
+            event = svc.save_event(conn, year=2026, category="영가행사", name="가상 우편 추모", amount=0)
+            for household, spirits in ((known, (first, second)), (other, (fallback,)),
+                                       (pending, (review,)), (corrupt, (invalid,))):
+                svc.create_registration(conn, event, household, spirit_ids=spirits, initial_amount=0)
+        scope = {"q": "가상대상", "event": event, "view": "spirit", "sort": "name"}
+        viewer = self.as_user("viewer")
+        status, _, directory = self.request("/spirits?" + urlencode(scope), headers=viewer)
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertIn('<form action="/spirits/mail" method="post">', directory)
+        status, headers, labels = self.request("/spirits/mail", scope | {"format": "labels"}, viewer)
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertNotIn("Location", headers)
+        self.assertIn("검색 영가 5명 · 우편 인쇄 대상 2세대 · 확인 필요 2세대", labels)
+        self.assertEqual(labels.count('class="address-label"'), 2)
+        self.assertLess(labels.index("가상 받는 집"), labels.index("가상 대주 대체"))
+        for private in ("가상 이름이 다른 복위", "가상 검토길", "가상 연결길", "가상 범위길", "010-0000-9712"):
+            self.assertNotIn(private, labels)
+        restored = self.request("/spirits/mail", scope | {"format": "directory"}, viewer)[2]
+        self.assertIn("가상대상 05", restored)
+        self.assertNotIn("가상대상 06", restored)
+        with closing(db.connect(self.db_path)) as conn:
+            conn.execute("UPDATE household SET addr_unknown=1 WHERE id=?", (known,))
+        status, _, envelopes = self.request("/spirits/mail", scope | {"format": "envelope"}, viewer)
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertEqual(envelopes.count('class="print-paper envelope-sheet"'), 1)
+        self.assertIn("가상 대주 대체", envelopes)
+        self.assertNotIn("가상 꽃길", envelopes)
+
+    def test_memorial_mail_uses_results_on_later_pages_with_the_same_search(self):
+        with closing(db.connect(self.db_path)) as conn, db.atomic(conn):
+            first = svc.create_household(conn, "가상 첫 페이지", road_addr="가상 하나길")
+            later = svc.create_household(conn, "가상 다음 페이지", road_addr="가상 둘길")
+            for number in range(50):
+                svc.save_spirit(conn, first, name=f"가상 우편쪽 {number:02d}")
+            svc.save_spirit(conn, later, name="가상 우편쪽 51")
+        scope = {"q": "가상 우편쪽", "sort": "name"}
+        directory = self.get("/spirits?" + urlencode(scope), "다음 페이지")
+        self.assertNotIn("가상 우편쪽 51", directory)
+        status, _, envelopes = self.request("/spirits/mail", scope | {"format": "envelope"})
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertEqual(envelopes.count('class="print-paper envelope-sheet"'), 2)
+        self.assertIn("가상 다음 페이지", envelopes)
+
+    def test_memorial_mail_body_preview_is_staff_only_and_post_only(self):
+        with closing(db.connect(self.db_path)) as conn:
+            spirit = svc.spirits(conn, 1)[0]
+        scope = {"code": spirit["public_code"], "format": "letter", "paper": "alternate",
+                 "postal_body": "가상 주소 문구 <검증>\r\n가상 둘째 줄"}
+        viewer = self.as_user("viewer")
+        self.assertEqual(self.request("/spirits/mail", scope, anonymous=True)[0], HTTPStatus.UNAUTHORIZED)
+        self.assertEqual(self.request("/spirits/mail?" + urlencode(scope))[0], HTTPStatus.METHOD_NOT_ALLOWED)
+        status, _, viewer_result = self.request("/spirits/mail", scope, viewer)
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertNotIn("가상 주소 문구", viewer_result)
+        self.assertNotIn("postal-letter", viewer_result)
+        self.assertEqual(self.request("/spirits/mail/content", scope, viewer)[0], HTTPStatus.FORBIDDEN)
+        status, headers, staff_result = self.request("/spirits/mail/content", scope, self.as_user("clerk"))
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertNotIn("Location", headers)
+        self.assertIn('class="print-paper postal-letter postal-alternate"', staff_result)
+        self.assertIn('<p class="postal-text">가상 주소 문구 &lt;검증&gt;\n가상 둘째 줄</p>', staff_result)
+        self.assertNotIn(spirit["name"], staff_result)
+        self.assertIn('<form action="/spirits/mail/content" method="post"', staff_result)

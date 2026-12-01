@@ -1206,15 +1206,9 @@ class Page:
                     f'<p>{h(names or row["applicant"])}</p></article>'
                 )
         elif kind == "labels":
-            cards = [
-                f'<article class="address-label"><strong>{h(row["head_name"])} 님</strong>'
-                f'<p>{h(address(row))}</p><p>{h(row["zipcode"])}</p></article>'
-                for row in households if household_print.postal_address(row)
-            ]
-            cards = ['<section class="print-paper label-grid">' + "".join(cards[offset:offset + 24]) + "</section>"
-                     for offset in range(0, len(cards), 24)]
+            cards = household_print.label_cards(households)
         elif kind == "envelope":
-            cards = household_print.envelope_cards(selection)
+            cards = household_print.envelope_cards(households)
         elif kind == "roster":
             cards = household_print.roster_card(self.conn, selection)
         elif kind == "dues-card":
@@ -1235,6 +1229,11 @@ class Page:
             back = url("/print", scope=scope, format=kind, modum=self.query.get("modum"),
                        event=event_id, numbers=numbers)
         return self.print_document(f"{PRINT_KINDS[kind]} 미리보기", body, back, printable=bool(cards))
+
+    def memorial_mail(self):
+        from .domains import memorial_directory
+
+        return memorial_directory.mailing(self)
 
     def print_household_cards(self, kind, selection):
         from .domains import household_print
@@ -2932,6 +2931,7 @@ ROUTES = (
     (r"/receipts/([0-9]{1,18})/print", "receipt_preview", "GET"),
     (r"/receipts/([0-9]{1,18})/void", "receipt_void", "POST"),
     (r"/print", "print_hub", "GET"),
+    (r"/spirits/mail", "memorial_mail", "POST"),
     (r"/print/(chukwon|spirit-chukwon|lamp|wipae|labels|combined|envelope|roster|dues-card)", "print_preview", "GET"),
     (r"/birthdays", "birthdays", "GET"),
     (r"/birthdays/letter", "birthday_letters", "GET"),

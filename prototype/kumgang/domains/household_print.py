@@ -223,12 +223,22 @@ def prayer_line(selection):
     return f'<p class="prayer-text">{h(selection.prayer)}</p>' if selection.prayer else ""
 
 
-def envelope_cards(selection):
+def envelope_cards(households):
     return [
         '<article class="print-paper envelope-sheet"><h2>받는 분</h2>'
         f'<p>{h(row["head_name"])} 님</p><p>{h(address(row))}</p><p>{h(row["zipcode"])}</p></article>'
-        for row in selection.households if postal_address(row)
+        for row in households if postal_address(row)
     ]
+
+
+def label_cards(households):
+    cards = [
+        f'<article class="address-label"><strong>{h(row["head_name"])} 님</strong>'
+        f'<p>{h(address(row))}</p><p>{h(row["zipcode"])}</p></article>'
+        for row in households if postal_address(row)
+    ]
+    return ['<section class="print-paper label-grid">' + "".join(cards[offset:offset + 24]) + "</section>"
+            for offset in range(0, len(cards), 24)]
 
 
 def postal_scope(params):
@@ -239,6 +249,24 @@ def postal_scope(params):
 
 def postal_paper(params, kind):
     return svc.choice(params.get("paper", "standard"), "용지", tuple(key for key, _ in POSTAL_PAPERS[kind]))
+
+
+def postal_body(params, kind):
+    text = svc.clean(params.get("postal_body"), "본문", required=kind == "letter", limit=POSTAL_LENGTHS[kind])
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if kind == "postcard" and text.count("\n") >= 8:
+        raise svc.RuleError("엽서 본문은 8줄까지 입력할 수 있습니다.")
+    return text
+
+
+def postal_editor(path, kind, paper, text, scope):
+    label = "엽서 뒷면 본문" if kind == "postcard" else "편지 본문"
+    controls = "".join(hidden(key, value) for key, value in scope.items())
+    controls += field("용지", select_box, "paper", POSTAL_PAPERS[kind], paper)
+    controls += field(label, textarea, "postal_body", text, rows=5, wide=True, required=kind == "letter",
+                      maxlength=POSTAL_LENGTHS[kind], hint="비우면 주소 면만 인쇄합니다." if kind == "postcard" else "")
+    controls += buttons(button("본문 미리보기", class_="primary"))
+    return panel("우편 인쇄 설정", form(path, controls, class_="form-grid"))
 
 
 def postal_cards(households, kind, paper, office, body):
@@ -277,26 +305,14 @@ def postal_preview(page):
     scope = postal_scope(params)
     selection = select(page.conn, scope)
     households = [row for row in selection.households if row["head_name"] and postal_address(row)]
-    text = ""
-    if submitted:
-        text = svc.clean(params.get("postal_body"), "본문", required=kind == "letter", limit=POSTAL_LENGTHS[kind])
-        text = text.replace("\r\n", "\n").replace("\r", "\n")
-        if kind == "postcard" and text.count("\n") >= 8:
-            raise svc.RuleError("엽서 본문은 8줄까지 입력할 수 있습니다.")
+    text = postal_body(params, kind) if submitted else ""
     cards = postal_cards(households, kind, paper, page.office, text)
     skipped = len(selection.households) - len(households)
     staff = page.user["role"] in (auth.ADMIN, auth.CLERK)
     content = '<div class="no-print">'
     content += f"<p>우편 인쇄 대상 {len(households):,}세대 · 대주 또는 우편 주소 확인 필요 {skipped:,}세대</p>"
     if households and staff:
-        label = "엽서 뒷면 본문" if kind == "postcard" else "편지 본문"
-        controls = "".join(hidden(key, value) for key, value in scope.items())
-        controls += field("용지", select_box, "paper", POSTAL_PAPERS[kind], paper)
-        controls += field(label, textarea, "postal_body", text, rows=5, wide=True, required=kind == "letter",
-                          maxlength=POSTAL_LENGTHS[kind],
-                          hint="비우면 주소 면만 인쇄합니다." if kind == "postcard" else "")
-        controls += buttons(button("본문 미리보기", class_="primary"))
-        content += panel("우편 인쇄 설정", form(page.path, controls, class_="form-grid"))
+        content += postal_editor(page.path, kind, paper, text, scope)
     elif households and kind == "postcard":
         content += buttons(*(link(label, url(page.path, **scope, paper=value), class_="button")
                              for value, label in POSTAL_PAPERS[kind]))

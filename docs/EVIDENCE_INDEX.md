@@ -38,7 +38,7 @@ Observed는 공개 자료에서 확인한 화면·설명이다. Inferred는 설�
 | EV-030 | 영가관리의 세 보기는 축원명부, 영가명부, 동참회비다. | Observed | 영상 04 00:03 · `work/frames/04_8coj7-V7vEI/f_00002.jpg` · [공식 영상](https://youtu.be/8coj7-V7vEI?t=3) | 영가관리 |
 | EV-031 | 망축보기에서 대주별 영가 행, 기제일·동참보기 및 영가입력 버튼을 확인할 수 있다. | Observed | 영상 04 00:15 · `work/frames/04_8coj7-V7vEI/f_00006.jpg` · [공식 영상](https://youtu.be/8coj7-V7vEI?t=15) | 영가관리 |
 | EV-032 | 영가 행을 열면 수정모드에서 저장·삭제·닫기를 볼 수 있다. | Observed | 영상 04 00:18 · `work/frames/04_8coj7-V7vEI/f_00007.jpg` · [공식 영상](https://youtu.be/8coj7-V7vEI?t=18) | 영가관리 |
-| EV-033 | 전체영가인쇄에 위패, 영가 축원·천혼문, 양면등표, 우편봉투·라벨, 명부 및 정렬과 범위 설정이 있다. | Observed | 영상 04 00:39 · `work/frames/04_8coj7-V7vEI/f_00014.jpg` · [공식 영상](https://youtu.be/8coj7-V7vEI?t=39) · [가림 프레임](evidence/04_f00014.jpg) | 영가관리 |
+| EV-033 | 전체영가인쇄에 위패, 영가 축원·천혼문, 양면등표, 우편봉투·라벨·엽서, 편지, 명부 및 정렬과 범위 설정이 있다. | Observed | 영상 04 00:39 · `work/notes/04.md` · [공식 영상](https://youtu.be/8coj7-V7vEI?t=39) · [가림 프레임](evidence/04_f00014.jpg) | 영가관리 |
 | EV-034 | 영가 양면등표의 미리보기에서 앞뒤에 해당하는 내용이 한 페이지에 나뉘어 나온다. | Observed | 영상 04 01:00 · `work/frames/04_8coj7-V7vEI/f_00021.jpg` · [공식 영상](https://youtu.be/8coj7-V7vEI?t=60) | 영가관리 |
 | EV-035 | 49재 선택 후 전체와 다른 영가 범위가 미리보기에서 확인된다. | Observed | 영상 04 01:18 · `work/frames/04_8coj7-V7vEI/f_00027.jpg` · [공식 영상](https://youtu.be/8coj7-V7vEI?t=78) | 영가관리 |
 | EV-036 | 영가명부에서 동참표시·접수번호를 선택할 수 있으며 만료일 열이 보인다. | Observed | 영상 04 01:33 · `work/frames/04_8coj7-V7vEI/f_00032.jpg` · [공식 영상](https://youtu.be/8coj7-V7vEI?t=93) | 영가관리 |
