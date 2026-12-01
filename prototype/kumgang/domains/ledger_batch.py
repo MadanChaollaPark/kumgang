@@ -2,6 +2,7 @@
 
 from hmac import compare_digest
 from http import HTTPStatus
+import json
 
 from .. import bank_receipt, db
 from .. import services as svc
@@ -16,7 +17,30 @@ MULTI_REVIEW = "검토한 뒤 선택한 거래나 연결 정보가 바뀌었습�
 PROOF_ACKNOWLEDGEMENT = "증빙 거래일과 변경할 장부 거래일이 다름을 확인했습니다"
 
 
+def ledger_revisions(conn, records):
+    ids = json.dumps([row["id"] for row in records])
+    return dict(conn.execute("""
+        WITH selected AS (
+            SELECT value AS ledger_id FROM json_each(?)
+        ), changes AS (
+            SELECT a.entity_id AS ledger_id, a.id AS revision
+            FROM audit_log a JOIN selected s ON s.ledger_id = a.entity_id
+            WHERE a.entity = 'ledger' AND a.action IN ('ledger_editor', 'ledger_action', 'bank_evidence.detail')
+            UNION ALL
+            SELECT item.value, a.id
+            FROM audit_log a
+            JOIN json_each(CASE WHEN json_valid(a.detail_json) THEN a.detail_json ELSE '{}' END,
+                           '$.related.ledger_ids') item
+            JOIN selected s ON s.ledger_id = item.value
+            WHERE a.entity = 'ledger' AND a.action = 'ledger_batch.review'
+        )
+        SELECT ledger_id, MAX(revision) FROM changes GROUP BY ledger_id
+    """, (ids,)))
+
+
 def read_snapshot(conn, records, destination):
+    # A delete/restore cycle can return the visible row to its old state. Include its mutation history.
+    revisions = ledger_revisions(conn, records)
     snapshot = []
     for row in records:
         payment = svc.linked_payment(conn, row["id"])
@@ -27,7 +51,7 @@ def read_snapshot(conn, records, destination):
                 registration = svc.get_registration(conn, payment["registration_id"])
                 linked.extend((registration["status"], registration["outstanding"]))
         snapshot.append([
-            dict(row), linked,
+            dict(row), revisions.get(row["id"], 0), linked,
             svc.receipt_uses_ledger(conn, row["id"]), bool(svc.get_close(conn, row["tx_date"])),
         ])
     return [snapshot, bool(destination and svc.get_close(conn, destination))]

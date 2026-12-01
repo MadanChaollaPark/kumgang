@@ -129,6 +129,35 @@ class SelectedLedgerTests(WebFixture):
         self.submit(self.path, restored, "ledger-batch-restored")
         self.assertEqual([self.row(item)["status"] for item in (first, second)], ["미결산", "미결산"])
 
+    def test_review_is_stale_after_single_delete_and_restore_return_the_same_values(self):
+        first, second = self.entry(), self.entry()
+        original = self.row(second)
+        pending = self.preview([first, second], "delete")
+        self.submit(f"/ledger/{second}/delete", {}, "ledger-deleted")
+        self.submit(f"/ledger/{second}/restore", {}, "ledger-restored")
+        self.assertEqual(self.row(second), original)
+        status, _, body = self.request(self.path, pending)
+        self.assertEqual(status, 409)
+        self.assertIn("검토한 뒤 선택한 거래", body)
+        self.assertEqual([self.row(item)["status"] for item in (first, second)], ["미결산", "미결산"])
+
+    def test_bulk_audit_invalidates_nonprimary_rows_and_leaves_unrelated_reviews_current(self):
+        first, second, unrelated = self.entry(), self.entry(), self.entry()
+        before = self.row(second)
+        pending = self.preview([second], "date", destination=self.destination)
+        unaffected = self.preview([unrelated], "date", destination=self.destination)
+        deleted = self.preview([first, second], "delete")
+        self.submit(self.path, deleted, "ledger-batch-deleted")
+        restored = self.preview([first, second], "restore")
+        self.submit(self.path, restored, "ledger-batch-restored")
+        self.assertEqual(self.row(second), before)
+        self.assertEqual(self.request(self.path, pending)[0], 409)
+        self.submit(self.path, unaffected, "ledger-batch-dated")
+        self.assertEqual(self.row(second)["tx_date"], self.day)
+        self.assertEqual(self.row(unrelated)["tx_date"], self.destination)
+        with self.connection() as conn:
+            self.assertIsNone(auth.verify_audit_chain(conn))
+
     def test_review_of_closed_destination_cannot_be_reused_for_a_different_day(self):
         first = self.entry()
         pending = self.preview([first], "date", destination=self.destination)
