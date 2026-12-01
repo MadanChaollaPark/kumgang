@@ -248,10 +248,20 @@ td .button { white-space: nowrap; }
 .seal { display: inline-grid; width: 18mm; height: 18mm; place-items: center; margin-inline-start: 6px; border: 1px dashed #626d64; }
 .receipt-cancel { margin-top: 12px; color: #782821; }
 .void-watermark { position: absolute; inset: 35% 0 auto; text-align: center; color: #8f3735; opacity: .33; font-size: 55pt; transform: rotate(-23deg); pointer-events: none; }
-/* EV-126: 74 × 210 mm 영가등표 용지. 표시 내용과 테두리는 시제품 양식이다. */
-.lamp-card { width: 74mm; min-height: 210mm; padding: 8mm; text-align: center; }
+.lamp-card { width: var(--lamp-width, 74mm); min-height: var(--lamp-height, 210mm); padding: 8mm; text-align: center; }
 .lamp-card h2 { margin-top: 14mm; }
 .lamp-location { margin-block: 15mm 12mm; padding-block: 5mm; border-block: 1px solid #617365; font-size: 1.25rem; font-weight: 700; }
+.lamp-stock-landscape { --lamp-height: 180mm; }
+.lamp-horizontal { --lamp-width: 180mm; --lamp-height: 74mm; }
+.lamp-sheet { display: grid; grid-template-columns: repeat(2, max-content); gap: 4mm; }
+.lamp-sheet.lamp-horizontal { grid-template-columns: max-content; }
+.lamp-sheet .lamp-card, .lamp-card.lamp-horizontal { padding: 5mm; }
+.lamp-sheet .lamp-card h2, .lamp-horizontal h2 { margin-top: 4mm; font-size: 1.2rem; }
+.lamp-sheet .lamp-location, .lamp-horizontal .lamp-location { margin-block: 5mm; padding-block: 2mm; font-size: 1.1rem; }
+.lamp-face-label { margin-bottom: 3mm; color: #586359; font-size: .85rem; }
+@media screen {
+  .lamp-print-stack { overflow-x: auto; justify-items: safe center; }
+}
 .tablet-card { width: 54mm; height: 177mm; padding: 7mm 5mm; writing-mode: vertical-rl; }
 .tablet-card h2 { margin: 0 0 0 4mm; font-family: "Noto Serif CJK KR", serif; font-weight: 700; }
 .tablet-card.memorial-small { width: 44mm; height: 145mm; }
@@ -265,6 +275,7 @@ td .button { white-space: nowrap; }
 
 @page { size: A4; margin: 12mm; }
 @page event-roster { size: A4 landscape; margin: 12mm; }
+@page household-lamp-landscape { size: A4 landscape; margin: 12mm; }
 @page household-envelope { size: 220mm 110mm; margin: 12mm; }
 @page postal-card { size: 148mm 100mm; margin: 8mm; }
 @page postal-card-a6 { size: 148mm 105mm; margin: 8mm; }
@@ -296,6 +307,8 @@ td .button { white-space: nowrap; }
   .print-preview main { max-width: none; margin: 0; padding: 0; }
   .print-preview .table-wrap { overflow: visible; }
   .event-roster-wide { page: event-roster; }
+  .lamp-stock-landscape { page: household-lamp-landscape; }
+  .print-preview .lamp-sheet { width: max-content; margin-inline: auto; }
   .envelope-sheet { page: household-envelope; }
   .postal-postcard { page: postal-card; }
   .postal-postcard.postal-alternate { page: postal-card-a6; }

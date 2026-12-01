@@ -1158,6 +1158,8 @@ class Page:
             if kind in household_print.POSTAL_PAPERS:
                 params = household_print.postal_scope(self.query)
                 params["paper"] = household_print.postal_paper(self.query, kind)
+            elif kind == "lamp":
+                params.update(household_print.lantern_options(self.query))
             return self.redirect(f"/print/{kind}", **params)
         groups = [(row["id"], row["name"]) for row in svc.modum_groups(self.conn)]
         events = [(row["id"], f'{row["year"]} · {row["name"]}') for row in svc.events(self.conn)]
@@ -1165,7 +1167,7 @@ class Page:
         selected_format = self.query.get("kind") or self.query.get("format", "chukwon")
         controls = (
             field("대상", select_box, "scope", PRINT_SCOPES, scope, autofocus=True, data_print_scope=True)
-            + field("양식", select_box, "kind", PRINT_KINDS.items(), selected_format)
+            + field("양식", select_box, "kind", PRINT_KINDS.items(), selected_format, data_print_format=True)
             + field("모듬", select_box, "modum", (("", "모듬 선택"), *groups), self.query.get("modum"),
                                      data_print_target="modum")
             + field("행사", select_box, "event", (("", "행사 선택"), *events), self.query.get("event"),
@@ -1178,6 +1180,10 @@ class Page:
         if selected_format in household_print.POSTAL_PAPERS and self.query.get("paper"):
             controls += hidden("paper", household_print.postal_paper(self.query, selected_format))
         controls += household_print.filter_controls(self.query)
+        lantern_options = household_print.lantern_options(self.query if selected_format == "lamp" else {})
+        controls += ('<fieldset class="wide" data-lantern-options><legend>등표 인쇄 설정</legend>'
+                     + '<div class="form-grid">' + household_print.lantern_controls(lantern_options)
+                     + "</div></fieldset>")
         if params.get("household"):
             household_id = svc.record_id(params["household"], "축원")
             svc.get_household(self.conn, household_id)
@@ -1201,25 +1207,13 @@ class Page:
 
         selection = household_print.select(self.conn, self.query)
         households, event_id, scope = selection.households, selection.event_id, selection.scope
+        options = {}
         if kind == "lamp":
-            allowed = {row["id"] for row in households}
-            registrations = [row for row in svc.active_registrations(self.conn, event_id)
-                             if row["location_label"] and row["household_id"] in allowed]
-            cards = []
-            order = {row["id"]: rank for rank, row in enumerate(households)}
-            use_requested_order = bool(self.query.get("sort")) or self.query.get("direction") == "desc"
-            for row in sorted(registrations, key=lambda item: (
-                order[item["household_id"]] if use_requested_order else 0, item["event_id"], item["slot_no"],
-            )):
-                people = [person for person in svc.participants(self.conn, row["id"]) if selection.includes(person)]
-                if selection.limited and not people:
-                    continue
-                names = ", ".join(person["name"] for person in people)
-                cards.append(
-                    f'<article class="print-paper lamp-card"><p>{h(row["event_year"])}년 · {h(self.office["office_name"])}</p>'
-                    f'<h2>{h(row["event_name"])}</h2><p class="lamp-location">{h(row["location_label"])}</p>'
-                    f'<p>{h(names or row["applicant"])}</p></article>'
-                )
+            options = household_print.lantern_options(self.query)
+            cards = household_print.lantern_cards(
+                self.conn, selection, options, self.office["office_name"],
+                sort_households=bool(self.query.get("sort")) or self.query.get("direction") == "desc",
+            )
         elif kind == "labels":
             cards = household_print.label_cards(households)
         elif kind == "envelope":
@@ -1230,12 +1224,15 @@ class Page:
             cards = household_print.dues_cards(self.conn, selection)
         else:
             cards = self.print_household_cards(kind, selection)
-        body = '<div class="print-stack">' + "".join(cards) + "</div>" if cards else panel(
+        stack = "print-stack lamp-print-stack" if kind == "lamp" else "print-stack"
+        body = f'<div class="{stack}">' + "".join(cards) + "</div>" if cards else panel(
             "인쇄 대상", '<p class="empty">선택한 조건에 인쇄할 자료가 없습니다.</p>'
         )
-        if household_print.expanded_scope(self.query, selection):
+        if kind == "lamp":
+            body = household_print.lantern_preview_controls(self.query, options) + body
+        if any(key in self.query for key in options) or household_print.expanded_scope(self.query, selection):
             params = household_print.scope_params(self.query)
-            params.update(scope=scope, format=kind, show="1")
+            params.update(scope=scope, format=kind, show="1", **options)
             back = url("/print", **params)
         elif selection.household_id is not None and len(households) == 1 and scope == "selected":
             back = f"/chukwon/{selection.household_id}"

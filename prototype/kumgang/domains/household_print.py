@@ -21,6 +21,11 @@ SCOPE_FIELDS = (
 )
 SEARCH_FIELDS = {"q", "field", "partial", "member_kind", "flags_review", "filter_scope", "search_order"}
 FILTER_FIELDS = {"address_status", "number_first", "number_last", "sort", "prayer_text"}
+LANTERN_FIELDS = (
+    ("lamp_layout", "등표 형태", (("vertical", "세로형"), ("horizontal", "가로형"))),
+    ("lamp_faces", "등표 인쇄 면", (("single", "한 면"), ("pair", "앞·뒤 한 장"))),
+    ("lamp_paper", "등표 용지", (("portrait", "A4 세로 · 210 × 297 mm"), ("landscape", "A4 가로 · 297 × 210 mm"))),
+)
 POSTAL_PAPERS = {
     "postcard": (("standard", "148 × 100 mm"), ("alternate", "A6 · 148 × 105 mm")),
     "letter": (("standard", "A4 · 210 × 297 mm"), ("alternate", "A5 · 148 × 210 mm")),
@@ -239,6 +244,75 @@ def label_cards(households):
     ]
     return ['<section class="print-paper label-grid">' + "".join(cards[offset:offset + 24]) + "</section>"
             for offset in range(0, len(cards), 24)]
+
+
+def lantern_options(params):
+    return {
+        key: svc.choice(params.get(key, choices[0][0]), label, tuple(value for value, _ in choices))
+        for key, label, choices in LANTERN_FIELDS
+    }
+
+
+def lantern_controls(options):
+    return "".join(field(label, select_box, key, choices, options[key]) for key, label, choices in LANTERN_FIELDS)
+
+
+def lantern_preview_controls(params, options):
+    scope = scope_params(params)
+    controls = "".join(hidden(key, value) for key, value in scope.items())
+    controls += lantern_controls(options) + buttons(button("등표 미리보기 갱신", class_="secondary"))
+    if options["lamp_faces"] == "pair":
+        position = "왼쪽에 앞면, 오른쪽에 뒷면" if options["lamp_layout"] == "vertical" else "위에 앞면, 아래에 뒷면"
+        hint = f'<p class="hint">접수 한 건당 A4 한 장에 {position}을 배치합니다. 접거나 자를 위치를 확인해 주세요.</p>'
+    else:
+        hint = ""
+    return '<div class="no-print">' + panel(
+        "등표 인쇄 설정", hint + form("/print/lamp", controls, method="get", class_="form-grid"),
+    ) + "</div>"
+
+
+def lantern_cards(conn, selection, options, office_name, *, sort_households=False):
+    ranks = {row["id"]: rank for rank, row in enumerate(selection.households)}
+    assignments = {row["id"] for row in conn.execute("""
+        SELECT r.id
+        FROM registration r JOIN lamp_slot s ON s.id = r.slot_id AND s.event_id = r.event_id
+        WHERE r.status = '접수' AND (? IS NULL OR r.event_id = ?)
+    """, (selection.event_id, selection.event_id))}
+    registrations = (
+        row for row in svc.active_registrations(conn, selection.event_id)
+        if row["id"] in assignments and row["location_label"] and row["household_id"] in ranks
+    )
+    cards = []
+    for row in sorted(registrations, key=lambda item: (
+        ranks[item["household_id"]] if sort_households else 0, item["event_id"], item["slot_no"],
+    )):
+        people = [person for person in svc.participants(conn, row["id"]) if selection.includes(person)]
+        if selection.limited and not people:
+            continue
+        names = ", ".join(person["name"] for person in people) or row["applicant"]
+        cards.append(lantern_card(row, names, options, office_name))
+    return cards
+
+
+def lantern_card(row, names, options, office_name):
+    layout, paper = options["lamp_layout"], options["lamp_paper"]
+    style = f"lamp-{layout} lamp-stock-{paper}"
+    heading = f'<h2>{h(row["event_name"])}</h2>'
+    location = f'<p class="lamp-location">{h(row["location_label"])}</p>'
+    temple = f'<p>{h(row["event_year"])}년 · {h(office_name)}</p>'
+    names_line = f'<p class="lamp-name">{h(names)}</p>'
+    if options["lamp_faces"] == "single":
+        css = "print-paper lamp-card"
+        if (layout, paper) != ("vertical", "portrait"):
+            css += " " + style
+        return f'<article class="{css}">{temple}{heading}{location}{names_line}</article>'
+    return (
+        f'<article class="lamp-sheet {style}">'
+        f'<section class="print-paper lamp-card lamp-front" aria-label="앞면">'
+        f'<p class="lamp-face-label">앞면</p>{temple}{heading}{location}</section>'
+        f'<section class="print-paper lamp-card lamp-back" aria-label="뒷면">'
+        f'<p class="lamp-face-label">뒷면</p>{heading}{location}{names_line}</section></article>'
+    )
 
 
 def postal_scope(params):

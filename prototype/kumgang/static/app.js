@@ -123,14 +123,28 @@ if (printScope) {
   const update = () => {
     const hasNumbers = alternateNumbers.some((control) => control.value.trim());
     for (const control of targets) {
-      const active = control.dataset.printTarget === printScope.value;
+      const target = control.dataset.printTarget;
+      const required = target === printScope.value;
+      const optionalEvent = target === "event" && ["search", "selected"].includes(printScope.value);
+      const active = required || optionalEvent;
       control.closest(".field").hidden = !active;
       control.disabled = !active;
-      control.required = active && (control.dataset.printTarget !== "selected" || !hasNumbers);
+      control.required = required && (target !== "selected" || !hasNumbers);
     }
   };
   printScope.addEventListener("change", update);
   for (const control of alternateNumbers) control.addEventListener("input", update);
+  update();
+}
+
+const printFormat = document.querySelector("[data-print-format]");
+if (printFormat) {
+  const lanternOptions = printFormat.form.querySelector("[data-lantern-options]");
+  const update = () => {
+    lanternOptions.hidden = printFormat.value !== "lamp";
+    lanternOptions.disabled = lanternOptions.hidden;
+  };
+  printFormat.addEventListener("change", update);
   update();
 }
 
