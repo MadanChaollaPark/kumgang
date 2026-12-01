@@ -8,7 +8,7 @@ function isEditing(element) {
 document.addEventListener("keydown", (event) => {
   if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey) return;
 
-  if (event.altKey && /^(Digit[0-9]|Key[MSNYKT])$/.test(event.code)) {
+  if (event.altKey && /^(Digit[0-9]|Key[MSNYKTG])$/.test(event.code)) {
     const shortcut = document.querySelector(`[data-shortcut="${event.code.slice(-1)}"]`);
     if (shortcut) {
       event.preventDefault();

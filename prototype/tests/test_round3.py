@@ -87,15 +87,17 @@ class RoundThreeHTTP(WebFixture):
                 ) for row in svc.lamp_slots(conn, event["id"])
             }
         fixtures = {
-            "/chukwon/new": dict(head_name="대주 성명", kind="신도 구분", phone="전화번호", mobile="휴대전화",
-                                 zipcode="우편번호", road_addr="도로명주소", addr_detail="상세주소", memo="비고",
+            "/chukwon/new": dict(head_name="대주 성명", kind="신도 구분", area_code="지역번호", phone="전화번호",
+                                 mobile="휴대전화", zipcode="우편번호", road_addr="도로명주소", addr_detail="상세주소",
+                                 workplace="직장", workplace_address="직장주소", memo="비고",
                                  **{"choice-addr_unknown-1": "주소불명", "choice-sms_ok-1": "문자 수신 동의"}),
-            "/chukwon/1/member/new": dict(name="성명", relation="관계", calendar="음양", birth_y="생년",
+            "/chukwon/1/member/new": dict(name="성명", dharma_name="법명(불명)", relation="관계", calendar="음양", birth_y="생년",
                                           birth_m="생월", birth_d="생일", birth_hour="생시", mobile="휴대전화",
-                                          ord="순서"),
+                                          ord="순서", family_note="가족 비고"),
             "/chukwon/1/spirit/new": dict(name="영가명", bongwan="본관", gender="성별", relation_to_bokwi="복위와의 관계",
-                                          bokwi_member_id="복위", death_date="사망일", jesa_month="제사 월",
-                                          jesa_day="제사 일", ord="순서"),
+                                          bokwi_member_id="복위", death_date="사망일", jesa_calendar="제사 달력",
+                                          jesa_month="제사 월", jesa_day="제사 일", ord="순서",
+                                          **{"choice-jesa_leap_month-1": "제사 윤달"}),
             "/intake": dict(q="성명", event="행사"),
             f'/intake?household=1&event={event["id"]}': dict(
                 q="성명", event="행사", applicant="신청자", pledged="동참금 (원)", initial_amount="입금액 (원)",

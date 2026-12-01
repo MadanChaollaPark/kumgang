@@ -1,2 +1,3 @@
 korean-lunar-calendar==0.4.0
+pypdf==6.21.4
 xlrd==2.0.2

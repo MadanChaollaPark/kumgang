@@ -10,12 +10,17 @@ import secrets
 import sqlite3
 
 KST = timezone(timedelta(hours=9), "KST")
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 19
 DB_SIDECARS = ("-wal", "-shm", "-journal")
 PAYMENT_ACCOUNT_NAMES = ("기도", "인등", "연등", "영가", "불사")
 PROFILE_COLUMNS = {
     "household": ("area_code", "workplace", "workplace_address"),
     "member": ("dharma_name", "family_note"),
+}
+JESA_COLUMNS = {
+    "jesa_calendar": "TEXT NOT NULL DEFAULT '' CHECK (jesa_calendar IN ('', '양', '음'))",
+    "jesa_leap_month": "INTEGER NOT NULL DEFAULT 0 "
+                       "CHECK (jesa_leap_month IN (0, 1) AND (jesa_leap_month = 0 OR jesa_calendar = '음'))",
 }
 
 RECEIPT_ITEM = """
@@ -436,6 +441,17 @@ SCHEMA = f"""
     """
 SCHEMA10_TABLES = {"memorial_archive", "memorial_archive_row"}
 SCHEMA += """
+    CREATE TABLE IF NOT EXISTS bank_evidence (
+        id INTEGER PRIMARY KEY,
+        digest TEXT NOT NULL UNIQUE,
+        source_name TEXT NOT NULL,
+        tx_date TEXT NOT NULL,
+        principal INTEGER NOT NULL CHECK (principal > 0),
+        fee INTEGER NOT NULL CHECK (fee >= 0),
+        withdrawn INTEGER NOT NULL CHECK (withdrawn > 0),
+        created_at TEXT NOT NULL,
+        ledger_id INTEGER UNIQUE REFERENCES ledger(id) ON DELETE RESTRICT
+    );
     CREATE TABLE IF NOT EXISTS birthday_greeting_preset (
         id INTEGER PRIMARY KEY,
         name TEXT NOT NULL COLLATE NOCASE UNIQUE,
@@ -559,6 +575,10 @@ def init(conn):
             for name in columns:
                 if name not in present:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
+        existing_spirit = column_names(conn, "spirit")
+        for name, definition in JESA_COLUMNS.items():
+            if name not in existing_spirit:
+                conn.execute(f"ALTER TABLE spirit ADD COLUMN {name} {definition}")
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 

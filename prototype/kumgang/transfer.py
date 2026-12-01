@@ -37,9 +37,13 @@ HOUSEHOLD_FIELDS = {
 HOUSEHOLD_DEFAULTS = dict.fromkeys(HOUSEHOLD_FIELDS.values(), "")
 HOUSEHOLD_DEFAULTS.update(kind="신도", addr_unknown=0, sms_ok=0, flags_review=0)
 HOUSEHOLD_FLAGS = {"addr_unknown", "sms_ok", "flags_review"}
+HOUSEHOLD_PROFILE_HEADERS = {label: name for name, (label, _) in svc.HOUSEHOLD_PROFILE_FIELDS.items()}
+MEMBER_PROFILE_HEADERS = {label: name for name, (label, _) in svc.MEMBER_PROFILE_FIELDS.items()}
+PROFILE_HEADERS = (*HOUSEHOLD_PROFILE_HEADERS, *MEMBER_PROFILE_HEADERS)
 MEMBER_HEADERS = ("축원번호", "대주", *HOUSEHOLD_FIELDS, "성명", "관계", "생년월일", "음양",
-                  "가족 휴대전화", "순서", "대주 여부", "가족번호")
-MEMBER_CONTACT_HEADERS = set(HOUSEHOLD_FIELDS) - {"신도 구분"} | {"가족 휴대전화"}
+                  "가족 휴대전화", "순서", "대주 여부", "가족번호", *PROFILE_HEADERS)
+MEMBER_CONTACT_HEADERS = set(HOUSEHOLD_FIELDS) - {"신도 구분"} | {"가족 휴대전화", *PROFILE_HEADERS}
+MEMBER_HEADER_ALIASES = {"불명": "법명", "법명(불명)": "법명"}
 LINKED_RITE_HEADER = "연결 의식"
 EVENT_KEY = ("year", "category", "name")
 EVENT_FIELDS = (*EVENT_KEY, "start_on", "end_on", "intake_type", "fee_type", "amount",
@@ -51,6 +55,7 @@ LEDGER_HEADERS = ("날짜", "수입/지출", "계정", "금액", "구분", "입�
 NEW, UPDATE, SAME, AMBIGUOUS, ERROR, SKIP = ("신규", "수정", "변경 없음", "검토 필요", "오류", "건너뛰기")
 IMPORT_LABELS = {
     **{name: label for label, name in HOUSEHOLD_FIELDS.items()},
+    **{name: label for label, name in (HOUSEHOLD_PROFILE_HEADERS | MEMBER_PROFILE_HEADERS).items()},
     "head_name": "대주", "name": "성명", "relation": "관계", "calendar": "음양",
     "birth_y": "생년", "birth_m": "생월", "birth_d": "생일", "ord": "순서",
 }
@@ -266,7 +271,8 @@ def household_export_rows(conn, *, contacts, modum_id=None):
         SELECT h.chukwon_no, h.kind, h.phone, h.mobile, h.zipcode, h.road_addr, h.addr_detail,
                h.addr_unknown, h.sms_ok, h.flags_review, head.name AS head_name,
                m.id AS member_id, m.name, m.relation, m.birth_y, m.birth_m, m.birth_d,
-               m.calendar, m.mobile AS member_mobile, m.ord, m.id = h.head_member_id AS is_head
+               m.calendar, m.mobile AS member_mobile, m.ord, m.id = h.head_member_id AS is_head,
+               h.area_code, h.workplace, h.workplace_address, m.dharma_name, m.family_note
         FROM household h LEFT JOIN member head ON head.id = h.head_member_id
         LEFT JOIN member m ON m.household_id = h.id
         WHERE (? IS NULL OR EXISTS (
@@ -280,7 +286,8 @@ def household_export_rows(conn, *, contacts, modum_id=None):
         birthday = "{:04d}-{:02d}-{:02d}".format(*(value or 0 for value in parts)) if any(parts) else ""
         cells = (row["chukwon_no"], row["head_name"] or "", *values, row["name"] or "", row["relation"] or "",
                  birthday, row["calendar"] or "", row["member_mobile"], row["ord"] or "",
-                 row["is_head"] or 0, row["member_id"] or "")
+                 row["is_head"] or 0, row["member_id"] or "",
+                 *(row[key] or "" for key in (*HOUSEHOLD_PROFILE_HEADERS.values(), *MEMBER_PROFILE_HEADERS.values())))
         yield cells if contacts else tuple(cells[index] for index in indices)
 
 
@@ -503,7 +510,8 @@ def household_number(text):
 def normalized_row(number, values):
     head = svc.clean(values["대주"], "대주 이름", required=True, limit=60)
     household_no = household_number(values["축원번호"]) if values.get("축원번호") else ""
-    household = {field_name: values[label] for label, field_name in HOUSEHOLD_FIELDS.items() if label in values}
+    household_fields = HOUSEHOLD_FIELDS | HOUSEHOLD_PROFILE_HEADERS
+    household = {field_name: values[label] for label, field_name in household_fields.items() if label in values}
     if household.get("kind") == "":
         household["kind"] = "신도"
     for name in HOUSEHOLD_FLAGS.intersection(household):
@@ -533,6 +541,9 @@ def normalized_row(number, values):
         member["mobile"] = phone(values["가족 휴대전화"], "가족 휴대전화")
     if values.get("순서"):
         member["ord"] = svc.number(values["순서"], "순서", 1, 99999)
+    member_profile = {field_name: values[label] for label, field_name in MEMBER_PROFILE_HEADERS.items() if label in values}
+    validated_profile = svc.profile_values(member_profile, svc.MEMBER_PROFILE_FIELDS)
+    member.update({key: validated_profile[key] for key in member_profile})
     member_id = svc.number(values.get("가족번호"), "가족번호", 1, 999_999_999_999_999_999, optional=True)
     return ImportRow(number, household_no, head, household, member, member_id, is_head)
 
@@ -642,7 +653,8 @@ def parsed_groups(filename, data):
     source = read_upload(filename, data)
     if not source:
         raise svc.RuleError("머리글과 가져올 행이 필요합니다.")
-    headers = [value.strip() for value in source[0]]
+    labels = [value.strip() for value in source[0]]
+    headers = [MEMBER_HEADER_ALIASES.get(label, label) for label in labels]
     if ("대주" not in headers or len(headers) != len(set(headers))
             or not set(headers).issubset((*MEMBER_HEADERS, LINKED_RITE_HEADER))):
         raise svc.RuleError("열 이름을 확인해 주세요. 대주 열이 필요하며 지원 열은 신도 내보내기 파일에서 확인할 수 있습니다.")
@@ -681,7 +693,8 @@ def parsed_groups(filename, data):
 
 def resulting_person(existing, row_number, fields, *, head, next_order, mobile=""):
     defaults = {"name": "", "relation": "본인", "calendar": "양", "birth_y": None, "birth_m": None,
-                "birth_d": None, "mobile": mobile, "ord": next_order}
+                "birth_d": None, "mobile": mobile, "ord": next_order,
+                **dict.fromkeys(MEMBER_PROFILE_HEADERS.values(), "")}
     previous = {key: existing[key] for key in defaults} if existing else None
     values = {**(previous or defaults), **fields}
     svc.birth_parts(values)

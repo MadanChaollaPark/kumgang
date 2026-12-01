@@ -396,6 +396,6 @@ def print_reading(page, reading_id):
     body = (f'<div class="print-stack"><article class="print-paper receipt-sheet">'
             f'<h2>{h(title)}</h2><p>대상 성명 · {h(row["name"])}</p>'
             f'<h3>신수 내용</h3><p>{prose}</p>{reference_section(saved_reference(row, result))}'
-            '<div class="receipt-sign"><p>연화사 <span class="seal">(직인)</span></p></div>'
+            f'<div class="receipt-sign"><p>{h(page.office["office_name"])} <span class="seal">(직인)</span></p></div>'
             '</article></div>')
     return page.print_document("신수 인쇄 미리보기", body, f"/sinsu/{reading_id}", printable=bool(text.strip()))

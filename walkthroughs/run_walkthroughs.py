@@ -69,7 +69,7 @@ REQUIRED_LABELS = tuple(
     ("/receipts/{receipt_id}/print", "취소 사유", None),
     ("/receipts/{receipt_id}/print", "영수증 취소", "button"),
     ("/receipts/{receipt_id}/print?notice=receipt-voided", "기부금영수증을 취소했습니다.", "status"),
-    ("/receipts/new?household=1&year=2026", "발급", "button"),
+    ("/receipts/new?household=1&year=2026", "기부 내용 검토", "button"),
     ("/receipts?household=1", "{reissued_no} 명세서 선택", None),
     ("/receipts/statement?ids={receipt_id}&ids={reissued_id}", "취소된 발급", "heading"),
     ("/receipts/statement?ids={receipt_id}&ids={reissued_id}", "{receipt_no}", "cell"),
@@ -308,11 +308,15 @@ def donation_receipt(page, expect, screenshots):
     expect(page.get_by_role("checkbox")).to_have_count(1)
     issue_form = page.url
     page.get_by_label(f"{day} 시주금 선택", exact=True).check()
+    page.get_by_label("기부내용 표시 방식", exact=True).select_option("selected_total")
+    page.get_by_role("button", name="기부 내용 검토", exact=True).click()
+    expect(page.get_by_role("heading", name="내부 검토용", exact=True)).to_be_visible()
+    page.locator("input[name=selection_confirmed]").check()
     page.get_by_role("button", name="발급", exact=True).click()
     expect(page.get_by_role("status")).to_have_text("기부금영수증을 발급했습니다.")
     expect(page.get_by_role("heading", name="기부금영수증 미리보기", exact=True)).to_be_visible()
     receipt = page.get_by_role("article")
-    for text in ("(직인)", "금 팔만원정", "******-*******", "80,000원"):
+    for text in ("(직인)", "금 팔만원정", "******-*******", "80,000원", "선택 내역 합계", "금전"):
         expect(receipt).to_contain_text(text)
     page.screenshot(path=screenshots / "d_receipt_preview.png", full_page=True)
     page.get_by_role("link", name="돌아가기", exact=True).click()
@@ -338,7 +342,9 @@ def donation_receipt(page, expect, screenshots):
     expect(page.get_by_role("status")).to_have_text("기부금영수증을 취소했습니다.")
 
     page.goto(issue_form)
-    page.get_by_label(f"{day} 시주금 선택", exact=True).check()
+    page.get_by_label("기부내용 표시 방식", exact=True).select_option("all_eligible")
+    page.get_by_role("button", name="기부 내용 검토", exact=True).click()
+    page.locator("input[name=selection_confirmed]").check()
     page.get_by_role("button", name="발급", exact=True).click()
     expect(page.get_by_role("status")).to_have_text("기부금영수증을 발급했습니다.")
     page.get_by_role("link", name="돌아가기", exact=True).click()

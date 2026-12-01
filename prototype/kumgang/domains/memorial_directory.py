@@ -3,7 +3,7 @@
 from itertools import groupby
 
 from .. import services as svc
-from ..web import button, buttons, field, form, h, input_box, link, panel, select_box, table, url
+from ..web import button, buttons, field, form, format_jesa, h, input_box, link, panel, select_box, table, url
 
 
 VIEWS = (("spirit", "영가명·복위·코드"), ("household", "축원번호·대주"))
@@ -72,7 +72,7 @@ def list_rows(rows, *, actions):
     for row in rows:
         household = f'/chukwon/{row["household_id"]}'
         death_date = row["death_date"] or "—"
-        memorial = f'{row["jesa_month"]}월 {row["jesa_day"]}일' if row["jesa_month"] else "—"
+        memorial = format_jesa(row)
         values = (h(row["public_code"]), h(row["name"]), h(row["sponsor_name"]),
                   h(row["chukwon_no"]), h(death_date), h(memorial))
         if actions:

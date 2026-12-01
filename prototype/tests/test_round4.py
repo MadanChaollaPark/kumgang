@@ -135,6 +135,7 @@ class RoundFourHTTP(WebFixture):
             if name == "login":
                 continue
             sample = pattern.pattern.replace("([0-9]{1,18})", "1")
+            sample = sample.replace("([0-9a-f]{64})", "0" * 64)
             sample = sample.replace(r"\.", ".")
             sample = re.sub(r"\(([^|]+)\|[^)]+\)", r"\1", sample)
             self.assertTrue(pattern.fullmatch(sample))

@@ -16,7 +16,12 @@ FEE_TYPES = ("동참금", "월회비")
 DIRECTIONS = ("수입", "지출")
 METHODS = ("구분없음", "현금", "카드", "통장1", "통장2", "기타")
 HOUSEHOLD_KINDS = ("신도", "비신도")
-SEARCH_FIELDS = ("성명", "주소", "축원번호", "전화", "영가명")
+HOUSEHOLD_PROFILE_FIELDS = {
+    "area_code": ("지역번호", 12), "workplace": ("직장", 100), "workplace_address": ("직장주소", 200),
+}
+MEMBER_PROFILE_FIELDS = {"dharma_name": ("법명", 60), "family_note": ("가족 비고", 2000)}
+JESA_CALENDARS = {"": "미지정", "양": "양력", "음": "음력"}
+SEARCH_FIELDS = ("성명", "주소", "축원번호", "전화", "영가명", "직장", "가족 비고")
 PAYMENT_ACCOUNTS = dict(zip(CATEGORIES, db.PAYMENT_ACCOUNT_NAMES))
 CLOSED_ERROR = "결산된 내역은 수정할 수 없습니다"
 MAX_MONEY = 999_999_999_999
@@ -154,7 +159,13 @@ def household_values(fields):
         flag(fields.get("addr_unknown")),
         flag(fields.get("sms_ok")),
         clean(fields.get("memo"), "비고", limit=2000),
+        *profile_values(fields, HOUSEHOLD_PROFILE_FIELDS).values(),
     )
+
+
+def profile_values(fields, definitions):
+    return {name: clean(fields.get(name), label, limit=maximum)
+            for name, (label, maximum) in definitions.items()}
 
 
 @writes
@@ -172,8 +183,8 @@ def create_household(conn, head_name, *, created_on=None, chukwon_no=None, **fie
     household_id = conn.execute("""
         INSERT INTO household (
             chukwon_no, kind, phone, mobile, zipcode, road_addr, addr_detail,
-            addr_unknown, sms_ok, memo, created_on
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            addr_unknown, sms_ok, memo, area_code, workplace, workplace_address, created_on
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (chukwon_no, *household_values(fields), created_on)).lastrowid
     head_id = save_member(conn, household_id, name=head_name, relation="본인",
                           mobile=fields.get("mobile"), ord=1)
@@ -187,7 +198,8 @@ def update_household(conn, household_id, **fields):
     values = {**dict(previous), **fields}
     conn.execute("""
         UPDATE household SET kind = ?, phone = ?, mobile = ?, zipcode = ?, road_addr = ?,
-            addr_detail = ?, addr_unknown = ?, sms_ok = ?, memo = ? WHERE id = ?
+            addr_detail = ?, addr_unknown = ?, sms_ok = ?, memo = ?, area_code = ?,
+            workplace = ?, workplace_address = ? WHERE id = ?
     """, (*household_values(values), household_id))
 
 
@@ -259,15 +271,17 @@ def save_member(conn, household_id, member_id=None, **fields):
         clean(fields.get("birth_hour"), "생시", limit=40),
         clean(fields.get("mobile"), "휴대전화", limit=40),
         order,
+        *profile_values(fields, MEMBER_PROFILE_FIELDS).values(),
     )
     if member_id is None:
         return conn.execute("""
             INSERT INTO member (name, relation, calendar, birth_y, birth_m, birth_d,
-                birth_hour, mobile, ord, household_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                birth_hour, mobile, ord, dharma_name, family_note, household_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (*values, household_id)).lastrowid
     conn.execute("""
         UPDATE member SET name = ?, relation = ?, calendar = ?, birth_y = ?, birth_m = ?,
-            birth_d = ?, birth_hour = ?, mobile = ?, ord = ? WHERE id = ?
+            birth_d = ?, birth_hour = ?, mobile = ?, ord = ?, dharma_name = ?, family_note = ? WHERE id = ?
     """, (*values, member_id))
     return member_id
 
@@ -294,6 +308,48 @@ def delete_member(conn, household_id, member_id):
     conn.execute("DELETE FROM member WHERE id = ?", (member_id,))
 
 
+def jesa_values(fields, previous):
+    month = number(fields.get("jesa_month"), "제사 월", 1, 12, optional=True)
+    day = number(fields.get("jesa_day"), "제사 일", 1, 31, optional=True)
+    kind = choice(fields.get("jesa_calendar", ""), "제사 달력", tuple(JESA_CALENDARS))
+    leap = flag(fields.get("jesa_leap_month"))
+    if leap and (kind != "음" or month is None or day is None):
+        raise RuleError("윤달은 음력 제사 월과 일을 입력한 경우에 선택해 주세요.")
+    if (not kind and previous and not previous["jesa_calendar"]
+            and (month, day) == (previous["jesa_month"], previous["jesa_day"])):
+        return month, day, kind, leap
+    if (month is None) != (day is None):
+        raise RuleError("제사 월과 일을 함께 입력해 주세요.")
+    if month is not None:
+        greatest_solar_day = calendar.monthrange(2000, month)[1]
+        day_limit = {"양": greatest_solar_day, "음": 30, "": max(30, greatest_solar_day)}[kind]
+        if day > day_limit:
+            raise RuleError("선택한 제사 달력의 월과 일 범위를 확인해 주세요.")
+    return month, day, kind, leap
+
+
+def jesa_occurrence(year, month, day, kind, leap=False):
+    """Resolve a saved anniversary for a requested calendar year."""
+    if kind not in ("양", "음") or month is None or day is None:
+        return None, "제사 달력과 날짜를 입력해 주세요."
+    if kind == "양":
+        try:
+            return date(year, month, day), ""
+        except ValueError:
+            return None, "해당 연도에 이 양력 날짜가 없습니다."
+    try:
+        from korean_lunar_calendar import KoreanLunarCalendar
+    except ImportError:
+        return None, "이 실행 환경에서 음력 환산을 사용할 수 없습니다."
+    lunar = KoreanLunarCalendar()
+    stamp = year * 10000 + month * 100 + day
+    if not lunar.KOREAN_LUNAR_MIN_VALUE <= stamp <= lunar.KOREAN_LUNAR_MAX_VALUE:
+        return None, "이 음력 날짜는 환산 자료의 범위를 벗어납니다."
+    if not lunar.setLunarDate(year, month, day, bool(leap)) or lunar.isIntercalation != bool(leap):
+        return None, "해당 연도에 이 음력 날짜가 없습니다."
+    return date.fromisoformat(lunar.SolarIsoFormat()), ""
+
+
 @writes
 def save_spirit(conn, household_id, spirit_id=None, **fields):
     get_household(conn, household_id)
@@ -307,10 +363,6 @@ def save_spirit(conn, household_id, spirit_id=None, **fields):
         order = conn.execute(
             "SELECT COALESCE(MAX(ord), 0) + 1 FROM spirit WHERE household_id = ?", (household_id,)
         ).fetchone()[0]
-    jesa_month = number(fields.get("jesa_month"), "제사 월", 1, 12, optional=True)
-    jesa_day = number(fields.get("jesa_day"), "제사 일", 1, 31, optional=True)
-    if (jesa_month is None) != (jesa_day is None):
-        raise RuleError("제사 월과 일을 함께 입력해 주세요.")
     values = (
         clean(fields.get("name"), "영가명", required=True, limit=60),
         clean(fields.get("bongwan"), "본관", limit=40),
@@ -318,17 +370,18 @@ def save_spirit(conn, household_id, spirit_id=None, **fields):
         clean(fields.get("relation_to_bokwi"), "복위와의 관계", limit=60),
         bokwi_id,
         date_value(fields.get("death_date"), "사망일", optional=True),
-        jesa_month, jesa_day, order,
+        *jesa_values(fields, previous), order,
     )
     if spirit_id is None:
         return conn.execute("""
             INSERT INTO spirit (name, bongwan, gender, relation_to_bokwi, bokwi_member_id,
-                death_date, jesa_month, jesa_day, ord, household_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                death_date, jesa_month, jesa_day, jesa_calendar, jesa_leap_month, ord, household_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (*values, household_id)).lastrowid
     conn.execute("""
         UPDATE spirit SET name = ?, bongwan = ?, gender = ?, relation_to_bokwi = ?,
-            bokwi_member_id = ?, death_date = ?, jesa_month = ?, jesa_day = ?, ord = ? WHERE id = ?
+            bokwi_member_id = ?, death_date = ?, jesa_month = ?, jesa_day = ?, jesa_calendar = ?,
+            jesa_leap_month = ?, ord = ? WHERE id = ?
     """, (*values, spirit_id))
     return spirit_id
 
@@ -372,6 +425,11 @@ def search_households(conn, query="", field="성명", partial=False, kind="", *,
         value = value or ""
         return query in value if partial else value.startswith(query)
 
+    if field == "가족 비고":
+        notes = conn.execute("SELECT household_id, family_note FROM member WHERE family_note != ''")
+        matching = {note["household_id"] for note in notes if matches(note["family_note"])}
+        return [row for row in rows if row["id"] in matching]
+
     def values(household):
         household_id = household["id"]
         if field == "성명":
@@ -384,6 +442,8 @@ def search_households(conn, query="", field="성명", partial=False, kind="", *,
             return [digits(phone) for phone in phones]
         if field == "주소":
             return [f'{household["road_addr"]} {household["addr_detail"]}'.strip()]
+        if field == "직장":
+            return (household["workplace"], household["workplace_address"])
         display_no = household["chukwon_no"]
         return [display_no, display_no.lstrip("0")]
 
@@ -859,21 +919,17 @@ def close_day(conn, close_date, worker="종무실"):
     return aggregate
 
 
-@writes
-def issue_receipt(conn, household_id, year, ledger_ids, *, issued_on=None,
-                  donor_name=None, donor_birth=None, donor_addr=None, donor_confirmed=False,
-                  donor_review="", user_id=None):
-    household = get_household(conn, household_id)
-    year = number(year, "기부 연도", 1900, 9999)
-    issued_on = date_value(issued_on or db.today(), "발급일")
-    issue_year = int(issued_on[:4])
+def receipt_donor_identity(household, donor_name=None, donor_addr=None, donor_birth=None):
     donor_name = clean(donor_name or household["head_name"], "기부자 성명", required=True, limit=60)
     if donor_addr is None:
         donor_addr = ""
         if not household["addr_unknown"]:
             donor_addr = f'{household["road_addr"]} {household["addr_detail"]}'.strip()
     donor_addr = clean(donor_addr, "기부자 주소", limit=400)
-    donor_birth = masked_donor_id(donor_birth)
+    return donor_name, donor_addr, masked_donor_id(donor_birth)
+
+
+def selected_receipt_donations(conn, household_id, year, ledger_ids):
     requested = selected_ids(ledger_ids, "기부 내역")
     if not requested:
         raise RuleError("기부 내역을 하나 이상 골라 주세요.")
@@ -887,6 +943,19 @@ def issue_receipt(conn, household_id, year, ledger_ids, *, issued_on=None,
         if error:
             raise RuleError(error)
         selected.append(row)
+    return selected
+
+
+@writes
+def issue_receipt(conn, household_id, year, ledger_ids, *, issued_on=None,
+                  donor_name=None, donor_birth=None, donor_addr=None, donor_confirmed=False,
+                  donor_review="", user_id=None):
+    household = get_household(conn, household_id)
+    year = number(year, "기부 연도", 1900, 9999)
+    issued_on = date_value(issued_on or db.today(), "발급일")
+    issue_year = int(issued_on[:4])
+    donor_name, donor_addr, donor_birth = receipt_donor_identity(household, donor_name, donor_addr, donor_birth)
+    selected = selected_receipt_donations(conn, household_id, year, ledger_ids)
     mismatches = receipt_donor_mismatches(selected, donor_name)
     if (mismatches or donor_confirmed or donor_review) and not (
         donor_confirmed and re.fullmatch(r"[0-9a-f]{64}", donor_review)

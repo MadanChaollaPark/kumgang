@@ -15,11 +15,12 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
+import secrets
 import sqlite3
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from . import auth, birthday_lists, calendar_entries, db, domains, transfer
-from . import memorial_archive
+from . import memorial_archive, office_profile
 from . import services as svc
 from .domains.message_image import MAX_ENCODED_LENGTH as MAX_MESSAGE_IMAGE
 
@@ -35,6 +36,7 @@ NAV = (
     ("/sms", "문자 보관함", "M"), ("/schedule", "일정관리", "S"),
 ) + domains.NAV
 NOTICE = {
+    "office-saved": "사찰 정보를 저장했습니다.",
     "memorial-link-saved": "위패 대장 행에 영가를 연결했습니다.",
     "memorial-link-removed": "위패 대장 행의 연결을 해제했습니다.",
     "household-saved": "축원을 저장했습니다.", "household-deleted": "축원을 삭제했습니다.",
@@ -194,6 +196,20 @@ def format_birth(row):
     return f'{".".join(parts)} ({row["calendar"]})'
 
 
+def format_jesa(row):
+    month, day = row["jesa_month"], row["jesa_day"]
+    if month is None and day is None:
+        return "—"
+    label = svc.JESA_CALENDARS[row["jesa_calendar"]]
+    prefix = "윤" if row["jesa_leap_month"] else ""
+    parts = [label]
+    if month is not None:
+        parts.append(f"{prefix}{month}월")
+    if day is not None:
+        parts.append(f"{day}일")
+    return " ".join(parts)
+
+
 def household_label(row):
     return f'{row["chukwon_no"]} · {row["head_name"] or "대주 미지정"}'
 
@@ -224,6 +240,7 @@ def bulk_fields(data, names):
 
 class Page:
     def __init__(self, conn, path, query, fields=None):
+        self.office = office_profile.read(conn)
         self.conn = conn
         self.path = path
         self.query = query
@@ -253,7 +270,8 @@ class Page:
         account = ""
         if self.user:
             if self.user["role"] == auth.ADMIN:
-                nav.extend((link("계정 관리", "/admin/users"), link("감사 기록", "/admin/audit"),
+                nav.extend((link("계정 관리", "/admin/users"), link("사찰 정보", "/admin/office"),
+                            link("감사 기록", "/admin/audit"),
                             link("자료 가져오기", "/admin/import")))
             account = (
                 f'<div class="session-controls"><span>{h(self.user["display_name"])} · {h(self.user["role"])}</span>'
@@ -287,7 +305,7 @@ class Page:
     {'<div class="key-guide"><kbd>/</kbd> 검색 <kbd>Esc</kbd> 돌아가기</div>' if self.user else ''}
   </aside>
   <div class="workspace">
-    <header class="topline"><span>연화사 종무실</span>{account}<time datetime="{today}">{stamp}</time></header>
+    <header class="topline"><span>{h(self.office["office_name"])} 종무실</span>{account}<time datetime="{today}">{stamp}</time></header>
     <main id="main" tabindex="-1">
       <div class="page-head"><h1>{h(title)}</h1>{buttons(back_link, actions) if back_link or actions else ""}</div>
       {alert}
@@ -506,7 +524,7 @@ class Page:
                             + button("검색 결과 문자 준비", class_="secondary"))
         return self.content("축원검색", body, actions=actions)
 
-    def household_form(self, values, path, *, new=False):
+    def household_form(self, values, path, *, new=False, review_fields="", save_label="저장"):
         controls = (
             field("대주 성명", input_box, "head_name", values.get("head_name"), required=True, autofocus=True,
                                        maxlength=60) if new else ""
@@ -514,12 +532,15 @@ class Page:
         controls += (
             field("신도 구분", select_box, "kind", svc.HOUSEHOLD_KINDS, values.get("kind", "신도"),
                                          autofocus=not new)
+            + field("지역번호", input_box, "area_code", values.get("area_code"), inputmode="numeric", maxlength=12)
             + field("전화번호", input_box, "phone", values.get("phone"), type="tel", maxlength=40)
             + field("휴대전화", input_box, "mobile", values.get("mobile"), type="tel", maxlength=40)
             + field("우편번호", input_box, "zipcode", values.get("zipcode"), inputmode="numeric",
                                         maxlength=5, pattern="[0-9]{5}")
             + field("도로명주소", input_box, "road_addr", values.get("road_addr"), maxlength=200)
             + field("상세주소", input_box, "addr_detail", values.get("addr_detail"), maxlength=200)
+            + field("직장", input_box, "workplace", values.get("workplace"), maxlength=100)
+            + field("직장주소", input_box, "workplace_address", values.get("workplace_address"), maxlength=200)
             + field("비고", textarea, "memo", values.get("memo"), maxlength=2000, rows=2, wide=True)
             + '<div class="checks">'
             + check("addr_unknown", "주소불명", svc.flag(values.get("addr_unknown")))
@@ -527,28 +548,80 @@ class Page:
             + "</div>"
         )
         controls += '<p class="hint wide">우편번호와 도로명주소는 직접 입력해 주세요.</p>'
-        return form(path, controls + buttons(button("저장", class_="primary")), class_="form-grid")
+        return form(path, review_fields + controls + buttons(button(save_label, class_="primary")), class_="form-grid")
+
+    def household_changes(self):
+        fields = bulk_fields(self.fields, "kind phone mobile zipcode road_addr addr_detail addr_unknown sms_ok memo")
+        fields.update({key: self.fields[key] for key in svc.HOUSEHOLD_PROFILE_FIELDS if key in self.fields})
+        return fields
+
+    def household_continuation(self):
+        data = self.query if self.fields is None else self.fields
+        if not (data.get("source_household") or data.get("source_member")):
+            return None
+        household_id = svc.record_id(data.get("source_household"), "기존 축원")
+        member_id = svc.record_id(data.get("source_member"), "기준 가족")
+        household = svc.get_household(self.conn, household_id)
+        member = svc.get_member(self.conn, household_id, member_id)
+        nonce = secrets.token_hex(16) if self.fields is None else data.get("continuation_nonce", "")
+        if not re.fullmatch(r"[0-9a-f]{32}", nonce):
+            raise svc.RuleError("기준 가족에서 새 축원 초안을 다시 열어 주세요.")
+        token = db.signed_review(self.conn, "household.continuation", [
+            self.user["id"], household["id"], household["chukwon_no"], member["id"],
+            member["reading_identity"], member["name"], member["mobile"], nonce,
+        ])
+        return household, member, nonce, token
 
     def household_new(self):
+        continuation = self.household_continuation()
+        values = self.fields or {}
+        related = {}
+        review_fields = intro = ""
+        title, save_label, back = "축원입력", "저장", "/chukwon"
+        if continuation:
+            source, member, nonce, token = continuation
+            related = {"source_household": source["id"], "source_member": member["id"], "continuation_nonce": nonce}
+            if self.fields is None:
+                values = {"head_name": member["name"], "mobile": member["mobile"]}
+            source_path = f'/chukwon/{source["id"]}'
+            back = f'{source_path}/member/{member["id"]}'
+            intro = panel("기준 가족", metrics([("기존 축원", link(household_label(source), source_path)),
+                                               ("가족", link(member["name"], back))]))
+            review_fields = (hidden("source_household", source["id"]) + hidden("source_member", member["id"])
+                             + hidden("continuation_nonce", nonce) + hidden("continuation_review", token))
+            title, save_label = "새 축원 초안", "별도 축원 저장"
+
         if self.fields is not None:
-            fields = bulk_fields(self.fields, "kind phone mobile zipcode road_addr addr_detail addr_unknown sms_ok memo")
+            fields = self.household_changes()
             fields["kind"] = self.fields.get("kind", "신도")
-            household_id = self.attempt(lambda: svc.create_household(
-                self.conn, self.fields.get("head_name"), **fields
-            ))
+
+            def save():
+                if continuation:
+                    supplied = self.fields.get("continuation_review", "")
+                    if not re.fullmatch(r"[0-9a-f]{64}", supplied) or not hmac.compare_digest(supplied, token):
+                        raise svc.RuleError("기준 가족 정보가 바뀌었습니다. 다시 확인해 주세요.")
+                    if self.conn.execute("""
+                        SELECT 1 FROM audit_log WHERE actor_id = ? AND action = 'household_new'
+                        AND json_extract(CASE WHEN json_valid(detail_json) THEN detail_json ELSE '{}' END,
+                                         '$.related.continuation_nonce') = ? LIMIT 1
+                    """, (self.user["id"], nonce)).fetchone():
+                        raise svc.RuleError("이 초안에서 새 축원을 이미 저장했습니다.")
+                return svc.create_household(self.conn, self.fields.get("head_name"), **fields)
+
+            household_id = self.attempt(save)
             if household_id is not None:
                 saved = svc.get_household(self.conn, household_id)
-                self.record_update("household", household_id, {}, saved, related={"member": saved["head_member_id"]})
+                self.record_update("household", household_id, {}, saved,
+                                   related={"member": saved["head_member_id"], **related})
                 return self.redirect(f"/chukwon/{household_id}", "household-saved")
-        return self.content("축원입력", panel("신규 축원", self.household_form(
-            self.fields or {}, "/chukwon/new", new=True
-        )), back="/chukwon", status=self.error_status())
+        editor = self.household_form(values, "/chukwon/new", new=True, review_fields=review_fields, save_label=save_label)
+        return self.content(title, intro + panel("신규 축원", editor), back=back, status=self.error_status())
 
     def household(self, household_id, *, status=None):
         record = svc.get_household(self.conn, household_id)
         path = f"/chukwon/{household_id}"
         if self.fields is not None:
-            fields = bulk_fields(self.fields, "kind phone mobile zipcode road_addr addr_detail addr_unknown sms_ok memo")
+            fields = self.household_changes()
             self.attempt(lambda: svc.update_household(self.conn, household_id, **fields))
             if not self.error:
                 self.record_update("household", household_id, record, svc.get_household(self.conn, household_id))
@@ -563,14 +636,14 @@ class Page:
                                             data_confirm="이 가족을 대주로 변경하시겠습니까?")
             family_rows.append((
                 h(row["ord"]), h(row["relation"]), h(row["name"]) + (" " + badge("대주") if is_head else ""),
-                h(format_birth(row)), h(row["mobile"] or "—"),
+                h(row["dharma_name"] or "—"), h(format_birth(row)), h(row["mobile"] or "—"),
                 buttons(link("수정", edit_path, class_="button quiet", aria_label=f'{row["name"]} 가족 수정'), change,
                         domain_links("member", subject=row["name"], household=household_id, member=row["id"])),
             ))
         spirit_rows = [
             (h(row["ord"]), h(row["name"]), h(row["bongwan"] or "—"), h(row["gender"] or "—"),
              h(row["bokwi_name"] or "—"), h(row["relation_to_bokwi"] or "—"),
-             h(f'{row["jesa_month"]}월 {row["jesa_day"]}일' if row["jesa_month"] else "—"),
+             h(format_jesa(row)),
              buttons(link("수정", f'{path}/spirit/{row["id"]}', class_="button quiet",
                           aria_label=f'{row["name"]} 영가 수정'),
                      domain_links("spirit", subject=row["name"], household=household_id, spirit=row["id"])))
@@ -589,7 +662,7 @@ class Page:
                                  data_confirm="현재 저장된 값을 확인합니다. 변경 사항이 있으면 먼저 저장해 주세요.")
         form_values = {**dict(record), **fields} if self.fields is not None else dict(record)
         body = panel("축원 기본 정보", overview + self.household_form(form_values, path))
-        body += panel("가족사항", table(("순서", "관계", "이름", "생년월일", "휴대전화", "관리"), family_rows),
+        body += panel("가족사항", table(("순서", "관계", "이름", "법명(불명)", "생년월일", "휴대전화", "관리"), family_rows),
                       ident="family", action=link("가족입력", f"{path}/member/new", class_="button secondary"))
         body += panel("영가", table(("순서", "영가명", "본관", "성별", "복위", "복위와의 관계", "제사", "관리"),
                                   spirit_rows, "등록된 영가가 없습니다."), ident="spirits",
@@ -651,6 +724,7 @@ class Page:
         if self.fields is not None:
             previous = values.copy()
             changes = bulk_fields(self.fields, "name relation calendar birth_y birth_m birth_d birth_hour mobile ord")
+            changes.update({key: self.fields[key] for key in svc.MEMBER_PROFILE_FIELDS if key in self.fields})
             values.update(changes)
             saved = self.attempt(lambda: svc.save_member(self.conn, household_id, person_id, **changes))
             if saved is not None:
@@ -659,6 +733,7 @@ class Page:
                 return self.redirect_to_section(base, "member-saved", "family")
         controls = (
             field("성명", input_box, "name", values.get("name"), autofocus=True, required=True, maxlength=60)
+            + field("법명(불명)", input_box, "dharma_name", values.get("dharma_name"), maxlength=60)
             + field("관계", input_box, "relation", values.get("relation"), required=True, maxlength=40,
                                        placeholder="예: 배우자")
             + field("음양", select_box, "calendar", (("양", "양력"), ("음", "음력")), values.get("calendar", "양"))
@@ -668,14 +743,19 @@ class Page:
             + field("생시", input_box, "birth_hour", values.get("birth_hour"), maxlength=40)
             + field("휴대전화", input_box, "mobile", values.get("mobile"), type="tel", maxlength=40)
             + field("순서", input_box, "ord", values.get("ord"), type="number", min=1, max=99999)
+            + field("가족 비고", textarea, "family_note", values.get("family_note"), maxlength=2000, rows=2, wide=True)
             + buttons(button("저장", class_="primary"))
         )
         body = form(path, controls, class_="form-grid")
         if person_id and household["head_member_id"] != person_id:
             body += form(f"{path}/delete", button("삭제", class_="danger"), class_="footer-actions",
                          data_confirm="이 가족을 삭제하시겠습니까?")
+        actions = ""
+        if person_id and self.user["role"] in auth.ROLE_POLICY[("household_new", "POST")]:
+            actions = link("새 축원 초안", url("/chukwon/new", source_household=household_id, source_member=person_id),
+                           class_="button secondary")
         return self.content("가족수정" if person_id else "가족입력",
-                            panel(household_label(household), body), back=f"{base}#family",
+                            panel(household_label(household), body), actions=actions, back=f"{base}#family",
                             status=self.error_status())
 
     def member_action(self, household_id, person_id, action):
@@ -698,10 +778,12 @@ class Page:
         base = f"/chukwon/{household_id}"
         path = f"{base}/spirit/{spirit_id or 'new'}"
         values = dict(svc.get_spirit(self.conn, household_id, spirit_id)) if spirit_id else {}
-        names = "name bongwan gender relation_to_bokwi bokwi_member_id death_date jesa_month jesa_day ord"
+        names = "name bongwan gender relation_to_bokwi bokwi_member_id death_date ord jesa_calendar jesa_month jesa_day"
         if self.fields is not None:
             previous = values.copy()
-            changes = bulk_fields(self.fields, names)
+            changes = {name: self.fields[name] for name in names.split() if name in self.fields}
+            if "jesa_calendar" in self.fields or "jesa_leap_month" in self.fields:
+                changes["jesa_leap_month"] = self.fields.get("jesa_leap_month", "")
             values.update(changes)
             saved = self.attempt(lambda: svc.save_spirit(self.conn, household_id, spirit_id, **changes))
             if saved is not None:
@@ -716,8 +798,10 @@ class Page:
             + field("복위와의 관계", input_box, "relation_to_bokwi", values.get("relation_to_bokwi"), maxlength=60)
             + field("복위", select_box, "bokwi_member_id", family, values.get("bokwi_member_id", ""))
             + field("사망일", input_box, "death_date", values.get("death_date"), type="date")
+            + field("제사 달력", select_box, "jesa_calendar", svc.JESA_CALENDARS.items(), values.get("jesa_calendar", ""))
             + field("제사 월", input_box, "jesa_month", values.get("jesa_month"), type="number", min=1, max=12)
             + field("제사 일", input_box, "jesa_day", values.get("jesa_day"), type="number", min=1, max=31)
+            + check("jesa_leap_month", "제사 윤달", svc.flag(values.get("jesa_leap_month")))
             + field("순서", input_box, "ord", values.get("ord"), type="number", min=1, max=99999)
             + buttons(button("저장", class_="primary"))
         )
@@ -728,8 +812,19 @@ class Page:
             body += buttons(link("이 영가 위패 미리보기", url("/spirits/print", code=code), class_="button"))
             body += form(f"{path}/delete", button("삭제", class_="danger"), class_="footer-actions",
                          data_confirm="이 영가를 삭제하시겠습니까?")
-        return self.content("영가수정" if spirit_id else "영가입력",
-                            panel(household_label(household), body), back=f"{base}#spirits",
+        body = panel(household_label(household), body)
+        if spirit_id and self.fields is None and values["jesa_calendar"] and values["jesa_month"] and values["jesa_day"]:
+            year = svc.number(self.query.get("occurrence_year", db.today().year), "기준 연도", 1, 9999)
+            lookup = field("기준 연도", input_box, "occurrence_year", year, type="number", min=1, max=9999, required=True)
+            lookup += buttons(button("확인", class_="secondary"))
+            result = ""
+            if "occurrence_year" in self.query:
+                resolved, message = svc.jesa_occurrence(year, values["jesa_month"], values["jesa_day"],
+                                                       values["jesa_calendar"], values["jesa_leap_month"])
+                caption = f"양력 {resolved.isoformat()}" if resolved else message
+                result = f'<p role="status">{h(caption)}</p>'
+            body += panel("연도별 제사일 확인", form(path, lookup, method="get", class_="filters") + result)
+        return self.content("영가수정" if spirit_id else "영가입력", body, back=f"{base}#spirits",
                             status=self.error_status())
 
     def remove_spirit(self, household_id, spirit_id):
@@ -817,6 +912,8 @@ class Page:
                                    url("/receipts", household=first["household_id"]))
 
     def receipt_new(self):
+        from .domains import receipt_selection
+
         params = self.fields if self.fields is not None else self.query
         household_id = params.get("household", "")
         year = svc.number(params.get("year") or db.today().year, "기부 연도", 1900, 9999)
@@ -829,22 +926,27 @@ class Page:
         )
         body = panel("발급 대상", form("/receipts/new", filters, method="get", class_="filters"))
         user_id = self.user["id"] if self.user else None
+        conflict = False
+        legacy_request = self.fields is not None and not any(
+            key in params for key in ("selection_mode", "selection_stage")
+        )
         if self.fields is not None:
             if household is None:
                 raise svc.RuleError("발급할 축원을 골라 주세요.")
-            receipt_id = self.attempt(lambda: svc.issue_receipt(
-                self.conn, household["id"], year, params.get("ledger_ids", ()),
-                donor_name=params.get("donor_name"), donor_addr=params.get("donor_addr"),
-                donor_birth=params.get("donor_birth"),
-                donor_confirmed=params.get("donor_confirmed") == "1",
-                donor_review=params.get("donor_review", ""), user_id=user_id,
-            ))
-            if receipt_id is not None:
-                self.record_update("receipt", receipt_id, {}, svc.get_receipt(self.conn, receipt_id),
-                                   RECEIPT_AUDIT_VALUES,
-                                   related={"ledger": [item["ledger_id"] for item in
-                                                       svc.receipt_items(self.conn, receipt_id)]})
-                return self.redirect(f"/receipts/{receipt_id}/print", "receipt-issued")
+            if legacy_request:
+                receipt_id = self.attempt(lambda: svc.issue_receipt(
+                    self.conn, household["id"], year, params.get("ledger_ids", ()),
+                    donor_name=params.get("donor_name"), donor_addr=params.get("donor_addr"),
+                    donor_birth=params.get("donor_birth"),
+                    donor_confirmed=params.get("donor_confirmed") == "1",
+                    donor_review=params.get("donor_review", ""), user_id=user_id,
+                ))
+                if receipt_id is not None:
+                    return receipt_selection.issued(self, receipt_id)
+            else:
+                response, conflict = receipt_selection.submit(self, household, year, params)
+                if response is not None:
+                    return response
         if household:
             entries = []
             checked = set(params.get("ledger_ids", ()))
@@ -877,26 +979,38 @@ class Page:
             confirmation = ""
             reviewed_name = donor_name or household["head_name"] or ""
             mismatches = svc.receipt_donor_mismatches(selected, reviewed_name)
-            if donor_id and selected and (mismatches or params.get("donor_confirmed") == "1" or params.get("donor_review")):
+            if legacy_request and donor_id and selected and (
+                mismatches or params.get("donor_confirmed") == "1" or params.get("donor_review")
+            ):
                 label = ("납부자와 기부자가 다름을 확인했습니다" if mismatches
                          else "선택한 기부 내역과 기부자 정보를 확인했습니다")
                 confirmation = check("donor_confirmed", label)
                 confirmation += hidden("donor_review", svc.receipt_review_token(
                     self.conn, household["id"], year, selected, reviewed_name, donor_addr, donor_id, user_id
                 ))
+            if not legacy_request:
+                controls += field(
+                    "기부내용 표시 방식", select_box, "selection_mode", receipt_selection.MODES.items(),
+                    params.get("selection_mode", receipt_selection.PER_ITEM),
+                    hint="발급 가능 전체 합계는 현재 축원과 기부 연도의 발급 가능 내역을 모두 포함합니다.",
+                    wide=True,
+                )
             body += panel("기부내용선택", form(
                 "/receipts/new", hidden("household", household["id"]) + hidden("year", year)
                 + f'<div class="form-grid">{controls}</div>' + eligible + confirmation
-                + buttons(button("발급", class_="primary", disabled=not entries)), class_="stack-form"
+                + buttons(button("발급" if legacy_request else "기부 내용 검토", class_="primary")),
+                class_="stack-form",
             ) if entries else eligible)
         return self.content("기부금영수증 발급", body, back=url("/receipts", household=household_id),
-                            status=self.error_status())
+                            status=HTTPStatus.CONFLICT if conflict else self.error_status())
 
     def receipt_preview(self, receipt_id):
+        from .domains import receipt_selection
+
         receipt = svc.get_receipt(self.conn, receipt_id)
         target = url("/receipts", household=receipt["household_id"])
-        entries = [(h(row["tx_date"]), h(row["account_name"]), h(money(row["amount"])))
-                   for row in svc.receipt_items(self.conn, receipt_id)]
+        items = svc.receipt_items(self.conn, receipt_id)
+        mode = receipt_selection.issued_mode(self.conn, receipt_id)
         # Needs confirmation (EV-106, EV-110, 자료실 data1 55번). 법정 양식 및 필수 항목.
         watermark = '<strong class="void-watermark">취소</strong>' if receipt["voided_at"] else ""
         details = [
@@ -906,12 +1020,14 @@ class Page:
              else svc.MASKED_DONOR_ID), ("기부금 단체", "연화사"),
             ("단체 주소", "가상시 연꽃로 1"), ("고유번호", "000-00-00000"),
         ]
+        if mode != receipt_selection.PER_ITEM:
+            details.append(("표시 방식", receipt_selection.MODES[mode]))
         details_html = "".join(f"<div><dt>{h(label)}</dt><dd>{h(value)}</dd></div>" for label, value in details)
         total = f'금 {svc.korean_amount(receipt["total"])}원정'
         body = (
             f'<article class="print-paper receipt-sheet">{watermark}<h2>기부금영수증</h2>'
             f'<p class="hint">연화사 시제품 · 견본</p><dl class="print-details">{details_html}</dl>'
-            '<h3>기부내용</h3>' + table(("날짜", "구분", "금액"), entries)
+            '<h3>기부내용</h3>' + receipt_selection.display_table(items, mode)
             + f'<p class="receipt-total">합계 <strong>{h(money(receipt["total"]))}</strong> <span>{h(total)}</span></p>'
             + f'<div class="receipt-sign"><p>발급일 <time>{h(receipt["issued_on"])}</time></p>'
               '<p>연화사 <span class="seal">(직인)</span></p></div>'
@@ -920,6 +1036,10 @@ class Page:
             body += (f'<p class="receipt-cancel">취소일 {h(receipt["voided_at"][:10])}'
                      f' · 취소 사유 {h(receipt["void_reason"])}</p>')
         body += "</article>"
+        if mode != receipt_selection.PER_ITEM:
+            body += '<div class="no-print">' + panel(
+                "포함된 기부 내역", receipt_selection.display_table(items, receipt_selection.PER_ITEM)
+            ) + "</div>"
         voided = bool(receipt["voided_at"])
         if voided:
             # Round 9 contract: a cancelled receipt stays viewable but cannot be printed (K21 guard).
@@ -992,7 +1112,7 @@ class Page:
             for row in sorted(registrations, key=lambda item: (item["event_id"], item["slot_no"])):
                 names = ", ".join(person["name"] for person in svc.participants(self.conn, row["id"]))
                 cards.append(
-                    f'<article class="print-paper lamp-card"><p>{h(row["event_year"])}년 · 연화사</p>'
+                    f'<article class="print-paper lamp-card"><p>{h(row["event_year"])}년 · {h(self.office["office_name"])}</p>'
                     f'<h2>{h(row["event_name"])}</h2><p class="lamp-location">{h(row["location_label"])}</p>'
                     f'<p>{h(names or row["applicant"])}</p></article>'
                 )
@@ -1101,13 +1221,15 @@ class Page:
                 if birthday_lists.occurrence_key(row, dated) in ids]
         if len(rows) != len(ids):
             raise svc.NotFound("선택한 생일자 중 찾을 수 없는 자료가 있습니다.")
+        office_contact = " · ".join(filter(None, (self.office["office_address"], self.office["office_phone"])))
+        contact_html = f'<p>{h(office_contact)}</p>' if office_contact else ""
         cards = []
         for row in rows:
             age = row["age"]
             if age is not None and age < 20:
                 wish = "좋아하는 일을 찾아가는 하루하루에 기쁨과 든든한 인연이 함께하기를 바랍니다."
             elif age is not None and age >= 65:
-                wish = "늘 건강하시고 평안한 날들이 이어지기를 연화사에서 기원합니다."
+                wish = f'늘 건강하시고 평안한 날들이 이어지기를 {self.office["office_name"]}에서 기원합니다.'
             else:
                 wish = "새로운 한 해에도 하시는 일마다 평안과 좋은 인연이 함께하기를 기원합니다."
             calendar = "음력" if row["calendar"] == "음" else "양력"
@@ -1118,7 +1240,8 @@ class Page:
                 '<article class="print-paper birthday-letter"><h2>생일을 축하합니다</h2>'
                 f'<p><strong>{h(row["name"])} 님</strong>{h(age_text)}</p>'
                 f'<p>{birthday}</p>'
-                f'<p>생일을 맞으신 것을 축하드립니다. {h(wish)}</p><p>연화사 합장</p></article>'
+                f'<p>생일을 맞으신 것을 축하드립니다. {h(wish)}</p><p>{h(self.office["office_name"])} 합장</p>'
+                f'{contact_html}</article>'
             )
         return self.print_document("생일 편지 미리보기", '<div class="print-stack">' + "".join(cards) + "</div>",
                                    url("/birthdays", **scope))
@@ -1821,6 +1944,8 @@ class Page:
                 link("지출 입력", url("/ledger/new", date=day, direction="지출", return_to=back), class_="button secondary"),
             ])
         actions.append(link("일일 결산", url("/ledger/close", date=day), class_="button secondary"))
+        if self.user["role"] in (auth.ADMIN, auth.CLERK):
+            actions.append(link("이체 증빙", "/ledger/bank-evidence", class_="button secondary"))
         heading = f'{day} · {"결산 완료" if snapshot else "거래 내역"}'
         body = panel("날짜 조회", form("/ledger", controls, method="get", class_="filters"))
         body += panel(heading, ledger_metrics(svc.totals(records)) + ledger_table(records, back))
@@ -1957,6 +2082,23 @@ class Page:
             direction=self.query.get("direction", ""), status=self.query.get("status", ""),
             account_id=self.query.get("account_id"), worker=self.query.get("worker", ""),
         ))
+
+    def admin_office(self):
+        values = self.office
+        if self.fields is not None:
+            result = self.attempt(lambda: office_profile.save(self.conn, self.fields))
+            if result is not None:
+                previous, updated = result
+                changed = tuple(key for key in updated if updated[key] != previous[key])
+                self.record_write("office_profile", 1, *changed)
+                return self.redirect("/admin/office", "office-saved")
+            values = values | self.fields
+        controls = "".join(
+            field(label, input_box, key, values.get(key), maxlength=limit, required=key == "office_name")
+            for key, (label, limit) in office_profile.LABELS.items()
+        ) + buttons(button("저장", class_="primary"))
+        return self.content("사찰 정보", panel("종무실 표시 정보", form("/admin/office", controls, class_="form-grid")),
+                            status=self.error_status())
 
     def memorial_archives(self):
         archives = memorial_archive.workbooks(self.conn)
@@ -2400,6 +2542,7 @@ ROUTES = (
     (r"/admin/users", "admin_users", "GET POST"),
     (r"/admin/users/([0-9]{1,18})", "admin_user", "GET POST"),
     (r"/admin/audit", "admin_audit", "GET"),
+    (r"/admin/office", "admin_office", "GET POST"),
     (r"/admin/import", "admin_import", "GET POST"),
     (r"/admin/temple-archive", "memorial_archives", "GET"),
     (r"/admin/temple-archive/import", "memorial_archive_import", "GET POST"),
@@ -2547,7 +2690,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def post_fields(self, path):
         content_type = self.headers.get_content_type()
-        is_import = path in ("/admin/import", "/admin/temple-archive/import")
+        is_import = path in ("/admin/import", "/admin/temple-archive/import", "/ledger/bank-evidence")
         is_message = path == "/messages"
         is_upload = (is_import or is_message) and content_type == "multipart/form-data"
         if not is_upload and content_type != "application/x-www-form-urlencoded":

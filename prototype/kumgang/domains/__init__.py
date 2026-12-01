@@ -48,6 +48,8 @@ def _r(pattern, module, handler, **roles):
 
 # Lane ownership: module file kumgang/domains/<module>.py
 ROUTES = (
+    _r(r"/ledger/bank-evidence", "bank_evidence", "intake", GET=STAFF, POST=STAFF),
+    _r(rf"/ledger/bank-evidence/{ID}", "bank_evidence", "detail", GET=STAFF, POST=STAFF),
     _r(r"/ledger/closing", "ledger_closing", "batch", GET=STAFF, POST=ONLY_ADMIN),
     _r(r"/spirits", "memorial_directory", "index", GET=ALL),
     _r(r"/spirits/print", "memorial_directory", "preview", GET=ALL),
@@ -127,6 +129,8 @@ LINKS = {
 
 # Notice keys lane handlers may pass to page.redirect(path, notice).
 NOTICES = {
+    "bank-evidence-saved": "이체 증빙 초안을 저장했습니다.",
+    "bank-evidence-posted": "증빙에 연결한 지출을 기록했습니다.",
     "batch-closed": "검토한 날짜의 결산을 저장했습니다.",
     "term-extended": "기간을 연장하고 새 동참금을 등록했습니다.",
     "arrears-adjusted": "미수 금액을 정정했습니다.",

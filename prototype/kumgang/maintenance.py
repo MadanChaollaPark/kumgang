@@ -48,6 +48,10 @@ def snapshot_structure(version, required):
         for table, names in columns.items():
             added.setdefault(table, set()).update(names)
 
+    if version < 19:
+        add({"spirit": set(db.JESA_COLUMNS)})
+    if version < 18:
+        added_tables.add("bank_evidence")
     if version < 17:
         add({table: set(columns) for table, columns in db.PROFILE_COLUMNS.items()})
     if version < 16:

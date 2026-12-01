@@ -277,7 +277,7 @@ def print_rite(page, rite_id):
     details_block = f'<dl class="print-details">{details_html}</dl>'
     content = details_block + inscription if kind == KINDS[0] else inscription + details_block
     body = ('<div class="print-stack"><article class="print-paper receipt-sheet">'
-            f'<h2>{h(title)}</h2><p class="hint">연화사 · 견본</p>{content}'
-            '<div class="receipt-sign"><p>연화사 <span class="seal">(직인)</span></p></div>'
+            f'<h2>{h(title)}</h2><p class="hint">{h(page.office["office_name"])} · 견본</p>{content}'
+            f'<div class="receipt-sign"><p>{h(page.office["office_name"])} <span class="seal">(직인)</span></p></div>'
             '</article></div>')
     return page.print_document(preview, body, back)
