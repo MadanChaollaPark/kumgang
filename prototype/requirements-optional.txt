@@ -1,0 +1,2 @@
+korean-lunar-calendar==0.4.0
+xlrd==2.0.2

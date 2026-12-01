@@ -2,6 +2,7 @@
 
 import argparse
 from hashlib import sha256
+from importlib.util import module_from_spec, spec_from_file_location
 import json
 import os
 from pathlib import Path
@@ -16,7 +17,7 @@ args = parser.parse_args()
 target = (Path.cwd() / args.output).resolve()
 required = {
     "README.md", "PARITY_MATRIX.md", "prototype/README.md", "prototype/run.py",
-    "prototype/run_tests.sh", "walkthroughs/REPORT.md", "walkthroughs/output.log",
+    "prototype/run_tests.sh", "prototype/requirements-optional.txt", "walkthroughs/REPORT.md", "walkthroughs/output.log",
     "walkthroughs/run.sh", "walkthroughs/run_walkthroughs.py", "tools/package.sh",
     "tools/package.py", "tools/check_release.sh", "tools/check_release.py",
 }
@@ -81,7 +82,6 @@ def checked_images(image_paths):
 
 images = checked_images(image_paths)
 # Every discovered scenario (core A-G plus walkthroughs/scenarios/*.py) must have passed in this run.
-from importlib.util import module_from_spec, spec_from_file_location
 spec = spec_from_file_location("kumgang_release_walkthroughs", root / "walkthroughs/run_walkthroughs.py")
 walkthroughs = module_from_spec(spec)
 spec.loader.exec_module(walkthroughs)

@@ -48,6 +48,7 @@ def _r(pattern, module, handler, **roles):
 
 # Lane ownership: module file kumgang/domains/<module>.py
 ROUTES = (
+    _r(r"/ledger/closing", "ledger_closing", "batch", GET=STAFF, POST=ONLY_ADMIN),
     _r(r"/spirits", "memorial_directory", "index", GET=ALL),
     _r(r"/spirits/print", "memorial_directory", "preview", GET=ALL),
     # K17 · lane k17-term · term.py
@@ -124,6 +125,7 @@ LINKS = {
 
 # Notice keys lane handlers may pass to page.redirect(path, notice).
 NOTICES = {
+    "batch-closed": "검토한 날짜의 결산을 저장했습니다.",
     "term-extended": "기간을 연장하고 새 동참금을 등록했습니다.",
     "arrears-adjusted": "미수 금액을 정정했습니다.",
     "jae49-saved": "49재 일정을 저장했습니다.",

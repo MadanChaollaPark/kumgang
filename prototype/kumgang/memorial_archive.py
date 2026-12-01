@@ -6,8 +6,11 @@ import json
 from pathlib import PureWindowsPath
 
 from . import auth, db
-from . import local_memorial
+from . import local_lantern, local_memorial
 from . import services as svc
+
+
+ARCHIVE_EXTENSIONS = (".xlsx", ".xls", ".xlt")
 
 
 def live_workspace(conn):
@@ -21,8 +24,8 @@ def require_live(conn):
 
 def source_display_name(value):
     label = svc.clean(PureWindowsPath(value).name, "파일 이름", required=True, limit=255)
-    if PureWindowsPath(label).suffix.lower() != ".xlsx":
-        raise svc.RuleError("위패 대장 XLSX 사본을 선택해 주세요.")
+    if PureWindowsPath(label).suffix.lower() not in ARCHIVE_EXTENSIONS:
+        raise svc.RuleError("XLSX, XLS 또는 XLT 사찰 대장 사본을 선택해 주세요.")
     return label
 
 
@@ -30,7 +33,10 @@ def pending_import(conn, source_name, raw, actor):
     if actor["role"] != auth.ADMIN:
         raise svc.RuleError("관리자만 위패 자료를 이관할 수 있습니다.")
     require_live(conn)
-    workbook = local_memorial.parse_memorial_workbook(raw)
+    if PureWindowsPath(source_name).suffix.lower() in (".xls", ".xlt"):
+        workbook = local_lantern.parse_lantern_workbook(raw)
+    else:
+        workbook = local_memorial.parse_memorial_workbook(raw)
     saved = conn.execute("SELECT 1 FROM memorial_archive WHERE digest = ?", (workbook.sha256,)).fetchone()
     summary = {
         "sha256": workbook.sha256,

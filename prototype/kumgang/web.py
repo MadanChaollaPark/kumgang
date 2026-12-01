@@ -1958,11 +1958,10 @@ class Page:
         ]
         actions = ""
         if memorial_archive.live_workspace(self.conn):
-            actions = link("위패 대장 이관", "/admin/temple-archive/import", class_="button primary")
+            actions = link("사찰 대장 이관", "/admin/temple-archive/import", class_="button primary")
         return self.content(
-            "위패 자료 보관함",
-            '<p>위패 대장 사본의 원래 행 번호와 기록을 확인할 수 있습니다.</p>'
-            + table(("대장", "시트", "보관 행", "이관 날짜"), rows, "보관된 위패 대장이 없습니다."),
+            "위패·등 접수 자료 보관함",
+            table(("대장", "시트", "보관 행", "이관 날짜"), rows, "보관된 사찰 대장이 없습니다."),
             actions=actions, back="/admin/import",
         )
 
@@ -1971,10 +1970,10 @@ class Page:
         path = "/admin/temple-archive/import"
         back = "/admin/temple-archive"
         if self.fields is None:
-            upload = field("위패 대장 사본 (XLSX)", input_box, "file", type="file",
-                           accept=".xlsx", required=True, autofocus=True)
+            upload = field("사찰 대장 사본 (XLSX, XLS, XLT)", input_box, "file", type="file",
+                           accept=".xlsx,.xls,.xlt", required=True, autofocus=True)
             return self.content(
-                "위패 대장 이관",
+                "사찰 대장 이관",
                 form(path, upload + buttons(button("검토 시작", class_="primary")),
                      enctype="multipart/form-data", class_="stack-form"),
                 back=back,
@@ -1991,21 +1990,29 @@ class Page:
             return self.redirect(back + "/" + summary["sha256"])
         raw = self.fields["file"]
         _, summary, token = memorial_archive.pending_import(self.conn, filename, raw, self.user)
+        archive_title = "등 접수 대장" if summary["format"] == "lantern-register" else "위패 대장"
         if summary["already_saved"]:
-            return self.content("이미 이관한 위패 대장",
+            return self.content("이미 이관한 " + archive_title,
                                 link("보관한 자료 보기", back + "/" + summary["sha256"]), back=back)
-        counts = table(("원본 행", "검토 필요 행", "영가 입력 칸"),
-                       [(h(summary["rows"]), h(summary["review_rows"]), h(summary["memorial_values"]))])
+        columns = ("원본 행", "검토 필요 행")
+        values = (h(summary["rows"]), h(summary["review_rows"]))
+        if summary["format"] != "lantern-register":
+            columns += ("영가 입력 칸",)
+            values += (h(summary["memorial_values"]),)
+        counts = table(columns, [values])
         controls = (
             hidden("stage", "commit") + hidden("filename", filename) + hidden("review_token", token)
             + hidden("payload", urlsafe_b64encode(raw).decode("ascii"))
-            + buttons(button("위패 보관 확정", class_="primary"))
+            + buttons(button("보관 확정", class_="primary"))
         )
-        return self.content("위패 대장 이관 검토", f"<p>{h(filename)}</p>" + counts + form(path, controls), back=back)
+        return self.content(archive_title + " 이관 검토", f"<p>{h(filename)}</p>" + counts + form(path, controls), back=back)
 
     def memorial_archive_detail(self, digest):
         workbook, rows = memorial_archive.workbook_rows(self.conn, digest)
         labels = {
+            "number-only": "번호만 기재",
+            "sheet-note": "시트 메모",
+            "cell-error": "원본 셀 오류",
             "conflicting-merge-groups": "병합 범위가 서로 다름",
             "group-names-differ": "병합 범위에서 명단이 다름",
             "merged-cell-has-value": "병합 아래에 별도 값이 있음",
@@ -2015,6 +2022,7 @@ class Page:
             "index-only": "순번만 기재",
         }
         base = "/admin/temple-archive/" + digest
+        lantern = workbook["workbook_format"] == "lantern-register"
         review = self.query.get("review") == "1"
         if review:
             rows = [row for row in rows if row["issues"]]
@@ -2026,12 +2034,19 @@ class Page:
         start = (page - 1) * page_size
         display = []
         for row in rows[start:start + page_size]:
+            status = "<br>".join(h(labels.get(issue, issue)) for issue in row["issues"])
+            if lantern:
+                source = f'{row["source_sheet"]} · {row["source_line"]}행'
+                source_values = "<br>".join(f'{h(cell["label"])} {h(cell["value"])}'
+                                            for cell in row["source_cells"] if cell["column"] not in ("A", "B", "C"))
+                display.append((link(source, f'{base}/{row["row_number"]}'), h(row["sequence"]),
+                                h(row["applicant"]), h(row["dharma_name"]), source_values, status))
+                continue
             source = str(row["row_number"])
             if row["group_row_number"] != row["row_number"]:
                 source += f' (병합 시작 {row["group_row_number"]}행)'
             memorial = "<br>".join(h(entry["relationship"] + " · " + entry["value"])
                                     for entry in row["entries"])
-            status = "<br>".join(h(labels.get(issue, issue)) for issue in row["issues"])
             display.append((
                 link(source, f'{base}/{row["row_number"]}'), h(row["sequence"]), h(row["applicant"]),
                 h(row["dharma_name"]),
@@ -2042,15 +2057,17 @@ class Page:
         for label, number in (("이전 페이지", page - 1), ("다음 페이지", page + 1)):
             if 1 <= number <= maximum_page:
                 pagination.append(link(label, base + f"?page={number}&review={int(review)}"))
+        headers = (("원본 위치", "번호", "신도명", "불명", "접수 기록", "검토") if lantern else
+                   ("원본 행", "순번", "명단·이름", "법명", "영가수", "영가 기록", "신청", "비고", "입금 확인", "검토"))
         body = (
             f'<p>{h(workbook["source_name"])} · {h(workbook["worksheet"])} · '
             f'{len(rows)}행 · {page}/{maximum_page} 페이지</p>'
             + link("전체 행" if review else "검토 필요 행", base + ("?review=0" if review else "?review=1"))
-            + table(("원본 행", "순번", "명단·이름", "법명", "영가수", "영가 기록", "신청", "비고", "입금 확인", "검토"),
-                    display, "해당하는 행이 없습니다.")
+            + table(headers, display, "해당하는 행이 없습니다.")
             + " ".join(pagination)
         )
-        return self.content("위패 대장 확인", body, back="/admin/temple-archive")
+        return self.content("등 접수 대장 확인" if lantern else "위패 대장 확인", body,
+                            back="/admin/temple-archive")
 
     def memorial_archive_row(self, digest, row_value):
         row_number = svc.record_id(row_value, "원본 행")
@@ -2058,6 +2075,13 @@ class Page:
         path = f"{back}/{row_number}"
         source = memorial_archive.source_row(self.conn, digest, row_number)
         row = source["row"]
+        if "source_cells" in row:
+            if self.fields is not None:
+                raise svc.RuleError("등 접수 대장 행에서는 원본 내용을 조회할 수 있습니다.")
+            heading = h(source["source_name"]) + " · " + h(row["source_sheet"]) + f' · {row["source_line"]}행'
+            values = [(h(cell["column"]), h(cell["label"]), h(cell["value"])) for cell in row["source_cells"]]
+            return self.content("등 접수 대장 행", f"<p>{heading}</p>" + table(("열", "구분", "원본 값"), values),
+                                back=back)
         if self.fields is not None:
             stage = svc.choice(self.fields.get("stage"), "연결 단계", ("confirm", "remove"))
             if stage == "remove":
@@ -2122,7 +2146,7 @@ class Page:
             contents = ('<p>최대 5MB, 자료 50,000행까지 검토할 수 있습니다.</p>'
                         + form("/admin/import", upload + buttons(button("검토 시작", class_="primary")),
                                enctype="multipart/form-data", class_="stack-form") + exports)
-            archived = link("위패 자료 보관함", "/admin/temple-archive", class_="button secondary")
+            archived = link("위패·등 접수 자료 보관함", "/admin/temple-archive", class_="button secondary")
             return self.content("자료 가져오기", panel("신도 자료", contents) + archived)
         stage = svc.choice(self.fields.get("stage"), "가져오기 단계", ("upload", "review", "commit"))
         filename = self.fields.get("filename", "")
@@ -2235,6 +2259,9 @@ class Page:
                        "account_id": account_id, "worker": worker}
             actions = buttons(*(link(f"{kind} 내보내기", url(f"/export/ledger.{ext}", **filters),
                                      class_="button secondary") for kind, ext in (("CSV", "csv"), ("Excel", "xlsx"))))
+            days = (date.fromisoformat(end) - date.fromisoformat(start)).days
+            closing = url("/ledger/closing", **{"from": start if days <= 365 else end, "to": end})
+            actions += buttons(link("여러 날 결산 검토", closing, class_="button secondary"))
         body += panel(legend, actions + ledger_metrics(svc.totals(records)) + ledger_table(records, back))
         return self.content("수입지출현황", body, back="/ledger")
 
@@ -2422,7 +2449,7 @@ ROUTES = tuple((re.compile(pattern), name, methods.split()) for pattern, name, m
 
 def parse_form(data, *, max_fields=2048, extra_multiple=()):
     params = parse_qs(data, keep_blank_values=True, max_num_fields=max_fields)
-    multiple = {"member_ids", "spirit_ids", "ledger_ids", "household_ids", *extra_multiple}
+    multiple = {"member_ids", "spirit_ids", "ledger_ids", "household_ids", "close_dates", *extra_multiple}
     return {key: values if key in multiple else values[-1] for key, values in params.items()}
 
 

@@ -126,6 +126,14 @@ def actor_password():
     return configured if configured is not None else getpass("작업 관리자 비밀번호: ")
 
 
+def save_exit_backup(database, directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    stamp = db.now().strftime("%Y%m%d-%H%M%S")
+    target = directory / f"kumgang-{stamp}-{secrets.token_hex(4)}.db"
+    maintenance.backup_database(database, target)
+    return target
+
+
 def run_import(database, filename, *, username, password, choices, commit=False, token="", memorial=False):
     if not database.is_file():
         raise ValueError("먼저 사무실 자료 파일을 초기화해 주세요.")
@@ -162,13 +170,15 @@ def main():
     parser.add_argument("--port", type=int, default=8765, help="로컬 포트 (기본값 8765)")
     parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="자료 파일 경로")
     parser.add_argument("--live", action="store_true", help="새 사찰 자료에 가상 예시를 넣지 않습니다.")
+    parser.add_argument("--backup-on-exit", type=Path, metavar="DIR", help="정상 종료 시 백업을 저장할 폴더")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--reset", action="store_true", help="시제품 자료를 초기 예시로 되돌립니다.")
     mode.add_argument("--add-user", metavar="NAME", help="로컬 계정을 추가하고 종료합니다.")
     mode.add_argument("--backup", type=Path, metavar="PATH", help="검사한 백업 파일을 만들고 종료합니다.")
     mode.add_argument("--restore", type=Path, metavar="PATH", help="백업을 검사하고 자료 파일에 복원합니다.")
     mode.add_argument("--import", dest="import_path", type=Path, metavar="PATH", help="신도 CSV/XLSX를 검토합니다.")
-    mode.add_argument("--archive-memorial", type=Path, metavar="XLSX", help="위패 대장 사본을 검토합니다.")
+    mode.add_argument("--archive-records", "--archive-memorial", dest="archive_memorial", type=Path,
+                      metavar="FILE", help="위패·등 접수 대장 사본을 검토합니다.")
     parser.add_argument("--check", action="store_true", help="자료 파일을 준비하고 서버 없이 종료합니다.")
     parser.add_argument("--role", choices=auth.ROLES, help="추가할 계정 역할 (기본값 종무원)")
     parser.add_argument("--actor", help="복원, 가져오기 또는 계정 추가를 수행할 관리자 아이디")
@@ -190,12 +200,14 @@ def main():
         parser.error("확정에는 --import 또는 --archive-memorial이 필요합니다.")
     if args.choice and not args.import_path:
         parser.error("검토 선택에는 --import가 필요합니다.")
-    if args.archive_memorial and args.archive_memorial.suffix.lower() != ".xlsx":
-        parser.error("--archive-memorial에는 XLSX 사본을 선택해 주세요.")
+    if args.archive_memorial and args.archive_memorial.suffix.lower() not in memorial_archive.ARCHIVE_EXTENSIONS:
+        parser.error("--archive-records에는 XLSX, XLS 또는 XLT 사본을 선택해 주세요.")
     if bool(args.review_token) != args.commit:
         parser.error("--commit과 --review-token을 함께 입력해 주세요.")
     if args.check and any((args.backup, args.restore, args.add_user, import_path)):
         parser.error("--check는 초기화에서 사용할 수 있습니다.")
+    if args.backup_on_exit and any((args.check, args.backup, args.restore, args.add_user, import_path)):
+        parser.error("--backup-on-exit는 서버 실행에서 사용할 수 있습니다.")
     path = args.db.expanduser().resolve()
     if args.live and path == DEFAULT_DB:
         parser.error("--live에는 시연 자료와 별도의 --db 경로가 필요합니다.")
@@ -232,6 +244,9 @@ def main():
                 server.serve_forever()
             except KeyboardInterrupt:
                 pass
+        if args.backup_on_exit:
+            saved = save_exit_backup(path, args.backup_on_exit.expanduser().resolve())
+            print(f"종료 백업 저장: {saved}", flush=True)
     except (EOFError, OSError, sqlite3.Error, ValueError) as exc:
         parser.exit(1, f"실행하지 못했습니다. {exc}\n")
 

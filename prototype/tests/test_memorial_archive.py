@@ -95,6 +95,16 @@ class MemorialArchiveTests(unittest.TestCase):
             self.assertEqual((origin["row_count"], len(rows)), (2, 2))
             self.assertIsNone(auth.verify_audit_chain(conn))
 
+    def test_exit_backup_uses_distinct_verified_files(self):
+        directory = self.root / "backups"
+        first = run.save_exit_backup(self.database, directory)
+        second = run.save_exit_backup(self.database, directory)
+        self.assertNotEqual(first, second)
+        self.assertEqual({first, second}, set(directory.iterdir()))
+        for path in (first, second):
+            with maintenance.open_readonly(path) as conn:
+                self.assertEqual(maintenance.validate_snapshot(conn), db.SCHEMA_VERSION)
+
     def test_manual_memorial_link_keeps_full_source_and_rejects_stale_target(self):
         self.source.write_bytes(workbook([(), (), MEMORIAL_HEADERS,
                                          ("가상 명단", "", "", "가상 기록 두 사람")]))
