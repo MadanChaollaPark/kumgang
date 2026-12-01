@@ -355,7 +355,7 @@ class PackagingTests(unittest.TestCase):
         with (self.root / "PARITY_MATRIX.md").open("a") as matrix:
             matrix.write("\n[추가 화면](walkthroughs/screenshots/fictional_missing.png)\n")
         sync_run_hashes(self.root / "walkthroughs/REPORT.md", self.root / "walkthroughs/screenshots")
-        result = subprocess.run(["bash", str(self.root / "tools/package.sh")], cwd=self.root,
+        result = subprocess.run([sys.executable, "-B", str(self.root / "tools/package.py")], cwd=self.root,
                                 capture_output=True, text=True, timeout=10)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("화면 캡처가 없습니다.", result.stderr)

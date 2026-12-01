@@ -504,7 +504,7 @@ class DiscoveryContractTests(unittest.TestCase):
         (PROTOTYPE / "data").mkdir(exist_ok=True)
         with TemporaryDirectory(dir=PROTOTYPE / "data") as temporary:
             root = Path(temporary)
-            for name in ("tools/package.sh", "PARITY_MATRIX.md", "walkthroughs/REPORT.md",
+            for name in ("tools/package.py", "PARITY_MATRIX.md", "walkthroughs/REPORT.md",
                          "walkthroughs/run_walkthroughs.py"):
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 copyfile(ROOT / name, root / name)
@@ -521,7 +521,7 @@ class DiscoveryContractTests(unittest.TestCase):
             report.write_text(source.replace(summary[0], summary[0].replace(f"통과 {summary[1]}", "통과 1", 1)),
                               encoding="utf-8")
             output = root / "out.zip"
-            result = subprocess.run(["bash", "tools/package.sh", "--output", str(output)], cwd=root,
+            result = subprocess.run([sys.executable, "-B", "tools/package.py", "--output", str(output)], cwd=root,
                                     capture_output=True, text=True, timeout=30)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("시나리오 수", result.stderr)

@@ -234,14 +234,14 @@ class ReleaseGateTests(unittest.TestCase):
         source = PROTOTYPE.parent
         (self.root / "tools").mkdir()
         (self.root / "walkthroughs/screenshots").mkdir(parents=True)
-        for name in ("tools/package.sh", "tools/check_release.sh", "PARITY_MATRIX.md",
+        for name in ("tools/package.py", "tools/check_release.py", "PARITY_MATRIX.md",
                      "walkthroughs/REPORT.md", "walkthroughs/screenshots/a_household.png"):
             copyfile(source / name, self.root / name)
         self.report = self.root / "walkthroughs/REPORT.md"
         self.output = self.root / "output.zip"
 
     def reject(self, message):
-        result = subprocess.run(["bash", "tools/package.sh", "--output", str(self.output)], cwd=self.root,
+        result = subprocess.run([sys.executable, "-B", "tools/package.py", "--output", str(self.output)], cwd=self.root,
                                 text=True, capture_output=True, timeout=10)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(message, result.stderr)
@@ -289,7 +289,7 @@ class ReleaseGateTests(unittest.TestCase):
         with ZipFile(self.output, "w") as archive:
             archive.writestr("README.md", "가상 이전 배포 파일")
         before = sha256(self.output.read_bytes()).digest()
-        result = subprocess.run(["bash", "tools/check_release.sh", str(candidate), str(self.output)],
+        result = subprocess.run([sys.executable, "-B", "tools/check_release.py", str(candidate), str(self.output)],
                                 cwd=self.root, text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 1)
         self.assertIn("배포 목록과 압축을 푼 파일 목록이 일치하지 않습니다", result.stderr)
