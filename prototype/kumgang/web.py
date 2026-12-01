@@ -754,19 +754,30 @@ class Page:
 
     def household_history(self, household_id):
         household = svc.get_household(self.conn, household_id)
-        rows = svc.registrations(self.conn, household_id=household_id)
-        payment_rows = [
-            (link(f'{row["event_name"]} · {row["reg_no"]}번', f'/intake/{row["id"]}'),
-             h(payment["paid_on"]), h(money(payment["amount"])), h(payment["method"]),
-             badge(payment["ledger_status"]), h(payment["memo"]))
-            for row in rows for payment in svc.payments(self.conn, row["id"])
-        ]
-        related = svc.ledger_rows(self.conn, household_id=household_id)
-        body = panel("행사 동참", registration_table(rows))
-        body += panel("회비 납부내역", table(("행사 · 접수번호", "입금일", "금액", "구분", "원장 상태", "내역"),
-                                            payment_rows, "납부내역이 없습니다."))
-        body += panel("시주 및 원장 내역", ledger_table(related, self.path), ident="history")
-        return self.content(f'동참/시주 조회 · {household["head_name"]}', body, back=f"/chukwon/{household_id}")
+        start, end = self.query.get("date", ""), self.query.get("end", "")
+        activity = self.attempt(lambda: svc.household_activity(self.conn, household_id, start, end))
+        if activity is not None:
+            start, end = activity["start"], activity["end"]
+        filters = (
+            field("시작일", input_box, "date", start, type="date")
+            + field("마지막 날", input_box, "end", end, type="date")
+            + buttons(button("조회", class_="primary"), link("전체 기간", self.path, class_="button secondary"))
+        )
+        body = panel("조회 기간", form(self.path, filters, method="get", class_="filters")
+                     + '<p class="hint">동참은 접수일, 납부는 입금일, 원장은 거래일로 조회합니다. 빈 날짜는 제한하지 않습니다.</p>')
+        if activity is not None:
+            payment_rows = [
+                (link(f'{row["event_name"]} · {row["reg_no"]}번', f'/intake/{row["registration_id"]}'),
+                 h(row["paid_on"]), h(money(row["amount"])), h(row["method"]),
+                 badge(row["ledger_status"]), h(row["memo"])) for row in activity["payments"]
+            ]
+            body += panel("행사 동참", registration_table(activity["participation"], show_created_on=True))
+            body += panel("회비 납부내역", table(("행사 · 접수번호", "입금일", "금액", "구분", "원장 상태", "내역"),
+                                                payment_rows, "납부내역이 없습니다."))
+            return_to = url(self.path, date=start, end=end)
+            body += panel("시주 및 원장 내역", ledger_table(activity["ledger"], return_to), ident="history")
+        return self.content(f'동참/시주 조회 · {household["head_name"]}', body, back=f"/chukwon/{household_id}",
+                            status=self.error_status())
 
     def member_editor(self, household_id, person_id=None):
         household = svc.get_household(self.conn, household_id)
@@ -2754,17 +2765,20 @@ def slot_grid(slots, selected, registration_id=None, *, prefix="", autofocus=Fal
     )
 
 
-def registration_table(rows):
+def registration_table(rows, *, show_created_on=False):
     entries = [
         (link(f'{row["event_year"]} · {row["event_name"]}', f'/intake/{row["id"]}'),
-         h(row["reg_no"]), link(household_label(row), f'/chukwon/{row["household_id"]}'),
+         h(row["reg_no"]), *((h(row["created_on"]),) if show_created_on else ()),
+         link(household_label(row), f'/chukwon/{row["household_id"]}'),
          h(row["applicant"]), h(row["location_label"] or "—"), h(money(row["pledged"])),
          h(money(row["paid"])), h(money(row["outstanding"])), badge(row["payment_status"]),
          link("입금", f'/intake/{row["id"]}/pay', class_="button quiet") if row["payment_status"] == "미수" else "")
         for row in rows
     ]
-    return table(("행사", "접수번호", "축원", "신청자", "등 위치", "동참금",
-                  "입금액", "미납금", "상태", "관리"), entries, "접수 내역이 없습니다.")
+    date_heading = ("접수일",) if show_created_on else ()
+    balance_headings = ("누적 입금액", "현재 미납금") if show_created_on else ("입금액", "미납금")
+    return table(("행사", "접수번호", *date_heading, "축원", "신청자", "등 위치", "동참금",
+                  *balance_headings, "상태", "관리"), entries, "접수 내역이 없습니다.")
 
 
 def account_controls(accounts, selected, locked=False):

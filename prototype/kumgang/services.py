@@ -620,6 +620,22 @@ def payments(conn, registration_id):
     """, (registration_id,)).fetchall()
 
 
+def household_activity(conn, household_id, start=None, end=None):
+    start = date_value(start, "시작일", optional=True)
+    end = date_value(end, "마지막 날", optional=True)
+    ledger = ledger_rows(conn, start, end, household_id=household_id)
+    participation = [row for row in registrations(conn, household_id=household_id)
+                     if (start is None or row["created_on"] >= start) and (end is None or row["created_on"] <= end)]
+    payment_rows = conn.execute("""
+        SELECT p.*, l.status AS ledger_status, r.reg_no, e.name AS event_name
+        FROM payment p JOIN ledger l ON l.id = p.ledger_id
+        JOIN registration r ON r.id = p.registration_id JOIN event e ON e.id = r.event_id
+        WHERE r.household_id = ? AND (? IS NULL OR p.paid_on >= ?) AND (? IS NULL OR p.paid_on <= ?)
+        ORDER BY r.created_on DESC, r.id DESC, p.paid_on, p.id
+    """, (household_id, start, start, end, end)).fetchall()
+    return {"start": start, "end": end, "participation": participation, "payments": payment_rows, "ledger": ledger}
+
+
 def validate_slot(conn, event, slot_id, registration_id=None):
     if event["intake_type"] == "일반접수":
         if slot_id:
