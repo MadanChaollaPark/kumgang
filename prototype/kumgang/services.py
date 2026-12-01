@@ -145,6 +145,26 @@ def get_spirit(conn, household_id, spirit_id):
     return row
 
 
+SAVED_ROAD_ADDRESS_LIMIT = 20
+
+
+def saved_road_addresses(conn, query):
+    query = clean(query, "도로명 또는 우편번호", required=True)
+    postal_search = query.isdecimal()
+    if postal_search and not re.fullmatch(r"[0-9]{5}", query):
+        raise RuleError("우편번호를 다섯 자리 숫자로 입력해 주세요.")
+    return conn.execute("""
+        WITH eligible AS (
+            SELECT zipcode, trim(road_addr, ' ' || char(9) || char(10) || char(13)) AS road_addr
+            FROM household WHERE addr_unknown = 0 AND flags_review = 0
+              AND zipcode GLOB '[0-9][0-9][0-9][0-9][0-9]'
+        )
+        SELECT DISTINCT zipcode, road_addr FROM eligible
+        WHERE road_addr != '' AND ((? AND zipcode = ?) OR (NOT ? AND instr(road_addr, ?) > 0))
+        ORDER BY road_addr, zipcode LIMIT ?
+    """, (postal_search, query, postal_search, query, SAVED_ROAD_ADDRESS_LIMIT + 1)).fetchall()
+
+
 def household_values(fields):
     zipcode = clean(fields.get("zipcode"), "우편번호", limit=5)
     if zipcode and not re.fullmatch(r"[0-9]{5}", zipcode):

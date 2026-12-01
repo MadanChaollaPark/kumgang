@@ -59,6 +59,7 @@ ROLE_POLICY = {
     ("archive_household", "GET"): (ADMIN,),
     ("member_export", "GET"): (ADMIN, CLERK), ("ledger_export", "GET"): (ADMIN, CLERK),
     ("modum_settings", "GET"): (ADMIN,), ("modum_export", "GET"): (ADMIN, CLERK),
+    ("saved_road_address_lookup", "GET"): (ADMIN, CLERK),
     ("receipt_statement", "GET"): (ADMIN, CLERK),
     ("account_password", "GET"): ROLES, ("account_password", "POST"): ROLES,
     ("logout", "POST"): ROLES,

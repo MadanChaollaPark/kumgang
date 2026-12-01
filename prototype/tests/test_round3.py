@@ -89,7 +89,7 @@ class RoundThreeHTTP(WebFixture):
         fixtures = {
             "/chukwon/new": dict(head_name="대주 성명", kind="신도 구분", area_code="지역번호", phone="전화번호",
                                  mobile="휴대전화", zipcode="우편번호", road_addr="도로명주소", addr_detail="상세주소",
-                                 workplace="직장", workplace_address="직장주소", memo="비고",
+                                 workplace="직장", workplace_address="직장주소", memo="비고", road_lookup_query="저장 주소 검색",
                                  **{"choice-addr_unknown-1": "주소불명", "choice-sms_ok-1": "문자 수신 동의"}),
             "/chukwon/1/member/new": dict(name="성명", dharma_name="법명(불명)", relation="관계", calendar="음양", birth_y="생년",
                                           birth_m="생월", birth_d="생일", birth_hour="생시", mobile="휴대전화",

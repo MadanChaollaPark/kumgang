@@ -161,3 +161,63 @@ if (smsAudience) {
   smsAudience.addEventListener("change", update);
   update();
 }
+
+const roadLookup = document.querySelector("[data-road-lookup]");
+if (roadLookup) {
+  const query = roadLookup.querySelector("[data-road-lookup-query]");
+  const submit = roadLookup.querySelector("[data-road-lookup-submit]");
+  const status = roadLookup.querySelector("[data-road-lookup-status]");
+  const choices = roadLookup.querySelector("[data-road-lookup-choices]");
+  const form = roadLookup.closest("form");
+  const postalCode = form.elements.namedItem("zipcode");
+  const roadAddress = form.elements.namedItem("road_addr");
+  const detail = form.elements.namedItem("addr_detail");
+  let searchGeneration = 0;
+
+  function addChoice(result) {
+    const choice = document.createElement("button");
+    choice.type = "button";
+    choice.className = "quiet";
+    choice.textContent = result.textContent;
+    choice.addEventListener("click", () => {
+      postalCode.value = result.dataset.roadResultZip;
+      roadAddress.value = result.dataset.roadResultAddress;
+      status.textContent = "우편번호와 도로명주소를 채웠습니다.";
+      detail.focus();
+    });
+    choices.append(choice);
+  }
+
+  async function searchRoadAddresses() {
+    const generation = ++searchGeneration;
+    choices.replaceChildren();
+    status.textContent = "저장 주소를 찾고 있습니다.";
+    try {
+      const params = new URLSearchParams({ q: query.value.trim() });
+      const response = await fetch(`/chukwon/road-addresses?${params}`);
+      if (!response.ok && response.status !== 422) throw new Error("Lookup failed");
+      const documentText = await response.text();
+      if (generation !== searchGeneration) return;
+      const fragment = new DOMParser().parseFromString(documentText, "text/html")
+        .querySelector("[data-road-lookup-response]");
+      if (!fragment) throw new Error("Lookup response missing");
+      status.textContent = fragment.querySelector("[data-road-result-status]").textContent;
+      for (const result of fragment.querySelectorAll("[data-road-result-zip]")) addChoice(result);
+    } catch {
+      if (generation === searchGeneration) status.textContent = "저장 주소를 불러오지 못했습니다. 주소를 직접 입력할 수 있습니다.";
+    }
+  }
+
+  query.addEventListener("input", () => {
+    searchGeneration++;
+    choices.replaceChildren();
+    status.textContent = "";
+  });
+  query.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.isComposing) return;
+    event.preventDefault();
+    searchRoadAddresses();
+  });
+  submit.addEventListener("click", searchRoadAddresses);
+  roadLookup.hidden = false;
+}

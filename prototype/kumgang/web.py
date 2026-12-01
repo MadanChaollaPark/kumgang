@@ -549,6 +549,13 @@ class Page:
         return self.content("축원검색", body, actions=actions)
 
     def household_form(self, values, path, *, new=False, review_fields="", save_label="저장"):
+        lookup = ""
+        if self.user and self.user["role"] in auth.ROLE_POLICY[("saved_road_address_lookup", "GET")]:
+            lookup = ('<details class="wide" data-road-lookup hidden><summary>저장 주소 찾기</summary>'
+                      + field("저장 주소 검색", input_box, "road_lookup_query", type="search", maxlength=200,
+                              placeholder="도로명 또는 우편번호 5자리", data_road_lookup_query=True)
+                      + buttons(button("주소 검색", type="button", class_="secondary", data_road_lookup_submit=True))
+                      + '<p role="status" data-road-lookup-status></p><div data-road-lookup-choices></div></details>')
         controls = (
             field("대주 성명", input_box, "head_name", values.get("head_name"), required=True, autofocus=True,
                                        maxlength=60) if new else ""
@@ -559,6 +566,7 @@ class Page:
             + field("지역번호", input_box, "area_code", values.get("area_code"), inputmode="numeric", maxlength=12)
             + field("전화번호", input_box, "phone", values.get("phone"), type="tel", maxlength=40)
             + field("휴대전화", input_box, "mobile", values.get("mobile"), type="tel", maxlength=40)
+            + lookup
             + field("우편번호", input_box, "zipcode", values.get("zipcode"), inputmode="numeric",
                                         maxlength=5, pattern="[0-9]{5}")
             + field("도로명주소", input_box, "road_addr", values.get("road_addr"), maxlength=200)
@@ -571,8 +579,22 @@ class Page:
             + check("sms_ok", "문자 수신 동의", svc.flag(values.get("sms_ok")))
             + "</div>"
         )
-        controls += '<p class="hint wide">우편번호와 도로명주소는 직접 입력해 주세요.</p>'
+        controls += '<p class="hint wide">우편번호와 도로명주소는 직접 입력할 수 있습니다.</p>'
         return form(path, review_fields + controls + buttons(button(save_label, class_="primary")), class_="form-grid")
+
+    def saved_road_address_lookup(self):
+        matches = self.attempt(lambda: svc.saved_road_addresses(self.conn, self.query.get("q"))) or []
+        shown = matches[:svc.SAVED_ROAD_ADDRESS_LIMIT]
+        message = self.error or (f"저장 주소 {len(shown)}건" if shown else "해당하는 저장 주소가 없습니다.")
+        if len(matches) > len(shown):
+            message += " 표시 범위를 좁히려면 도로명을 더 입력하세요."
+        choices = "".join(
+            button(f'{row["road_addr"]} · {row["zipcode"]}', type="button", class_="quiet",
+                   data_road_result_zip=row["zipcode"], data_road_result_address=row["road_addr"])
+            for row in shown
+        )
+        return self.error_status(), (f'<div data-road-lookup-response><p data-road-result-status>{h(message)}</p>'
+                                     f'{choices}</div>')
 
     def household_changes(self):
         fields = bulk_fields(self.fields, "kind phone mobile zipcode road_addr addr_detail addr_unknown sms_ok memo")
@@ -2816,6 +2838,7 @@ ROUTES = (
     (r"/", "home", "GET"),
     (r"/chukwon", "chukwon", "GET"),
     (r"/chukwon/new", "household_new", "GET POST"),
+    (r"/chukwon/road-addresses", "saved_road_address_lookup", "GET"),
     (r"/chukwon/([0-9]{1,18})", "household", "GET POST"),
     (r"/chukwon/([0-9]{1,18})/delete", "remove_household", "POST"),
     (r"/chukwon/([0-9]{1,18})/flags/confirm", "confirm_household_flags", "POST"),
