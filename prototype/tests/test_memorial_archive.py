@@ -234,3 +234,36 @@ class MemorialArchiveWebTests(WebFixture):
             self.assertEqual([item[0] for item in saved], ["가상 청련"])
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM ledger").fetchone()[0], initial_ledger_count)
             self.assertEqual(memorial_archive.source_row(conn, digest, 5)["row"], row)
+
+    def test_legacy_memorial_draft_rechecks_newly_matching_household_before_saving(self):
+        database = self.db_path.parent / "legacy-temple.db"
+        with patch.dict(os.environ, {"KUMGANG_ADMIN_PASSWORD": self.passwords["admin"]}):
+            run.prepare_database(database, live=True)
+        self.server.db_path = database
+        self.cookies["admin"] = self.login_as("admin")
+        raw = workbook([(), (), LEGACY_MEMORIAL_HEADERS, ("가상 신청자", "가상 불명", "", "가상 영가 기록")])
+        imported = HiddenFields()
+        imported.feed(self.upload("legacy.xlsx", raw, path="/admin/temple-archive/import")[2])
+        status, headers, _ = self.request("/admin/temple-archive/import", imported.fields)
+        self.assertEqual(status, 303)
+        original = headers["Location"] + "/4"
+        draft = original + "/household"
+        self.assertIn(draft, self.get(original, "가상 영가 기록"))
+        stale = HiddenFields()
+        stale.feed(self.get(draft, "이전 판본"))
+        entered = {"head_name": "가상 별도 세대", "head_dharma_name": "가상 불명", "kind": "신도"}
+        with closing(db.connect(database)) as conn:
+            svc.create_household(conn, "가상 신청자")
+        self.assertEqual(self.request(draft, stale.fields | entered)[0], 422)
+
+        fresh = HiddenFields()
+        fresh.feed(self.get(draft, "기존 축원과 다른 세대임을 확인했습니다"))
+        self.assertEqual(self.request(draft, fresh.fields | entered)[0], 422)
+        self.assertEqual(self.request(draft, fresh.fields | entered | {"different_household": "1"})[0], 303)
+        with maintenance.open_readonly(database) as conn:
+            heads = conn.execute("""
+                SELECT m.name, h.sms_ok FROM household h JOIN member m ON m.id = h.head_member_id ORDER BY h.id
+            """)
+            self.assertEqual([tuple(row) for row in heads], [("가상 신청자", 0), ("가상 별도 세대", 0)])
+            for table in ("spirit", "registration", "payment", "ledger"):
+                self.assertEqual(conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)

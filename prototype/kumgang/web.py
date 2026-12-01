@@ -2572,14 +2572,16 @@ class Page:
                                     + hidden("code", target["public_code"]) + hidden("review_token", token)
                                     + buttons(button("연결 확정", class_="primary")))
                 body += panel("연결할 기록 확인", comparison + confirmation)
-        return self.content("위패 대장 행", body, back=back)
+        actions = link("축원 초안", path + "/household", class_="button primary") if row["applicant"].strip() else ""
+        return self.content("위패 대장 행", body, actions=actions, back=back)
 
     def archive_household(self, digest, row_value):
         row_number = svc.record_id(row_value, "원본 행")
         source = memorial_archive.source_row(self.conn, digest, row_number)
         row = source["row"]
-        if "source_cells" not in row or not row["applicant"].strip():
-            raise svc.RuleError("원본에 신도명이 있는 등 접수 행을 선택해 주세요.")
+        applicant = row["applicant"].strip()
+        if not applicant:
+            raise svc.RuleError("원본에 신청자 이름이 있는 대장 행을 선택해 주세요.")
         back = f"/admin/temple-archive/{digest}/{row_number}"
         path = back + "/household"
         recorded = self.conn.execute("""
@@ -2591,7 +2593,14 @@ class Page:
         """, (digest, row_number)).fetchone()
         if recorded:
             raise svc.RuleError("이 대장 행에서 새 축원을 이미 저장했습니다.")
-        review = db.signed_review(self.conn, "archive_household", [self.user["id"], digest, row_number])
+        candidates = self.conn.execute("""
+            SELECT h.id, h.chukwon_no, m.name AS head_name, m.dharma_name
+            FROM household h JOIN member m ON m.id = h.head_member_id AND m.household_id = h.id
+            WHERE m.name = ? ORDER BY h.chukwon_no, h.id
+        """, (applicant,)).fetchall()
+        review = db.signed_review(self.conn, "archive_household", [
+            self.user["id"], self.session_token, digest, row_number, [tuple(match) for match in candidates],
+        ])
         values = self.fields or {"head_name": row["applicant"], "head_dharma_name": row["dharma_name"]}
         if self.fields is not None:
             supplied = self.fields.get("archive_review", "")
@@ -2599,6 +2608,8 @@ class Page:
                 raise svc.RuleError("원본 행과 새 축원 초안을 다시 확인해 주세요.")
 
             def save():
+                if candidates and not svc.flag(self.fields.get("different_household")):
+                    raise svc.RuleError("같은 이름의 축원과 대조하고 별도 세대인지 확인해 주세요.")
                 with db.atomic(self.conn):
                     fields = self.household_changes()
                     fields["kind"] = self.fields.get("kind", "신도")
@@ -2615,21 +2626,27 @@ class Page:
                                    related={"digest": digest, "row": row_number,
                                             "member": saved["head_member_id"]})
                 return self.redirect(f'/chukwon/{saved["id"]}', "household-saved")
-        heading = f'{h(source["source_name"])} · {h(row["source_sheet"])} · {row["source_line"]}행'
-        candidates = [
-            link(household_label(match), f'/chukwon/{match["id"]}')
-            for match in svc.search_households(self.conn, query=row["applicant"][:60])
-            if match["head_name"] == row["applicant"].strip()
-        ]
-        intro = panel("원본 기록", f'<p>{heading}</p><p>신도명 {h(row["applicant"])} · 불명 {h(row["dharma_name"])}</p>')
+        sheet = row.get("source_sheet", source["worksheet"])
+        source_line = row.get("source_line", row_number)
+        heading = f'{h(source["source_name"])} · {h(sheet)} · {h(source_line)}행'
+        if source["workbook_format"] == "memorial-2015-legacy":
+            heading += " · 이전 판본"
+        intro = panel("원본 기록", f'<p>{heading}</p><p>신청자 {h(applicant)} · 불명 {h(row["dharma_name"])}</p>')
+        confirm = ""
         if candidates:
-            intro += panel("동일한 이름의 기존 축원", buttons(*candidates))
+            matches = [(link(household_label(match), f'/chukwon/{match["id"]}'), h(match["dharma_name"]))
+                       for match in candidates]
+            intro += panel("동일한 이름의 기존 축원", table(("축원", "대주 법명"), matches))
+            confirm = check("different_household", "기존 축원과 다른 세대임을 확인했습니다",
+                            svc.flag(values.get("different_household")), required=True)
         review_fields = (
             hidden("archive_review", review)
             + field("대주 법명(불명)", input_box, "head_dharma_name", values.get("head_dharma_name"), maxlength=60)
+            + confirm
         )
         editor = self.household_form(values, path, new=True, review_fields=review_fields, save_label="축원 초안 저장")
-        return self.content("등 접수 대장 축원 초안", intro + panel("새 축원", editor), back=back,
+        title = "등 접수 대장" if "source_cells" in row else "위패 대장"
+        return self.content(title + " 축원 초안", intro + panel("새 축원", editor), back=back,
                             status=self.error_status())
 
     def admin_import(self):
