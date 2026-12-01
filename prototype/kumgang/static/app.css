@@ -286,7 +286,7 @@ td .button { white-space: nowrap; }
 .postal-letter.postal-alternate { width: min(100%, 124mm); }
 .postal-letter header, .postal-letter footer { margin-block: 4mm; break-inside: avoid; }
 .postal-letter :is(header, footer) p { margin-block: 2px; }
-.postal-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.postal-text, .birthday-letter-body { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 @media print {
   .receipt-office-review { display: none !important; }

@@ -1,6 +1,7 @@
 """Shared birthday search and annual greeting-scope filters."""
 
 from datetime import date
+import re
 
 from . import db, services as svc
 from .calendar_entries import date_range, dated_birthdays
@@ -11,6 +12,7 @@ PEOPLE = (("", "대주와 가족"), ("head", "대주"), ("family", "대주 외 �
 ADDRESSES = (("", "전체 주소"), ("mailable", "우편 발송 가능"), ("review", "주소 확인 필요"))
 SORTS = (("birthday", "생일"), ("name", "이름"), ("number", "축원번호"))
 DIRECTIONS = (("asc", "오름차순"), ("desc", "내림차순"))
+LETTER_BODY_LIMIT = 2000
 LABELS = {
     "start": "양력 시작 월일", "end": "양력 끝 월일", "min_age": "최소 나이", "max_age": "최대 나이",
     "kind": "신도 구분", "basis": "생일 기준", "year": "기준 연도", "people": "대상 범위",
@@ -20,6 +22,15 @@ OPTION_LABELS = {
     "basis": dict(BASIS), "people": dict(PEOPLE), "address": dict(ADDRESSES), "sort": dict(SORTS),
     "direction": dict(DIRECTIONS), "whole_year": {"1": "예"},
 }
+
+
+def literal_letter_body(value):
+    text = value.replace("\r\n", "\n").replace("\r", "\n")
+    if len(text) > LETTER_BODY_LIMIT:
+        raise svc.RuleError(f"편지 본문은 {LETTER_BODY_LIMIT:,}자까지 입력할 수 있습니다.")
+    if re.search(r"[\x00-\x08\x0b-\x1f\x7f]", text):
+        raise svc.RuleError("편지 본문에서 사용할 수 없는 문자를 지워 주세요.")
+    return text if text.strip() else ""
 
 
 def search_scope(params):

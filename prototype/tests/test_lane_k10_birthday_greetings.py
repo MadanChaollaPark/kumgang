@@ -1,15 +1,16 @@
 """K10 birthday list, letters and recurring greeting verification."""
 
-from contextlib import closing
-from datetime import date
-from html import unescape
+from contextlib import closing, redirect_stderr
+from datetime import date, timedelta
+from html import escape, unescape
+from io import StringIO
 import json
 import re
 from unittest.mock import patch
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
-from test_web import WebFixture, auth, db, svc
-from kumgang import calendar_entries, maintenance
+from test_web import BufferedHTTPConnection, WebFixture, auth, db, svc, web
+from kumgang import birthday_lists, calendar_entries, maintenance
 
 
 PRESETS = "/birthdays/presets"
@@ -68,6 +69,81 @@ class BirthdayGreetingsHTTP(WebFixture):
         self.assertIn("2026-05-20", html)
         invalid = {**scope, "member_ids": f"{unknown}:2026-05-12"}
         self.assertEqual(self.request("/birthdays/letter?" + urlencode(invalid))[0], 404)
+
+    def test_custom_letter_body_is_literal_scoped_and_read_only(self):
+        _, first = self.person("가상본문받는분", day=10)
+        _, second = self.person("가상본문다른분", day=11)
+        _, outside = self.person("가상칠월사진", month=7)
+        scope = {"basis": "calendar", "year": "2027", "start": "05-10", "end": "05-11", "sort": "name"}
+        selected = {**scope, "member_ids": [f"{first}:2027-05-10", f"{second}:2027-05-11"]}
+        path = "/birthdays/letter"
+        standard_url = f"{path}?{urlencode(selected, doseq=True)}"
+        marker = "가상편지봄편지 🌸"
+        typed = f'\r\n{marker} <script>literal</script>\r\n  둘째 줄 {{이름}} & "인사"'
+        printed = escape(typed.replace("\r\n", "\n"))
+        viewer = self.as_user("viewer")
+        staff = self.as_user("clerk")
+        default = self.get(standard_url, "생일을 맞으신 것을 축하드립니다.")
+        self.assertIn("축하편지 편집", default)
+        self.assertIn('action="/birthdays/letter" method="post"', default)
+        self.assertIn(f'name="member_ids" value="{first}:2027-05-10"', default)
+        viewer_default = self.request(standard_url, headers=viewer)[2]
+        self.assertIn("생일을 맞으신 것을 축하드립니다.", viewer_default)
+        self.assertNotIn("축하편지 편집", viewer_default)
+        self.assertEqual(self.request(path, {**selected, "letter_body": typed}, viewer)[0], 403)
+
+        with self.connection() as conn:
+            conn.execute("UPDATE session SET last_seen = ? WHERE user_id = ?",
+                         ((db.now() - timedelta(minutes=2)).isoformat(), self.user_ids["clerk"]))
+            before = list(conn.iterdump())
+        logs = StringIO()
+        with redirect_stderr(logs), closing(BufferedHTTPConnection(self.server, handler_class=web.Handler)) as client:
+            client.request("POST", path, urlencode({**selected, "letter_body": typed}, doseq=True).encode(),
+                           {"Content-Type": "application/x-www-form-urlencoded", **staff})
+            with closing(client.getresponse()) as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.getheader("Cache-Control"), "no-store")
+                self.assertIsNone(response.getheader("Location"))
+                body = response.read().decode()
+        self.assertEqual(body.count(f'<p class="birthday-letter-body">{printed}</p>'), 2)
+        self.assertNotIn("<script>literal</script>", body)
+        self.assertNotIn("생일을 맞으신 것을 축하드립니다.", body)
+        self.assertNotIn("가상칠월사진", body)
+        self.assertIn("가상본문받는분 님", body)
+        self.assertIn("2027-05-10", body)
+        back = unescape(re.search(r'<a href="([^"]+)"[^>]*data-back-link', body)[1])
+        back_url = urlsplit(back)
+        self.assertEqual(back_url.path, "/birthdays")
+        self.assertEqual(dict(parse_qsl(back_url.query)), scope)
+        self.assertIn("POST /birthdays/letter 200", logs.getvalue())
+        self.assertNotIn(marker, logs.getvalue())
+        self.assertNotIn("letter_body", logs.getvalue())
+        with self.connection() as conn:
+            self.assertEqual(list(conn.iterdump()), before)
+        self.assertNotIn(marker, self.get(back, "생일관리"))
+        tampered = {**scope, "member_ids": f"{outside}:2027-07-10", "letter_body": typed}
+        status, _, error = self.request(path, tampered, staff)
+        self.assertEqual(status, 404)
+        self.assertNotIn(marker, error)
+        from_query = self.get(standard_url + "&" + urlencode({"letter_body": typed}), "생일을 맞으신 것을 축하드립니다.")
+        self.assertNotIn(marker, from_query)
+
+    def test_custom_letter_blank_restores_age_wishes_and_invalid_body_cannot_print(self):
+        household, member = self.person("가상연령본문")
+        with self.connection() as conn:
+            svc.save_member(conn, household, member, birth_y=2015)
+        fields = {"member_ids": member, "year": "2027", "start": "05-10", "end": "05-10"}
+        path = "/birthdays/letter"
+        status, _, body = self.request(path, {**fields, "letter_body": " \n\t "})
+        self.assertEqual(status, 200)
+        self.assertIn("좋아하는 일을 찾아가는 하루하루", body)
+        for invalid in ("가" * (birthday_lists.LETTER_BODY_LIMIT + 1), "가상\x00문구"):
+            with self.subTest(length=len(invalid)):
+                status, _, body = self.request(path, {**fields, "letter_body": invalid})
+                self.assertEqual(status, 422)
+                self.assertIn("축하편지 편집", body)
+                self.assertIn("data-print-button autofocus disabled", body)
+                self.assertNotIn('class="birthday-letter-body"', body)
 
     def test_preset_recomputes_recipients_by_year_and_rejects_stale_consent(self):
         prior, member = self.person("가상과거동의")

@@ -1342,18 +1342,42 @@ class Page:
         return self.content("생일관리", body, status=self.error_status())
 
     def birthday_letters(self):
-        scope = birthday_lists.search_scope(self.query)
+        editing = self.fields is not None
+        params = self.fields if editing else self.query
+        scope = birthday_lists.search_scope(params)
         dated = birthday_lists.dated_scope(scope)
-        selection = self.query.get("member_ids", ()) or self.query.get("ids", "")
+        selection = params.get("member_ids", ()) or params.get("ids", "")
         ids = (set(svc.selection_tokens(selection)) if dated
                else set(map(str, svc.selected_ids(selection, "생일자"))))
         if not ids:
             self.error = "편지를 인쇄할 생일자를 하나 이상 선택해 주세요."
+            if editing:
+                self.query = scope
             return self.birthdays()
         rows = [row for row in birthday_lists.find(self.conn, scope)
                 if birthday_lists.occurrence_key(row, dated) in ids]
         if len(rows) != len(ids):
             raise svc.NotFound("선택한 생일자 중 찾을 수 없는 자료가 있습니다.")
+        back = url("/birthdays", **scope)
+        title = "생일 편지 미리보기"
+        raw_body = self.fields.get("letter_body", "") if editing else ""
+        letter_body = self.attempt(lambda: birthday_lists.literal_letter_body(raw_body))
+        editor = ""
+        if self.user["role"] in auth.ROLE_POLICY[("birthday_letters", "POST")]:
+            carried = "".join(hidden(key, value) for key, value in scope.items()) + "".join(
+                hidden("member_ids", birthday_lists.occurrence_key(row, dated)) for row in rows
+            )
+            # HTML consumes one leading line feed when parsing a textarea.
+            editor_value = "\n" + (letter_body or "")
+            controls = carried + field(
+                "편지 본문", textarea, "letter_body", editor_value, rows=5, wide=True,
+                maxlength=birthday_lists.LETTER_BODY_LIMIT,
+                hint="비워 두면 연령별 기본 문구를 사용합니다.",
+            ) + buttons(button("작성한 편지 미리보기", class_="primary"))
+            editor = (f'<details class="no-print"{" open" if editing else ""}><summary>축하편지 편집</summary>'
+                      + form("/birthdays/letter", controls, class_="form-grid") + '</details>')
+        if letter_body is None:
+            return self.print_document(title, editor, back, status=self.error_status(), printable=False)
         office_contact = " · ".join(filter(None, (self.office["office_address"], self.office["office_phone"])))
         contact_html = f'<p>{h(office_contact)}</p>' if office_contact else ""
         cards = []
@@ -1365,6 +1389,7 @@ class Page:
                 wish = f'늘 건강하시고 평안한 날들이 이어지기를 {self.office["office_name"]}에서 기원합니다.'
             else:
                 wish = "새로운 한 해에도 하시는 일마다 평안과 좋은 인연이 함께하기를 기원합니다."
+            message = letter_body or f"생일을 맞으신 것을 축하드립니다. {wish}"
             calendar = "음력" if row["calendar"] == "음" else "양력"
             age_text = f" · {age}세" if age is not None else ""
             birthday = (h(row["birthday_date"]) if dated
@@ -1373,11 +1398,10 @@ class Page:
                 '<article class="print-paper birthday-letter"><h2>생일을 축하합니다</h2>'
                 f'<p><strong>{h(row["name"])} 님</strong>{h(age_text)}</p>'
                 f'<p>{birthday}</p>'
-                f'<p>생일을 맞으신 것을 축하드립니다. {h(wish)}</p><p>{h(self.office["office_name"])} 합장</p>'
+                f'<p class="birthday-letter-body">{h(message)}</p><p>{h(self.office["office_name"])} 합장</p>'
                 f'{contact_html}</article>'
             )
-        return self.print_document("생일 편지 미리보기", '<div class="print-stack">' + "".join(cards) + "</div>",
-                                   url("/birthdays", **scope))
+        return self.print_document(title, editor + '<div class="print-stack">' + "".join(cards) + "</div>", back)
 
     def modum_review(self, criteria, group_id, target):
         group = svc.get_modum(self.conn, self.fields.get("group"))
@@ -3067,7 +3091,7 @@ ROUTES = (
     (r"/spirits/mail", "memorial_mail", "POST"),
     (r"/print/(chukwon|spirit-chukwon|lamp|wipae|labels|combined|envelope|roster|dues-card)", "print_preview", "GET"),
     (r"/birthdays", "birthdays", "GET"),
-    (r"/birthdays/letter", "birthday_letters", "GET"),
+    (r"/birthdays/letter", "birthday_letters", "GET POST"),
     (r"/modum", "modum", "GET POST"),
     (modum_deletion.PATH, "modum_delete_households", "POST"),
     (r"/modum/settings/new", "modum_settings", "GET POST"),
@@ -3139,7 +3163,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 # Hold the write lock from permission checking through the business write and audit.
                 route = self.find_route(page.path)
-                review_only = (route[0] in ("admin_import", "memorial_archive_import") and fields is not None
+                letter_preview = self.command == "POST" and route[0] == "birthday_letters"
+                review_only = letter_preview or (route[0] in ("admin_import", "memorial_archive_import") and fields is not None
                                and fields.get("stage") != "commit")
                 write_scope = (self.command == "POST" and route[0] not in (None, "login")
                                and auth.TOKEN.fullmatch(token) and not review_only)
