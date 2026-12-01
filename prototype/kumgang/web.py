@@ -2703,22 +2703,28 @@ class Page:
         """, (digest, row_number)).fetchone()
         if recorded:
             raise svc.RuleError("이 대장 행에서 새 축원을 이미 저장했습니다.")
+        values = self.fields if self.fields is not None else {
+            "head_name": row["applicant"], "head_dharma_name": row["dharma_name"],
+        }
+        entered_name = values.get("head_name", "").strip()
         candidates = self.conn.execute("""
-            SELECT h.id, h.chukwon_no, m.name AS head_name, m.dharma_name
+            SELECT h.*, m.name AS head_name, m.dharma_name, m.relation AS head_relation,
+                   m.calendar AS head_calendar, m.birth_y, m.birth_m, m.birth_d, m.birth_hour,
+                   m.mobile AS head_mobile, m.ord AS head_order, m.family_note
             FROM household h JOIN member m ON m.id = h.head_member_id AND m.household_id = h.id
-            WHERE m.name = ? ORDER BY h.chukwon_no, h.id
-        """, (applicant,)).fetchall()
+            WHERE m.name IN (?, ?) ORDER BY h.chukwon_no, h.id
+        """, (applicant, entered_name)).fetchall()
         review = db.signed_review(self.conn, "archive_household", [
             self.user["id"], self.session_token, digest, row_number, [tuple(match) for match in candidates],
         ])
-        values = self.fields or {"head_name": row["applicant"], "head_dharma_name": row["dharma_name"]}
-        if self.fields is not None:
-            supplied = self.fields.get("archive_review", "")
-            if not hmac.compare_digest(review.encode("ascii"), supplied.encode("utf-8")):
-                raise svc.RuleError("원본 행과 새 축원 초안을 다시 확인해 주세요.")
-
+        supplied = values.get("archive_review", "")
+        reviewed = hmac.compare_digest(review.encode("ascii"), supplied.encode("utf-8"))
+        acknowledged = reviewed and svc.flag(values.get("different_household"))
+        if self.fields is not None and not reviewed:
+            self.error = "원본 행과 동일한 이름의 기존 축원을 다시 확인해 주세요."
+        elif self.fields is not None:
             def save():
-                if candidates and not svc.flag(self.fields.get("different_household")):
+                if candidates and not acknowledged:
                     raise svc.RuleError("같은 이름의 축원과 대조하고 별도 세대인지 확인해 주세요.")
                 with db.atomic(self.conn):
                     fields = self.household_changes()
@@ -2744,11 +2750,12 @@ class Page:
         intro = panel("원본 기록", f'<p>{heading}</p><p>신청자 {h(applicant)} · 불명 {h(row["dharma_name"])}</p>')
         confirm = ""
         if candidates:
-            matches = [(link(household_label(match), f'/chukwon/{match["id"]}'), h(match["dharma_name"]))
+            matches = [(link(household_label(match), f'/chukwon/{match["id"]}'), h(match["dharma_name"]),
+                        "원본 신청자" if match["head_name"] == applicant else "입력한 대주")
                        for match in candidates]
-            intro += panel("동일한 이름의 기존 축원", table(("축원", "대주 법명"), matches))
+            intro += panel("동일한 이름의 기존 축원", table(("축원", "대주 법명", "일치 기준"), matches))
             confirm = check("different_household", "기존 축원과 다른 세대임을 확인했습니다",
-                            svc.flag(values.get("different_household")), required=True)
+                            acknowledged, required=True)
         review_fields = (
             hidden("archive_review", review)
             + field("대주 법명(불명)", input_box, "head_dharma_name", values.get("head_dharma_name"), maxlength=60)

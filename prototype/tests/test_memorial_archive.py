@@ -274,3 +274,79 @@ class MemorialArchiveWebTests(WebFixture):
             self.assertEqual([tuple(row) for row in heads], [("가상 신청자", 0), ("가상 별도 세대", 0)])
             for table in ("spirit", "registration", "payment", "ledger"):
                 self.assertEqual(conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
+
+    def test_edited_head_name_requires_fresh_candidate_review_and_acknowledgement(self):
+        digest = "b" * 64
+        row = {"applicant": "가상 원본 신청자", "dharma_name": "가상 원본 법명"}
+        with closing(db.connect(self.db_path)) as conn:
+            conn.execute("INSERT INTO memorial_archive VALUES (?, ?, ?, ?, ?, ?)",
+                         (digest, "가상 대장.xlsx", "enshrinement-2020", "가상 시트", "2026-01-01", 1))
+            conn.execute("INSERT INTO memorial_archive_row VALUES (?, 4, ?)", (digest, json.dumps(row)))
+            existing = svc.create_household(conn, "가상 이미 있는 대주", phone="02-000-7730")
+            existing_head = svc.get_household(conn, existing)["head_member_id"]
+            svc.save_member(conn, existing, existing_head, dharma_name="가상 기존 법명")
+            counts_before = self.record_counts(conn)
+        path = f"/admin/temple-archive/{digest}/4/household"
+        page = self.get(path, "가상 원본 신청자")
+        self.assertNotIn("동일한 이름의 기존 축원", page)
+        original = HiddenFields()
+        original.feed(page)
+        edited = {"head_name": "  가상 이미 있는 대주  ", "head_dharma_name": "가상 수정 법명", "kind": "비신도",
+                  "mobile": "010-0000-7731", "memo": "가상 입력 <메모>", "different_household": "1"}
+        status, _, new_review = self.request(path, original.fields | edited)
+        self.assertEqual(status, 422)
+        self.assertIn(f'href="/chukwon/{existing}"', new_review)
+        self.assertIn("입력한 대주", new_review)
+        self.assertIn("가상 기존 법명", new_review)
+        self.assertIn('name="head_name" value="  가상 이미 있는 대주  "', new_review)
+        self.assertIn('name="mobile" value="010-0000-7731"', new_review)
+        self.assertIn("가상 입력 &lt;메모&gt;", new_review)
+        self.assertNotIn('name="different_household" value="1" type="checkbox" checked', new_review)
+        reviewed = HiddenFields()
+        reviewed.feed(new_review)
+        self.assertNotEqual(reviewed.fields["archive_review"], original.fields["archive_review"])
+        with closing(db.connect(self.db_path)) as conn:
+            self.assertEqual(self.record_counts(conn), counts_before)
+
+        other_session = {"Cookie": self.login_as("admin")}
+        self.assertEqual(self.request(path, reviewed.fields | edited, other_session)[0], 422)
+        with closing(db.connect(self.db_path)) as conn:
+            svc.save_member(conn, existing, existing_head, family_note="가상 대주 수정")
+        status, _, changed_revision = self.request(path, reviewed.fields | edited)
+        self.assertEqual(status, 422)
+        self.assertIn(f'href="/chukwon/{existing}"', changed_revision)
+        reviewed.feed(changed_revision)
+        with closing(db.connect(self.db_path)) as conn:
+            source_match = svc.create_household(conn, row["applicant"])
+            counts_after_existing_changes = self.record_counts(conn)
+        status, _, changed = self.request(path, reviewed.fields | edited)
+        self.assertEqual(status, 422)
+        self.assertIn(f'href="/chukwon/{source_match}"', changed)
+        self.assertIn("원본 신청자", changed)
+        self.assertIn("입력한 대주", changed)
+        self.assertNotIn('name="different_household" value="1" type="checkbox" checked', changed)
+        reviewed.feed(changed)
+        unacknowledged = {**edited, "different_household": ""}
+        self.assertEqual(self.request(path, reviewed.fields | unacknowledged)[0], 422)
+        with closing(db.connect(self.db_path)) as conn:
+            self.assertEqual(self.record_counts(conn), counts_after_existing_changes)
+
+        location = self.submit(path, reviewed.fields | edited, "household-saved")
+        self.assertEqual(self.request(path, reviewed.fields | edited)[0], 422)
+        with closing(db.connect(self.db_path)) as conn:
+            household_id = int(location.split("?", 1)[0].rsplit("/", 1)[1])
+            self.assertNotEqual(household_id, existing)
+            saved = svc.get_household(conn, household_id)
+            self.assertEqual((saved["head_name"], saved["kind"], saved["mobile"], saved["memo"]),
+                             ("가상 이미 있는 대주", "비신도", "010-0000-7731", "가상 입력 <메모>"))
+            counts = self.record_counts(conn)
+            self.assertEqual(counts, {**counts_after_existing_changes,
+                                      "household": counts_after_existing_changes["household"] + 1,
+                                      "member": counts_after_existing_changes["member"] + 1})
+            self.assertEqual(memorial_archive.source_row(conn, digest, 4)["row"], row)
+
+    @staticmethod
+    def record_counts(conn):
+        return {table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                for table in ("household", "member", "spirit", "registration", "payment", "ledger",
+                              "memorial_archive_row", "memorial_archive_link")}
