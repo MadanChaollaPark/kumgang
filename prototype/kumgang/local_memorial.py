@@ -15,9 +15,11 @@ MEMORIAL_HEADERS = (
     "명단", "법명", "영가수", "엄부", "자모", "조부", "조모", "증조부모",
     "고조부모", "기타", "입금확인",
 )
+LEGACY_MEMORIAL_HEADERS = MEMORIAL_HEADERS[:-1]
 ENSHRINEMENT_HEADERS = ("순번", "법명", "이름", "신청", "열1")
 FORMATS = {
     MEMORIAL_HEADERS: "memorial-2015",
+    LEGACY_MEMORIAL_HEADERS: "memorial-2015-legacy",
     ENSHRINEMENT_HEADERS: "enshrinement-2020",
 }
 HEADER_ROW = 3
@@ -145,9 +147,11 @@ def historical_rows(sheet, rows, headers):
             raise ValueError("additional data columns")
         values = cells[:len(headers)] + [""] * (len(headers) - len(cells))
         issues = []
-        if format_name == "memorial-2015":
+        if headers in (MEMORIAL_HEADERS, LEGACY_MEMORIAL_HEADERS):
             applicant, dharma_name, declared_count = values[:3]
-            payment_confirmation = values[10]
+            payment_confirmation = values[10] if headers == MEMORIAL_HEADERS else ""
+            if headers == LEGACY_MEMORIAL_HEADERS:
+                issues.append("prior-memorial-revision")
             entries = tuple(
                 MemorialEntry(chr(65 + index), headers[index], values[index])
                 for index in range(3, 10) if values[index].strip()

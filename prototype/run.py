@@ -9,6 +9,7 @@ from pathlib import Path
 import secrets
 import sqlite3
 from tempfile import mkstemp
+import webbrowser
 
 from kumgang import auth, db, maintenance, memorial_archive, seed, transfer, web
 
@@ -170,6 +171,7 @@ def main():
     parser.add_argument("--port", type=int, default=8765, help="로컬 포트 (기본값 8765)")
     parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="자료 파일 경로")
     parser.add_argument("--live", action="store_true", help="새 사찰 자료에 가상 예시를 넣지 않습니다.")
+    parser.add_argument("--open-browser", action="store_true", help="준비한 업무 화면을 기본 브라우저에서 엽니다.")
     parser.add_argument("--backup-on-exit", type=Path, metavar="DIR", help="정상 종료 시 백업을 저장할 폴더")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--reset", action="store_true", help="시제품 자료를 초기 예시로 되돌립니다.")
@@ -206,8 +208,11 @@ def main():
         parser.error("--commit과 --review-token을 함께 입력해 주세요.")
     if args.check and any((args.backup, args.restore, args.add_user, import_path)):
         parser.error("--check는 초기화에서 사용할 수 있습니다.")
-    if args.backup_on_exit and any((args.check, args.backup, args.restore, args.add_user, import_path)):
+    maintenance_mode = any((args.check, args.backup, args.restore, args.add_user, import_path))
+    if args.backup_on_exit and maintenance_mode:
         parser.error("--backup-on-exit는 서버 실행에서 사용할 수 있습니다.")
+    if args.open_browser and maintenance_mode:
+        parser.error("--open-browser는 서버 실행에서 사용할 수 있습니다.")
     path = args.db.expanduser().resolve()
     if args.live and path == DEFAULT_DB:
         parser.error("--live에는 시연 자료와 별도의 --db 경로가 필요합니다.")
@@ -239,7 +244,13 @@ def main():
             return
         with web.make_server(path, args.port) as server:
             prepare_database(path, args.reset, live=args.live)
-            print(f"연화 사찰 사무실 http://127.0.0.1:{server.server_port}", flush=True)
+            local_url = f"http://127.0.0.1:{server.server_port}"
+            print(f"연화 사찰 사무실 {local_url}", flush=True)
+            if args.open_browser:
+                try:
+                    webbrowser.open_new_tab(local_url)
+                except webbrowser.Error:
+                    pass
             try:
                 server.serve_forever()
             except KeyboardInterrupt:

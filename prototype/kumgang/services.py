@@ -850,6 +850,20 @@ def update_ledger(conn, ledger_id, **fields):
 
 
 @writes
+def move_ledger_date(conn, ledger_id, destination):
+    row = get_ledger(conn, ledger_id)
+    ensure_editable(conn, row)
+    ensure_open_date(conn, row["tx_date"])
+    destination = date_value(destination, "새 날짜")
+    ensure_open_date(conn, destination)
+    payment = linked_payment(conn, ledger_id)
+    if payment:
+        ensure_payment_fits(conn, payment, row["amount"], credit=payment["amount"])
+        conn.execute("UPDATE payment SET paid_on = ? WHERE id = ?", (destination, payment["id"]))
+    conn.execute("UPDATE ledger SET tx_date = ? WHERE id = ?", (destination, ledger_id))
+
+
+@writes
 def delete_ledger(conn, ledger_id):
     row = get_ledger(conn, ledger_id)
     ensure_editable(conn, row)

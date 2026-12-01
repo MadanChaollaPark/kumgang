@@ -4,12 +4,13 @@ from http import HTTPStatus
 import os
 import json
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from kumgang import auth, db, maintenance, memorial_archive, services as svc
-from kumgang.local_memorial import ENSHRINEMENT_HEADERS, MEMORIAL_HEADERS
+from kumgang.local_memorial import ENSHRINEMENT_HEADERS, LEGACY_MEMORIAL_HEADERS, MEMORIAL_HEADERS
 from kumgang.services import RuleError
 import run
 from test_local_memorial import workbook
@@ -74,6 +75,23 @@ class MemorialArchiveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "초기화할 수 없습니다"):
             run.prepare_database(self.database, reset=True)
 
+    def test_legacy_revision_keeps_original_values_without_inventing_payment_confirmation(self):
+        raw = workbook([(), (), LEGACY_MEMORIAL_HEADERS,
+                        ("가상 명단", "가상 법명", "2", "가상 영가 원문"), ("가상 별도", "가상원")])
+        self.source.write_bytes(raw)
+        preview = self.ingest()
+        self.assertEqual((preview["format"], preview["rows"], preview["review_rows"], preview["memorial_values"]),
+                         ("memorial-2015-legacy", 2, 2, 1))
+        self.ingest(commit=True, token=preview["review_token"])
+        with maintenance.open_readonly(self.database) as conn:
+            archived = memorial_archive.source_row(conn, preview["sha256"], 4)
+            self.assertEqual(archived["workbook_format"], "memorial-2015-legacy")
+            self.assertEqual(archived["row"]["entries"][0]["value"], "가상 영가 원문")
+            self.assertEqual(archived["row"]["payment_confirmation"], "")
+            self.assertEqual(archived["row"]["issues"], ["prior-memorial-revision"])
+            self.assertEqual(conn.execute("SELECT count(*) FROM ledger").fetchone()[0], 0)
+        self.assertEqual(self.source.read_bytes(), raw)
+
     def test_refuses_live_initialization_of_unrelated_sqlite(self):
         other = self.root / "source.db"
         with closing(db.connect(other)) as conn:
@@ -105,6 +123,22 @@ class MemorialArchiveTests(unittest.TestCase):
         for path in (first, second):
             with maintenance.open_readonly(path) as conn:
                 self.assertEqual(maintenance.validate_snapshot(conn), db.SCHEMA_VERSION)
+
+    def test_launcher_opens_prepared_local_workspace_and_backs_up_on_interrupt(self):
+        directory = self.root / "backups"
+        server = Mock(server_port=8776)
+        server.serve_forever.side_effect = KeyboardInterrupt
+        args = ["run.py", "--live", "--db", str(self.database), "--port", "0",
+                "--open-browser", "--backup-on-exit", str(directory)]
+        with patch.object(sys, "argv", args), patch.object(run.web, "make_server") as create_server, \
+                patch.object(run.webbrowser, "open_new_tab") as open_browser, patch("builtins.print"):
+            create_server.return_value.__enter__.return_value = server
+            run.main()
+        open_browser.assert_called_once_with("http://127.0.0.1:8776")
+        server.serve_forever.assert_called_once_with()
+        backup, = directory.glob("*.db")
+        with maintenance.open_readonly(backup) as conn:
+            self.assertEqual(maintenance.validate_snapshot(conn), db.SCHEMA_VERSION)
 
     def test_manual_memorial_link_keeps_full_source_and_rejects_stale_target(self):
         self.source.write_bytes(workbook([(), (), MEMORIAL_HEADERS,

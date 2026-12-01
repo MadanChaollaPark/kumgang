@@ -90,7 +90,7 @@ def workbook_rows(conn, digest):
 
 def source_row(conn, digest, row_number):
     saved = conn.execute("""
-        SELECT a.source_name, a.worksheet, r.payload
+        SELECT a.source_name, a.worksheet, a.workbook_format, r.payload
         FROM memorial_archive_row r JOIN memorial_archive a ON a.digest = r.digest
         WHERE r.digest = ? AND r.row_number = ?
     """, (digest, row_number)).fetchone()

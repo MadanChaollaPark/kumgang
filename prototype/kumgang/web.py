@@ -2317,6 +2317,7 @@ class Page:
         archives = memorial_archive.workbooks(self.conn)
         rows = [
             (link(row["source_name"], "/admin/temple-archive/" + row["digest"]),
+             badge("이전 판본") if row["workbook_format"] == "memorial-2015-legacy" else "",
              h(row["worksheet"]), h(row["row_count"]), h(row["saved_at"][:10]))
             for row in archives
         ]
@@ -2325,7 +2326,7 @@ class Page:
             actions = link("사찰 대장 이관", "/admin/temple-archive/import", class_="button primary")
         return self.content(
             "위패·등 접수 자료 보관함",
-            table(("대장", "시트", "보관 행", "이관 날짜"), rows, "보관된 사찰 대장이 없습니다."),
+            table(("대장", "판본", "시트", "보관 행", "이관 날짜"), rows, "보관된 사찰 대장이 없습니다."),
             actions=actions, back="/admin/import",
         )
 
@@ -2364,6 +2365,9 @@ class Page:
             columns += ("영가 입력 칸",)
             values += (h(summary["memorial_values"]),)
         counts = table(columns, [values])
+        if summary["format"] == "memorial-2015-legacy":
+            counts = ('<p class="hint">입금 확인 열이 없는 이전 위패 대장입니다. 이후 판본과 대조해 주세요.</p>'
+                      + counts)
         controls = (
             hidden("stage", "commit") + hidden("filename", filename) + hidden("review_token", token)
             + hidden("payload", urlsafe_b64encode(raw).decode("ascii"))
@@ -2381,6 +2385,7 @@ class Page:
             "group-names-differ": "병합 범위에서 명단이 다름",
             "merged-cell-has-value": "병합 아래에 별도 값이 있음",
             "missing-memorial-entries": "영가 기록 미기재",
+            "prior-memorial-revision": "이전 판본 · 대조 필요",
             "missing-applicant": "신청자 또는 명단 미기재",
             "missing-enshrinement-data": "신청 또는 비고 미기재",
             "index-only": "순번만 기재",
@@ -2462,6 +2467,8 @@ class Page:
         values = (row["applicant"], row["dharma_name"], row["declared_count"],
                   row["request"], row["note"], row["payment_confirmation"])
         contents = f'<p>{h(source["source_name"])} · {h(source["worksheet"])} · {row_number}행</p>'
+        if source["workbook_format"] == "memorial-2015-legacy":
+            contents += '<p class="hint">이전 판본입니다. 입금 확인 열이 없습니다.</p>'
         contents += table(headers, [tuple(map(h, values))])
         if row["entries"]:
             contents += table(("열", "관계 구분", "원문"),
@@ -2696,8 +2703,31 @@ class Page:
             closing = url("/ledger/closing", **{"from": start if days <= 365 else end, "to": end})
             actions += buttons(link("여러 날 결산 검토", closing, class_="button secondary"))
         summary = f'<p>전체 {len(records):,}건 · {page_number}/{last_page} 페이지</p>'
-        listing = ledger_table(records[offset:offset + page_size], back)
-        body += panel(legend, actions + ledger_metrics(svc.totals(records)) + summary + listing + buttons(*nearby))
+        visible = records[offset:offset + page_size]
+        batch_state = "삭제" if status == "삭제" else "미결산"
+        selected_ids = set()
+        batch_controls = ""
+        if self.user["role"] in auth.ROLE_POLICY[("ledger_batch.review", "POST")]:
+            selected_ids = {row["id"] for row in visible
+                            if row["status"] == batch_state and (batch_state == "삭제" or not row["has_receipt"])}
+        if selected_ids:
+            choices = (("restore", "삭제 취소·복원"),) if batch_state == "삭제" else (
+                ("date", "날짜 변경"), ("delete", "삭제내역으로 이동"),
+            )
+            batch_controls = form(
+                "/ledger/selected",
+                hidden("stage", "preview") + hidden("return_to", back)
+                + check("all_visible", "이 페이지의 처리 가능한 거래 모두 선택", data_ledger_batch_all=True)
+                + '<span data-ledger-batch-count aria-live="polite">0건 선택</span>'
+                + field("선택 거래 처리", select_box, "operation", choices, choices[0][0], data_ledger_batch_action=True)
+                + (field("새 날짜", input_box, "destination", type="date", data_ledger_batch_date=True)
+                   if batch_state == "미결산" else "")
+                + buttons(button("선택 거래 검토", class_="primary", data_ledger_batch_review=True)),
+                id="ledger-selected", class_="filters", data_ledger_batch=True,
+            )
+        listing = ledger_table(visible, back, selectable=selected_ids)
+        body += panel(legend, actions + ledger_metrics(svc.totals(records)) + summary
+                      + batch_controls + listing + buttons(*nearby))
         return self.content("수입지출현황", body, back="/ledger")
 
 
@@ -2787,7 +2817,7 @@ def ledger_return(value, fallback_day):
             return url("/ledger", date=fallback_day)
         if (not parsed.netloc and not parsed.scheme and
                 (parsed.path in ("/ledger", "/ledger/report") or re.fullmatch(r"/chukwon/[0-9]+/history", parsed.path))):
-            names = ("date", "direction", "period", "end", "status", "account_id", "worker")
+            names = ("date", "direction", "period", "end", "status", "account_id", "worker", "page")
             params = {key: values[-1] for key, values in parse_qs(parsed.query).items() if key in names}
             return url(parsed.path, **params)
     return url("/ledger", date=fallback_day)
@@ -2798,7 +2828,7 @@ def ledger_redirect(return_to, notice):
     return HTTPStatus.SEE_OTHER, return_to + separator + urlencode({"notice": notice})
 
 
-def ledger_table(rows, return_to, *, actions=True):
+def ledger_table(rows, return_to, *, actions=True, selectable=()):
     entries = []
     for row in rows:
         path = f'/ledger/{row["id"]}'
@@ -2814,8 +2844,14 @@ def ledger_table(rows, return_to, *, actions=True):
             h(money(row["amount"])), h(row["memo"] or "—"), h(row["payer_name"] or "—"),
             h(row["chukwon_no"] or "—"), h(row["method"]), h(row["worker"]), badge(row["status"]),
         )
+        if selectable:
+            selector = input_box("ledger_ids", row["id"], type="checkbox", form="ledger-selected",
+                                 aria_label=f'거래 {row["id"]} 선택') if row["id"] in selectable else ""
+            columns = (selector, *columns)
         entries.append(columns + (action,) if actions else columns)
     headings = ("날짜", "수입/지출", "계정과목", "금액", "내역", "입금자명", "축원번호", "구분", "작업자", "상태")
+    if selectable:
+        headings = ("선택", *headings)
     return table(headings + ("관리",) if actions else headings, entries, "조회된 거래가 없습니다.")
 
 

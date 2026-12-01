@@ -146,6 +146,38 @@ if (selectionForm) {
   update();
 }
 
+const ledgerBatch = document.querySelector("[data-ledger-batch]");
+if (ledgerBatch) {
+  const all = ledgerBatch.querySelector("[data-ledger-batch-all]");
+  const count = ledgerBatch.querySelector("[data-ledger-batch-count]");
+  const review = ledgerBatch.querySelector("[data-ledger-batch-review]");
+  const choice = ledgerBatch.querySelector("[data-ledger-batch-action]");
+  const dateInput = ledgerBatch.querySelector("[data-ledger-batch-date]");
+  const rows = [...ledgerBatch.elements].filter((element) => element.name === "ledger_ids");
+  const updateSelection = () => {
+    const selected = rows.filter((row) => row.checked).length;
+    all.checked = selected === rows.length;
+    all.indeterminate = selected > 0 && selected < rows.length;
+    count.textContent = `${selected.toLocaleString("ko-KR")}건 선택`;
+    review.disabled = selected === 0;
+  };
+  const updateDate = () => {
+    if (!dateInput) return;
+    const changingDate = choice.value === "date";
+    dateInput.closest(".field").hidden = !changingDate;
+    dateInput.disabled = !changingDate;
+    dateInput.required = changingDate;
+  };
+  all.addEventListener("change", () => {
+    for (const row of rows) row.checked = all.checked;
+    updateSelection();
+  });
+  for (const row of rows) row.addEventListener("change", updateSelection);
+  choice.addEventListener("change", updateDate);
+  updateSelection();
+  updateDate();
+}
+
 const smsAudience = document.querySelector("[data-sms-audience]");
 if (smsAudience) {
   const groups = smsAudience.form.querySelector("[data-sms-modum]");
