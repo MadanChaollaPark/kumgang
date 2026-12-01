@@ -1,6 +1,6 @@
 """K25 문자 발송 준비와 로컬 보관 기록."""
 
-from dataclasses import asdict, dataclass, field as dataclass_field
+from dataclasses import asdict, dataclass, field as dataclass_field, replace
 from datetime import date, timedelta
 from hashlib import sha256
 from hmac import compare_digest
@@ -43,6 +43,9 @@ CALLBACK = re.compile(
 BATCH_SIZE = 1000
 REVIEW_TOKEN = re.compile(r"[0-9a-f]{64}")
 ARCHIVE_REVIEW_CHANGED = "검토 내용이 바뀌었거나 유효하지 않습니다. 다시 검토해 주세요."
+BIRTHDAY_HOUSEHOLD_MOBILE = "birthday_household_mobile"
+HOUSEHOLD_MOBILE_LABEL = "축원 휴대전화 대체"
+HOUSEHOLD_MOBILE_NOTE = "휴대전화가 없는 가족에 축원 휴대전화 대체를 적용했습니다."
 
 
 @dataclass(frozen=True)
@@ -54,6 +57,7 @@ class Recipient:
     event: str
     day: str
     exclusions: tuple
+    via_household_mobile: bool = False
 
 
 @dataclass(frozen=True)
@@ -63,6 +67,7 @@ class Audience:
     label: str
     recipients: list
     filters: dict[str, str] = dataclass_field(default_factory=dict)
+    birthday_household_mobile: bool = False
 
 
 def phone_parts(value, pattern):
@@ -72,7 +77,7 @@ def phone_parts(value, pattern):
             return "-".join(part for part in match.groups() if part)
 
 
-def recipient(household, name, raw_number, day, event="", key=None):
+def recipient(household, name, raw_number, day, event="", key=None, *, via_household_mobile=False):
     raw_number = raw_number.strip()
     number = phone_parts(raw_number, MOBILE)
     reasons = []
@@ -87,11 +92,24 @@ def recipient(household, name, raw_number, day, event="", key=None):
         reasons.append("휴대전화 형식 확인 필요")
     return Recipient(
         key if key is not None else household["id"], household["chukwon_no"],
-        name or "이름 미등록", number or raw_number, event, day, tuple(reasons),
+        name or "이름 미등록", number or raw_number, event, day, tuple(reasons), via_household_mobile,
     )
 
 
-def audience_for(conn, source, value, filters=None):
+def deduplicate_household_mobiles(people):
+    claimed = {person.number for person in people if not person.via_household_mobile and not person.exclusions}
+    recipients = []
+    for person in people:
+        if person.via_household_mobile:
+            if person.number in claimed:
+                person = replace(person, exclusions=("같은 번호의 수신자가 이미 선택 대상에 있습니다.",))
+            else:
+                claimed.add(person.number)
+        recipients.append(person)
+    return recipients
+
+
+def audience_for(conn, source, value, filters=None, *, birthday_household_mobile=False):
     filters = filters or {}
     today = db.today()
     day = today.isoformat()
@@ -124,12 +142,18 @@ def audience_for(conn, source, value, filters=None):
             if household is None:
                 continue
             mobile = member["mobile"]
+            replacement = None
             if member["id"] == household["head_member_id"]:
                 mobile = mobile or household["mobile"]
+            elif birthday_household_mobile and not mobile.strip() and svc.sms_eligible(household):
+                replacement = phone_parts(household["mobile"].strip(), MOBILE)
             birthday = member["birthday_date"]
             key = birthday_lists.occurrence_key(member, dated) if dated else member["id"]
-            people.append(recipient(household, member["name"], mobile, birthday, key=key))
-        return Audience(source, value, label, people, filters)
+            people.append(recipient(household, member["name"], replacement or mobile, birthday,
+                                    key=key, via_household_mobile=bool(replacement)))
+        if birthday_household_mobile:
+            people = deduplicate_household_mobiles(people)
+        return Audience(source, value, label, people, filters, birthday_household_mobile)
 
     if source == "expiry":
         dated = "start_on" in filters
@@ -229,7 +253,19 @@ def source_navigation(source):
 def audience_fields(audience, batch, preset=None):
     return (hidden("source", audience.source) + hidden(SOURCES[audience.source][1], audience.value)
             + hidden("batch", batch) + "".join(hidden(key, value) for key, value in audience.filters.items())
+            + (hidden(BIRTHDAY_HOUSEHOLD_MOBILE, "1") if audience.birthday_household_mobile else "")
             + (hidden("birthday_preset", preset) if preset else ""))
+
+
+def audience_url(audience, batch, reuse, preset, *, birthday_household_mobile):
+    if reuse:
+        query = {"reuse": reuse}
+    elif preset:
+        query = {"birthday_preset": preset, "year": audience.filters.get("year")}
+    else:
+        query = {"source": audience.source, SOURCES[audience.source][1]: audience.value, **audience.filters}
+    return url("/messages", **query, batch=batch,
+               birthday_household_mobile="1" if birthday_household_mobile else "")
 
 
 def batch_navigation(audience, batch, total, reuse=None, preset=None):
@@ -241,16 +277,15 @@ def batch_navigation(audience, batch, total, reuse=None, preset=None):
             if audience.source == "search" and not reuse:
                 adjacent.append(form("/messages", audience_fields(audience, number) + hidden("stage", "handoff")
                                      + button(label, class_="quiet")))
-            elif preset:
-                page_url = url("/messages", birthday_preset=preset, year=audience.filters.get("year"), batch=number)
-                adjacent.append(link(label, page_url, class_="button quiet"))
             else:
-                page_url = url("/messages", reuse=reuse, batch=number) if reuse else url(
-                    "/messages", source=audience.source, batch=number,
-                    **{SOURCES[audience.source][1]: audience.value, **audience.filters},
-                )
+                page_url = audience_url(audience, number, reuse, preset,
+                                        birthday_household_mobile=audience.birthday_household_mobile)
                 adjacent.append(link(label, page_url, class_="button quiet"))
     return f'<p class="hint">대상 묶음 {batch} / {total} · 묶음마다 검토하고 보관합니다.</p>{buttons(*adjacent)}'
+
+
+def recipient_number(number, via_household_mobile=False):
+    return h(number) + (" " + badge(HOUSEHOLD_MOBILE_LABEL) if via_household_mobile else "")
 
 
 def recipient_table(people, selected=None):
@@ -263,7 +298,8 @@ def recipient_table(people, selected=None):
             mark = check("household_ids", f"{person.name} 선택",
                          selected is None or person.key in selected, value=person.key)
             reason = ""
-        rows.append((mark, h(person.chukwon_no), h(person.name), h(person.number or "—"),
+        rows.append((mark, h(person.chukwon_no), h(person.name),
+                     recipient_number(person.number or "—", person.via_household_mobile),
                      h(person.event or "—"), h(person.day), reason))
     return table(("선택", "축원번호", "이름", "휴대전화", "행사", "날짜", "제외 사유"),
                  rows, "이 출처에 해당하는 대상이 없습니다.")
@@ -336,6 +372,13 @@ def draft_fields(page, draft, image):
 def draft_panel(page, audience, people, batch, total, draft, selected, image, reuse):
     preset = draft.get("birthday_preset") if audience.source == "birthday" else None
     scope = audience_filter_summary(audience) + batch_navigation(audience, batch, total, reuse, preset)
+    if audience.source == "birthday":
+        opt_in = audience.birthday_household_mobile
+        option = "축원 휴대전화 대체 해제" if opt_in else "휴대전화 없는 가족에 축원 휴대전화 사용"
+        scope += buttons(link(option, audience_url(audience, batch, reuse, preset,
+                                                   birthday_household_mobile=not opt_in), class_="button secondary"))
+        if opt_in:
+            scope += f'<p class="hint">{h(HOUSEHOLD_MOBILE_NOTE)}</p>'
     if reuse:
         scope += '<p class="hint">보관 당시의 수신자 중 현재 이름·번호와 수신 동의가 일치하는 대상을 선택했습니다.</p>'
     if not any(not person.exclusions for person in people):
@@ -350,7 +393,10 @@ def draft_panel(page, audience, people, batch, total, draft, selected, image, re
 
 
 def selection_identity(person):
-    return [person.key, person.chukwon_no, person.name, person.number]
+    identity = [person.key, person.chukwon_no, person.name, person.number]
+    if person.via_household_mobile:
+        identity.append(BIRTHDAY_HOUSEHOLD_MOBILE)
+    return identity
 
 
 def selected_keys(audience, values):
@@ -384,6 +430,8 @@ def prepare(page, audience, people, draft, selected, image=None):
         count, _ = measure(rendered)
         records.append({"name": person.name, "number": person.number, "chukwon_no": person.chukwon_no,
                         "event": person.event, "date": person.day, "body": rendered, "byte_count": count})
+        if person.via_household_mobile:
+            records[-1]["via_household_mobile"] = True
     count = max(row["byte_count"] for row in records)
     return {
         "callback": callback, "body": body, "records": records, "byte_count": count,
@@ -395,12 +443,18 @@ def prepare(page, audience, people, draft, selected, image=None):
 
 
 def review_signature(page, audience, people, batch, selected, prepared, nonce):
+    snapshot = [asdict(person) for person in people]
+    if not audience.birthday_household_mobile:
+        for row in snapshot:
+            del row["via_household_mobile"]
     revision = [
         page.user["id"], page.session_token, nonce, audience.source, audience.value, audience.label,
-        batch, sorted(selected), [asdict(person) for person in people], prepared,
+        batch, sorted(selected), snapshot, prepared,
     ]
     if audience.filters or audience.source == "birthday":
         revision.append(audience.filters)
+    if audience.birthday_household_mobile:
+        revision.append(BIRTHDAY_HOUSEHOLD_MOBILE)
     return db.signed_review(page.conn, "messaging.compose", revision)
 
 
@@ -417,7 +471,7 @@ def message_text(value):
 
 def preview_records(records):
     return table(("축원번호", "수신자", "휴대전화", "본문", "바이트"), [
-        (h(row["chukwon_no"]), h(row["name"]), h(row["number"]),
+        (h(row["chukwon_no"]), h(row["name"]), recipient_number(row["number"], row.get("via_household_mobile")),
          message_text(row["body"]), h(f'{row["byte_count"]}바이트' if row["byte_count"] else "미기록"))
         for row in records
     ])
@@ -447,6 +501,8 @@ def review_panel(audience, people, batch, draft, selected, prepared, nonce, sign
             ("회신번호", prepared["callback"]),
             ("문자 종류 및 최대 길이", f'{prepared["kind"]} · {prepared["byte_count"]}바이트'))
     source_label = f'<p class="record-line">출처 <strong>{h(audience.label)}</strong></p>'
+    if audience.birthday_household_mobile:
+        source_label += f'<p class="hint">{h(HOUSEHOLD_MOBILE_NOTE)}</p>'
     draft_data = carry_draft(audience, batch, draft, selected) + image_fields(image)
     image_preview = ""
     if image:
@@ -503,24 +559,30 @@ def archive(page, audience, batch, prepared, signature, image):
         "source": audience.source, "value": audience.value, "filters": audience.filters,
         "batch": batch, "selected": prepared["selection"],
     }
+    if audience.birthday_household_mobile:
+        scope[BIRTHDAY_HOUSEHOLD_MOBILE] = True
     page.conn.execute("""
         INSERT INTO sms_archive_context (outbox_id, scope_json, image_name, image_mime, image_data)
         VALUES (?, ?, ?, ?, ?)
     """, (outbox_id, json.dumps(scope, ensure_ascii=False), image.name if image else "",
           image.mime if image else "", image.data if image else None))
     audited_fields = ("image",) if image else ()
+    related = {"source_type": audience.source, "recipient_count": len(records), "kind": prepared["kind"],
+               "template_id": template_row["id"] if template_row else None,
+               "byte_count": prepared["byte_count"], "review_digest": review_digest}
+    if audience.birthday_household_mobile:
+        related["household_mobile_count"] = sum(bool(row.get("via_household_mobile")) for row in records)
     page.record_write(
         "sms_outbox", outbox_id, "body", "recipients_json", "kind", "status", "source", "callback",
         "template_id", "byte_count", *audited_fields,
-        related={"source_type": audience.source, "recipient_count": len(records), "kind": prepared["kind"],
-                 "template_id": template_row["id"] if template_row else None,
-                 "byte_count": prepared["byte_count"], "review_digest": review_digest},
+        related=related,
     )
     return page.redirect("/messages/history", "message-archived", entry=outbox_id)
 
 
 def compose(page):
     draft = page.fields if page.fields is not None else page.query
+    birthday_household_mobile = draft.get(BIRTHDAY_HOUSEHOLD_MOBILE) == "1"
     reuse = None
     previous = None
     if page.fields is None and draft.get("reuse"):
@@ -562,7 +624,8 @@ def compose(page):
             body += source_panel(page, source, value)
         if value is None:
             return page.content("문자 발송 준비", body, actions=actions)
-        audience = audience_for(page.conn, source, value, filters)
+        audience = audience_for(page.conn, source, value, filters,
+                                birthday_household_mobile=birthday_household_mobile)
     except (svc.NotFound, svc.RuleError):
         if not confirming:
             raise
@@ -730,6 +793,7 @@ def history(page):
                 "chukwon_no": person.get("chukwon_no", ""), "name": person.get("name", ""),
                 "number": person.get("number", ""), "body": person.get("body", row["body"]),
                 "byte_count": person.get("byte_count") or row["byte_count"],
+                "via_household_mobile": person.get("via_household_mobile", False),
             } for person in people]
             context = archive_context(page.conn, outbox_id)
             actions = []
@@ -740,7 +804,10 @@ def history(page):
             if context and page.user["role"] != auth.VIEWER:
                 actions.append(link("이 수신자 선택 다시 사용", url("/messages", reuse=outbox_id),
                                     class_="button quiet"))
-            detail = panel(f"{outbox_id}번 수신자와 본문", preview_records(records),
+            scope = json.loads(context["scope_json"]) if context else {}
+            policy_note = (f'<p class="hint">{h(HOUSEHOLD_MOBILE_NOTE)}</p>'
+                           if scope.get(BIRTHDAY_HOUSEHOLD_MOBILE) else "")
+            detail = panel(f"{outbox_id}번 수신자와 본문", policy_note + preview_records(records),
                            action=buttons(*actions) if actions else "")
         template_name = next((person["template_name"] for person in people if person.get("template_name")), "—")
         rows.append((
