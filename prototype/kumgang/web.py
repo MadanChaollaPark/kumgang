@@ -2,6 +2,8 @@
 
 from base64 import b64decode, urlsafe_b64encode
 from binascii import Error as Base64Error
+from calendar import Calendar, SUNDAY
+from collections import Counter
 from contextlib import closing, nullcontext
 from datetime import date
 from email import policy
@@ -16,7 +18,7 @@ import re
 import sqlite3
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import auth, db, domains, transfer
+from . import auth, calendar_entries, db, domains, transfer
 from . import memorial_archive
 from . import services as svc
 
@@ -1204,26 +1206,122 @@ class Page:
         body += panel("보관 기록", table(("기록 시각", "대상", "본문", "상태"), entries, "보관한 문자가 없습니다."))
         return self.content("문자 보관함", body, status=self.error_status())
 
+    def schedule_grid(self, month, selected, today, counts):
+        days = []
+        calendar = Calendar(firstweekday=SUNDAY)
+        for week in calendar.monthdayscalendar(month.year, month.month):
+            cells = []
+            for number in week:
+                if not number:
+                    cells.append("")
+                    continue
+                day = month.replace(day=number)
+                iso = day.isoformat()
+                label = f"{day.month}월 {number}일"
+                if day == today:
+                    label += " 오늘"
+                day_link = link(
+                    number, url("/schedule", month=iso[:7], day=iso),
+                    aria_label=label, aria_current="date" if day == today else None,
+                )
+                lunar = calendar_entries.lunar_day(day)
+                cycle = ""
+                if lunar:
+                    lunar_label = f'{"윤" if lunar.intercalary else ""}{lunar.month}.{lunar.day}'
+                    cycle = f'<small>음 {h(lunar_label)} · {h(lunar.day_name)}</small>'
+                records = f"<small>{counts[iso]}건</small>" if counts[iso] else ""
+                css = "calendar-date selected" if iso == selected else "calendar-date"
+                cells.append(f'<div class="{css}">{day_link}{cycle}{records}</div>')
+            days.append(cells)
+        return table(("일", "월", "화", "수", "목", "금", "토"), days)
+
     def schedule(self):
-        month = self.query.get("month") or db.today().isoformat()[:7]
-        day = svc.schedule_month(month)
-        start, end = svc.period_bounds("월", day)
+        today = db.today()
+        month = self.query.get("month") or today.isoformat()[:7]
+        first_day = svc.schedule_month(month)
+        start, end = svc.period_bounds("월", first_day)
+        selected = svc.date_value(self.query.get("day"), "조회", optional=True)
+        if selected and not start <= selected <= end:
+            raise svc.RuleError("조회 날짜를 표시한 달 안에서 골라 주세요.")
         rows = svc.schedules(self.conn, start, end)
+        birthdays = calendar_entries.dated_birthdays(self.conn, start, end)
+        month_expiries = calendar_entries.event_expiries(self.conn, start, end)
+        scope_start, scope_end = (selected, selected) if selected else (start, end)
+        expiry_start = svc.date_value(self.query.get("expiry_start"), "만료 시작일", optional=True)
+        expiry_end = svc.date_value(self.query.get("expiry_end"), "만료 종료일", optional=True)
+        if expiry_start or expiry_end:
+            expiry_start, expiry_end = expiry_start or scope_start, expiry_end or scope_end
+            expiries = calendar_entries.event_expiries(self.conn, expiry_start, expiry_end)
+        else:
+            expiry_start, expiry_end = scope_start, scope_end
+            expiries = [row for row in month_expiries if not selected or row["expiry"] == selected]
+
+        month_index = (first_day.year - 1) * 12 + first_day.month - 1
+        navigation = []
+        for offset, label in (
+            (-120, "10년 전"), (-12, "이전 해"), (-1, "이전 달"),
+            (1, "다음 달"), (12, "다음 해"), (120, "10년 후"),
+        ):
+            year, zero_month = divmod(month_index + offset, 12)
+            if 0 <= year < 9999:
+                target = f"{year + 1:04d}-{zero_month + 1:02d}"
+                navigation.append(link(label, url("/schedule", month=target), class_="button"))
+        navigation.extend((
+            link("오늘", url("/schedule", month=today.isoformat()[:7], day=today.isoformat()), class_="button"),
+            link("이번 달", "/schedule", class_="button"),
+        ))
         controls = (
             field("조회할 달", input_box, "month", month, type="month", required=True, autofocus=True, min="0001-01", max="9999-12")
-            + buttons(button("조회", class_="primary"), link("이번 달", "/schedule", class_="button"))
+            + buttons(button("조회", class_="primary"), *navigation)
         )
+        counts = Counter(row["date"] for row in rows)
+        counts.update(row["date"] for row in birthdays)
+        counts.update(row["expiry"] for row in month_expiries)
+        grid = self.schedule_grid(first_day, selected, today, counts)
+        if calendar_entries.lunar_day(first_day) is None or calendar_entries.lunar_day(date.fromisoformat(end)) is None:
+            grid += '<p class="notice">음력과 일진은 달력 변환에서 지원되는 날짜에 표시됩니다.</p>'
+        if selected:
+            grid += buttons(link("이 달 전체 보기", url("/schedule", month=month), class_="button"))
+        can_write = self.user["role"] in auth.ROLE_POLICY[("schedule_editor", "POST")]
         entries = [
             (h(row["date"]), h(row["start_time"] or "—"), h(row["category"]),
              link(row["title"], f'/schedule/{row["id"]}'), h(row["content"]))
-            for row in rows
+            for row in rows if not selected or row["date"] == selected
+        ]
+        birthday_rows = [
+            (h(row["date"]), h(f'음력 {row["birth_m"]}.{row["birth_d"]}' if row["calendar"] == "음" else "양력"),
+             link(row["name"], f'/chukwon/{row["household_id"]}'), h(row["chukwon_no"]))
+            for row in birthdays if not selected or row["date"] == selected
+        ]
+        expiry_rows = [
+            (h(row["expiry"]), link(row["event_name"], f'/intake/{row["id"]}'),
+             link(row["head_name"], f'/chukwon/{row["household_id"]}'), h(row["reg_no"]),
+             link("일정 초안", url("/schedule/new", registration=row["id"]), class_="button") if can_write else "")
+            for row in expiries
         ]
         body = panel("조회 조건", form("/schedule", controls, method="get", class_="filters"))
-        body += panel(f"{day.year}년 {day.month}월 전체일정", table(("날짜", "시간", "구분", "제목", "메모"), entries,
-                                                          "등록된 일정이 없습니다."))
-        return self.content("일정관리", body, actions=link(
-            "일정추가", url("/schedule/new", month=month), class_="button primary"
-        ))
+        body += panel(f"{first_day.year}년 {first_day.month}월 달력", grid, ident="calendar")
+        period = selected or f"{first_day.year}년 {first_day.month}월"
+        body += panel(f"{period} 전체일정", table(("날짜", "시간", "구분", "제목", "메모"), entries,
+                                               "등록된 일정이 없습니다."))
+        expiry_filter = form("/schedule", hidden("month", month) + hidden("day", selected or "")
+                             + field("만료 시작일", input_box, "expiry_start", expiry_start, type="date", required=True)
+                             + field("만료 종료일", input_box, "expiry_end", expiry_end, type="date", required=True)
+                             + buttons(button("만료 조회", class_="primary")), method="get", class_="filters")
+        birthday_action = link(
+            "생일 문자 준비", url("/messages", source="birthday", start_on=scope_start, end_on=scope_end),
+            class_="button",
+        ) if birthday_rows and can_write else ""
+        expiry_action = link(
+            "행사 기간 만료 문자 준비", url("/messages", source="expiry", start_on=expiry_start, end_on=expiry_end),
+            class_="button",
+        ) if expiry_rows and can_write else ""
+        body += panel("생일", table(("날짜", "음양", "성명", "축원번호"), birthday_rows), action=birthday_action)
+        body += panel("행사 기간 만료", expiry_filter + table(("만료일", "행사", "대주", "접수번호", "일정"), expiry_rows),
+                      action=expiry_action)
+        actions = link("일정추가", url("/schedule/new", month=month, day=selected),
+                       class_="button primary") if can_write else ""
+        return self.content("일정관리", body, actions=actions)
 
     def schedule_editor(self, schedule_id=None):
         today = db.today()
@@ -1232,10 +1330,26 @@ class Page:
             month = values["date"][:7]
             path = f"/schedule/{schedule_id}"
         else:
-            month = self.query.get("month") or today.isoformat()[:7]
-            day = today if month == today.isoformat()[:7] else svc.schedule_month(month)
-            values = {"date": day.isoformat(), "category": "기타"}
-            path = url("/schedule/new", month=month)
+            registration = self.query.get("registration")
+            if registration:
+                record = svc.get_registration(self.conn, svc.record_id(registration, "접수번호"))
+                expiry = svc.date_value(record["term_end"] or record["end_on"], "만료")
+                if record["status"] != "접수":
+                    raise svc.RuleError("진행 중인 접수의 일정 초안을 열어 주세요.")
+                month = expiry[:7]
+                values = {
+                    "date": expiry,
+                    "category": "행사",
+                    "title": f'{record["event_name"]} 기간 만료',
+                    "content": f'접수 {record["reg_no"]}번 · {record["head_name"] or "대주 미등록"}',
+                }
+                path = url("/schedule/new", registration=registration)
+            else:
+                month = self.query.get("month") or today.isoformat()[:7]
+                fallback = today if month == today.isoformat()[:7] else svc.schedule_month(month)
+                day = svc.date_value(self.query.get("day"), "일정", optional=True) or fallback.isoformat()
+                values = {"date": day, "category": "기타"}
+                path = url("/schedule/new", month=month, day=day)
         if self.fields is not None:
             previous = values.copy() if schedule_id else {}
             changes = bulk_fields(self.fields, "date start_time category title content")
