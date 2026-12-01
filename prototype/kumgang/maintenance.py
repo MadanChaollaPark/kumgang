@@ -48,6 +48,8 @@ def snapshot_structure(version, required):
         for table, names in columns.items():
             added.setdefault(table, set()).update(names)
 
+    if version < 17:
+        add({table: set(columns) for table, columns in db.PROFILE_COLUMNS.items()})
     if version < 16:
         added_tables.add("birthday_greeting_preset")
     if version < 15:

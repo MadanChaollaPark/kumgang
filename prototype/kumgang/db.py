@@ -10,9 +10,13 @@ import secrets
 import sqlite3
 
 KST = timezone(timedelta(hours=9), "KST")
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 DB_SIDECARS = ("-wal", "-shm", "-journal")
 PAYMENT_ACCOUNT_NAMES = ("기도", "인등", "연등", "영가", "불사")
+PROFILE_COLUMNS = {
+    "household": ("area_code", "workplace", "workplace_address"),
+    "member": ("dharma_name", "family_note"),
+}
 
 RECEIPT_ITEM = """
     CREATE TABLE IF NOT EXISTS receipt_item (
@@ -550,6 +554,11 @@ def init(conn):
         migrate_spirit_codes(conn)
         if "filter_json" not in column_names(conn, "modum"):
             conn.execute("ALTER TABLE modum ADD COLUMN filter_json TEXT NOT NULL DEFAULT ''")
+        for table, columns in PROFILE_COLUMNS.items():
+            present = column_names(conn, table)
+            for name in columns:
+                if name not in present:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
