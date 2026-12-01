@@ -1906,8 +1906,10 @@ class Page:
             return self.content("행사 복사 등록", body, back=source_path, status=self.error_status())
         content += '<p class="hint">행사기간을 비워 두면 선택한 연도의 1월 1일부터 12월 31일까지 설정됩니다.</p>'
         actions = ""
-        if event_id and existing["year"] < 9999 and self.user["role"] == auth.ADMIN:
-            actions = link("다른 연도로 복사", url("/events/new", copy_from=event_id), class_="button secondary")
+        if event_id and self.user["role"] == auth.ADMIN:
+            actions = link("시작일 / 만료일 변경", f"/events/{event_id}/dates", class_="button secondary")
+            if existing["year"] < 9999:
+                actions += link("다른 연도로 복사", url("/events/new", copy_from=event_id), class_="button secondary")
         label = "행사수정" if event_id else "행사등록"
         return self.content(label, panel("행사 기본 정보", content), back=back,
                             actions=actions, status=self.error_status())
