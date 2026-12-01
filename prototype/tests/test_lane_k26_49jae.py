@@ -150,7 +150,7 @@ class MemorialPlanHTTPTests(WebFixture):
         maintenance.restore_database(restored, original, "admin", self.passwords["admin"])
         self.assertEqual(original.read_bytes(), original_bytes)
         with maintenance.open_readonly(restored) as conn:
-            self.assertEqual(db.check_schema_version(conn), 25)
+            self.assertEqual(db.check_schema_version(conn), db.SCHEMA_VERSION)
             restored_plan = jae49.saved_plan(conn, self.spirit_id)
             self.assertEqual((restored_plan["id"], restored_plan["death_date"], restored_plan["chief_mourner"]),
                              (plan["id"], plan["death_date"], ""))
