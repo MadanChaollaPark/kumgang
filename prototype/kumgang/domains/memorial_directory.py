@@ -5,7 +5,8 @@ from itertools import groupby
 
 from .. import auth, services as svc
 from ..web import (
-    button, buttons, field, form, format_jesa, h, hidden, input_box, link, panel, select_box, table, textarea, url,
+    button, buttons, field, form, format_jesa, h, hidden, input_box, link, metrics, money, panel,
+    select_box, table, textarea, url,
 )
 from . import household_print
 
@@ -32,6 +33,8 @@ RITE_TEXT_LIMIT = 8000
 MAIL_PATH = "/spirits/mail"
 MAIL_CONTENT_PATH = MAIL_PATH + "/content"
 MAIL_FORMATS = {"envelope": "우편봉투", "labels": "우편 라벨", "postcard": "엽서", "letter": "편지"}
+DUES_PATH = "/spirits/dues"
+DUES_AMOUNTS = (("동참금", "pledged"), ("총납입액", "paid"), ("미납금", "outstanding"))
 
 
 def filters(query):
@@ -143,7 +146,7 @@ def index(page, saved=None, *, directory_query=None):
     current = json.loads(saved["settings_json"]) if saved else {}
     params = current | (page.query if directory_query is None else directory_query)
     selection = filters(params)
-    page_no = svc.number(page.query.get("page", "1"), "페이지", 1, 100_000)
+    page_no = svc.number(params.get("page", "1"), "페이지", 1, 100_000)
     rows = matches(page.conn, selection, PAGE_SIZE, (page_no - 1) * PAGE_SIZE)
     total = rows[0]["total"] if rows else 0
     events = ((row["id"], f'{row["year"]}년 · {row["name"]}') for row in svc.events(page.conn))
@@ -176,6 +179,11 @@ def index(page, saved=None, *, directory_query=None):
                                        for kind, label in MAIL_FORMATS.items()))
         content += panel("검색 결과 우편 인쇄", postal)
     if page.user["role"] in (auth.ADMIN, auth.CLERK):
+        if rows:
+            report_scope = query | {"page": page_no}
+            if saved:
+                report_scope["preset_id"] = saved["id"]
+            content += panel("동참회비", dues_form(report_scope, button("회비현황 인쇄", class_="secondary")))
         name = saved["name"] if saved else "인쇄 설정"
         content += panel(name, settings_form(query, print_options(params), current.get("rite_text", ""),
                                              saved["id"] if saved else None))
@@ -242,6 +250,66 @@ def mailing(page, *, compose=False):
     if cards:
         content += '<div class="print-stack">' + "".join(cards) + "</div>"
     return page.print_document(f"영가 {MAIL_FORMATS[kind]} 미리보기", content, "/spirits", printable=bool(cards))
+
+
+def dues_form(scope, action):
+    carried = "".join(hidden(key, value) for key, value in scope.items())
+    return form(DUES_PATH, carried + buttons(action))
+
+
+def dues_registrations(conn, spirits, event):
+    positions = conn.execute("""
+        SELECT r.id, MIN(scoped.key) AS position
+        FROM json_each(?) scoped JOIN spirit s ON s.id = scoped.value
+        JOIN registration r ON r.household_id = s.household_id
+        WHERE r.status = '접수' AND (? IS NULL OR r.event_id = ?)
+          AND (r.spirit_id = s.id OR EXISTS (
+              SELECT 1 FROM registration_participant p WHERE p.registration_id = r.id AND p.spirit_id = s.id
+          ))
+        GROUP BY r.id ORDER BY position, r.event_id, r.reg_no, r.id
+    """, (json.dumps([row["id"] for row in spirits]), event, event)).fetchall()
+    if not positions:
+        return []
+    records = {row["id"]: row for row in svc.active_registrations(conn, event)}
+    return [records[row["id"]] for row in positions]
+
+
+def dues(page):
+    params = page.fields
+    selection = filters(params)
+    stage = svc.choice(params.get("stage", "preview"), "회비현황 작업", ("preview", "directory"))
+    page_no = svc.number(params.get("page", 1), "페이지", 1, 100_000)
+    preset_id = svc.record_id(params["preset_id"], "저장한 인쇄 설정") if params.get("preset_id") else None
+    if stage == "directory":
+        directory_query = selection | {"page": page_no}
+        if preset_id is not None:
+            return saved_preset(page, preset_id, directory_query=directory_query)
+        return index(page, directory_query=directory_query)
+
+    spirits = matches(page.conn, selection, MAX_PRINT + 1)
+    if len(spirits) > MAX_PRINT:
+        raise svc.RuleError("한 번에 영가 1,000명의 검색 결과까지 처리할 수 있습니다. 검색 조건을 더 좁혀 주세요.")
+    registrations = dues_registrations(page.conn, spirits, selection["event"])
+    scope = {key: value for key, value in selection.items() if value not in (None, "")}
+    scope["page"] = page_no
+    if preset_id is not None:
+        scope["preset_id"] = preset_id
+    back = button("돌아가기", name="stage", value="directory", class_="secondary", data_back_link=True)
+    content = f'<div class="no-print">{dues_form(scope, back)}</div>'
+    if not registrations:
+        content += panel("인쇄 대상", '<p class="empty">선택한 영가에 연결된 유효한 접수가 없습니다.</p>')
+    else:
+        headings = ("행사", "접수번호", *(label for label, _ in DUES_AMOUNTS))
+        totals = (("검색 영가", f"{len(spirits):,}명"), ("접수 건수", f"{len(registrations):,}건"),
+                  *((label + " 합계", money(sum(row[key] for row in registrations))) for label, key in DUES_AMOUNTS))
+        entries = [
+            (h(f'{row["event_year"]}년 · {row["event_name"]}'), h(row["reg_no"]),
+             *(h(money(row[key])) for _, key in DUES_AMOUNTS))
+            for row in registrations
+        ]
+        content += ('<div class="print-stack"><article class="print-paper roster-sheet">'
+                    '<h2>영가 동참회비 현황</h2>' + metrics(totals) + table(headings, entries) + '</article></div>')
+    return page.print_document("영가 회비현황 미리보기", content, None, printable=bool(registrations))
 
 
 def grouping(rows):
@@ -364,10 +432,10 @@ def presets(page):
                         back="/spirits")
 
 
-def saved_preset(page, preset_id):
+def saved_preset(page, preset_id, *, directory_query=None):
     saved = page.conn.execute(
         "SELECT * FROM memorial_print_preset WHERE id = ?", (preset_id,),
     ).fetchone()
     if saved is None:
         raise svc.NotFound("저장한 인쇄 설정을 찾을 수 없습니다.")
-    return index(page, saved)
+    return index(page, saved, directory_query=directory_query)

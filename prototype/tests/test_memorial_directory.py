@@ -254,3 +254,73 @@ class MemorialDirectoryTests(WebFixture):
         self.assertEqual(status, HTTPStatus.OK)
         self.assertIn("memorial-paper-lantern", preview)
         self.assertIn("paper=a4-landscape", preview)
+
+    def test_dues_print_counts_each_active_registration_with_exact_spirit_links_once(self):
+        with closing(db.connect(self.db_path)) as conn:
+            household = svc.create_household(conn, "가상 대주 비공개", road_addr="가상 비공개길",
+                                             mobile="010-0000-9711")
+            foreign = svc.create_household(conn, "가상 다른 세대")
+            first = svc.save_spirit(conn, household, name="가상회비대상 01", jesa_month=3, jesa_day=4)
+            second = svc.save_spirit(conn, household, name="가상회비대상 02", jesa_month=3, jesa_day=5)
+            third = svc.save_spirit(conn, household, name="가상회비 제외", jesa_month=3, jesa_day=5)
+            foreign_spirit = svc.save_spirit(conn, foreign, name="가상회비대상 다른 달", jesa_month=4, jesa_day=6)
+            event = svc.save_event(conn, year=2026, category="영가행사", name="가상 추모 회비", amount=20000)
+            other_event = svc.save_event(conn, year=2026, category="영가행사", name="가상 범위 밖 행사", amount=90000)
+            shared = svc.create_registration(conn, event, household, spirit_ids=(first, second), initial_amount=4000)
+            direct = svc.create_registration(conn, event, household, spirit_ids=(second,), pledged=10000,
+                                             initial_amount=3000)
+            removed_payment = svc.add_payment(conn, direct, 2000)
+            conn.execute("DELETE FROM registration_participant WHERE registration_id=?", (direct,))
+            conn.execute("UPDATE ledger SET status='삭제' WHERE id=(SELECT ledger_id FROM payment WHERE id=?)",
+                         (removed_payment,))
+            deceased_outside = svc.create_registration(conn, event, household, spirit_ids=(third,), pledged=88000)
+            head = svc.get_household(conn, household)["head_member_id"]
+            family_only = svc.create_registration(conn, event, household, member_ids=(head,), pledged=77000)
+            cancel = svc.create_registration(conn, event, household, spirit_ids=(first,), pledged=60000)
+            conn.execute("UPDATE registration SET status='취소' WHERE id=?", (cancel,))
+            wrong_house = svc.create_registration(conn, event, foreign, spirit_ids=(foreign_spirit,), pledged=99000)
+            conn.execute("INSERT INTO registration_participant (registration_id, spirit_id) VALUES (?, ?)",
+                         (wrong_house, first))
+            svc.create_registration(conn, other_event, household, spirit_ids=(second,))
+            snapshots = [tuple(row) for row in conn.execute("SELECT * FROM registration ORDER BY id")]
+
+        scope = {"event": event, "q": "가상회비대상", "month": 3, "sort": "memorial"}
+        directory_path = "/spirits?" + urlencode(scope)
+        directory = self.get(directory_path, "회비현황 인쇄")
+        self.assertIn('<form action="/spirits/dues" method="post">', directory)
+        status, _, viewer_page = self.request(directory_path, headers=self.as_user("viewer"))
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertNotIn("회비현황 인쇄", viewer_page)
+        self.assertEqual(self.request("/spirits/dues", scope, self.as_user("viewer"))[0], HTTPStatus.FORBIDDEN)
+        self.assertEqual(self.request("/spirits/dues", scope, anonymous=True)[0], HTTPStatus.UNAUTHORIZED)
+        status, headers, preview = self.request("/spirits/dues", scope, self.as_user("clerk"))
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertNotIn("Location", headers)
+        article = preview.split("<article", 1)[1].split("</article>", 1)[0]
+        for expected in ("가상 추모 회비", "2명", "2건", "30,000원", "7,000원", "23,000원",
+                         "20,000원", "4,000원", "16,000원", "10,000원", "3,000원"):
+            self.assertIn(expected, article)
+        for excluded in ("가상 대주", "가상 비공개길", "010-0000-9711", "가상회비대상", "가상 범위 밖 행사",
+                         "88,000원", "77,000원", "60,000원", "99,000원", "2,000원"):
+            self.assertNotIn(excluded, article)
+        with closing(db.connect(self.db_path)) as conn:
+            self.assertEqual([tuple(row) for row in conn.execute("SELECT * FROM registration ORDER BY id")], snapshots)
+
+    def test_dues_empty_preview_and_back_keep_saved_search_and_format_preferences(self):
+        with closing(db.connect(self.db_path)) as conn:
+            spirit = svc.spirits(conn, 1)[0]
+        location = self.submit("/spirits/presets", {
+            "name": "가상 회비 인쇄 설정", "format": "lantern", "size": "large", "code": spirit["public_code"],
+        }, "memorial-print-preset-saved")
+        preset_id = location.split("?")[0].rsplit("/", 1)[-1]
+        params = {"code": spirit["public_code"], "preset_id": preset_id, "q": spirit["name"], "sort": "name"}
+        status, _, empty = self.request("/spirits/dues", params)
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertIn("선택한 영가에 연결된 유효한 접수가 없습니다.", empty)
+        self.assertIn("data-print-button autofocus disabled", empty)
+        self.assertIn('data-back-link', empty)
+        status, _, restored = self.request("/spirits/dues", params | {"stage": "directory"})
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertIn("가상 회비 인쇄 설정", restored)
+        self.assertIn('<option value="large" selected>', restored)
+        self.assertIn(spirit["public_code"], restored)
