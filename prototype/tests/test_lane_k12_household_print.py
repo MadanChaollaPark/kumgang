@@ -6,6 +6,7 @@ import re
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from test_web import WebFixture, db, svc
+from kumgang import office_profile
 
 
 class HouseholdPrintHTTP(WebFixture):
@@ -164,3 +165,88 @@ class HouseholdPrintHTTP(WebFixture):
         self.assertNotIn("010-0000-7401", preview)
         with self.connection() as conn:
             self.assertEqual([tuple(row) for row in conn.execute("SELECT * FROM registration ORDER BY id")], historical)
+
+    def test_batch_postcard_print_uses_current_confirmed_addresses_and_stock(self):
+        with self.connection() as conn:
+            known, _, _ = self.person(conn, "가상우편 가능", zipcode="01234", road_addr="가상 연꽃길",
+                                       addr_detail="가상 상세", mobile="010-0000-7401")
+            self.person(conn, "가상우편 공란")
+            self.person(conn, "가상우편 불명", road_addr="가상 우편불명길", addr_unknown=True)
+            pending, _, _ = self.person(conn, "가상우편 검토", road_addr="가상 우편검토길")
+            conn.execute("UPDATE household SET flags_review=1 WHERE id=?", (pending,))
+            self.person(conn, "가상 범위밖", road_addr="가상 범위밖길")
+            office_profile.save(conn, {"office_name": "가상 <사찰>", "office_address": "가상 발신길",
+                                       "office_phone": "02-000-0042"})
+        query = {
+            "kind": "postcard", "scope": "search", "q": "가상우편", "field": "성명",
+            "partial": "1", "paper": "alternate", "prayer_text": "이전 양식 문구",
+        }
+        status, headers, _ = self.request("/print?" + urlencode(query))
+        self.assertEqual(status, 303)
+        path = headers["Location"]
+        self.assertNotIn("prayer_text", path)
+        status, _, preview = self.request(path, headers=self.as_user("viewer"))
+        self.assertEqual(status, 200)
+        self.assertIn('class="print-paper postal-postcard postal-alternate postal-address-face"', preview)
+        self.assertIn("우편 인쇄 대상 1세대 · 대주 또는 우편 주소 확인 필요 3세대", preview)
+        for displayed in ("가상우편 가능", "가상 연꽃길 가상 상세", "01234", "가상 &lt;사찰&gt;", "가상 발신길"):
+            self.assertIn(displayed, preview)
+        for hidden in ("가상우편 공란", "가상 우편불명길", "가상 우편검토길", "가상 범위밖길",
+                       "010-0000-7401", "02-000-0042", "postal-text-face", "postal_body"):
+            self.assertNotIn(hidden, preview)
+        back = re.search(r'href="([^"]+)"[^>]*>돌아가기</a>', preview)
+        reopened = self.get(unescape(back[1]), '<option value="postcard" selected>')
+        self.assertIn('name="paper" value="alternate"', reopened)
+        with self.connection() as conn:
+            conn.execute("UPDATE household SET road_addr='' WHERE id=?", (known,))
+        missing = self.get(path, "선택한 조건에 우편 인쇄할 자료가 없습니다.")
+        self.assertNotIn('class="print-paper postal-postcard', missing)
+
+    def test_personal_letter_requires_staff_review_of_literal_text_and_does_not_write(self):
+        with self.connection() as conn:
+            household, _, _ = self.person(conn, "가상 받는 분", road_addr="가상 편지길", zipcode="03456")
+            _, _, _ = self.person(conn, "가상 다른 분", road_addr="가상 다른길")
+            office_profile.save(conn, {"office_name": "가상 사찰", "office_address": "가상 보낸길"})
+        path = f"/print/letter?household={household}"
+        profile = self.get(f"/chukwon/{household}", "이 축원 인쇄")
+        self.assertIn(f'href="{path}"', profile)
+        self.assertIn(f'href="/print/postcard?household={household}"', profile)
+        value = "가상 첫 줄 <문구>\r\n가상 둘째 줄"
+        initial = self.get(path + "&" + urlencode({"postal_body": value}), "편지 본문을 입력하고")
+        self.assertNotIn("가상 첫 줄", initial)
+        self.assertNotIn('class="print-paper postal-letter', initial)
+        fields = {"household": household, "paper": "alternate", "postal_body": value}
+        status, _, _ = self.request("/print/letter", fields, headers=self.as_user("viewer"))
+        self.assertEqual(status, 403)
+        self.assertEqual(self.request("/print/letter", fields | {"postal_body": " "})[0], 422)
+        with self.connection() as conn:
+            before = [tuple(row) for row in conn.execute("SELECT * FROM household ORDER BY id")]
+            audits = conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0]
+        status, _, preview = self.request("/print/letter", fields)
+        self.assertEqual(status, 200)
+        self.assertIn('class="print-paper postal-letter postal-alternate"', preview)
+        self.assertIn('<p class="postal-text">가상 첫 줄 &lt;문구&gt;\n가상 둘째 줄</p>', preview)
+        self.assertIn("가상 받는 분", preview)
+        self.assertIn("가상 보낸길", preview)
+        self.assertNotIn("가상 다른 분", preview)
+        back = re.search(r'href="([^"]+)"[^>]*>돌아가기</a>', preview)
+        restored = parse_qs(urlsplit(unescape(back[1])).query)
+        self.assertEqual(restored["household"], [str(household)])
+        self.assertEqual(restored["paper"], ["alternate"])
+        self.assertNotIn("postal_body", restored)
+        with self.connection() as conn:
+            self.assertEqual([tuple(row) for row in conn.execute("SELECT * FROM household ORDER BY id")], before)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0], audits)
+
+    def test_postcard_body_is_an_optional_separate_face_with_stock_and_length_validation(self):
+        with self.connection() as conn:
+            known, _, _ = self.person(conn, "가상 엽서", road_addr="가상 엽서길")
+        fields = {"household": known, "postal_body": "가상 <엽서>\n가상 다음 줄"}
+        status, _, preview = self.request("/print/postcard", fields, self.as_user("clerk"))
+        self.assertEqual(status, 200)
+        self.assertEqual(preview.count("postal-address-face"), 1)
+        self.assertEqual(preview.count("postal-text-face"), 1)
+        self.assertIn('<p class="postal-text">가상 &lt;엽서&gt;\n가상 다음 줄</p>', preview)
+        self.assertEqual(self.request("/print/postcard", fields | {"postal_body": "가" * 241})[0], 422)
+        self.assertEqual(self.request("/print/postcard", fields | {"postal_body": "\n".join(["가"] * 9)})[0], 422)
+        self.assertEqual(self.request("/print/letter", fields | {"paper": "invalid"})[0], 422)

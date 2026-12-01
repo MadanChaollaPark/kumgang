@@ -266,11 +266,25 @@ td .button { white-space: nowrap; }
 @page { size: A4; margin: 12mm; }
 @page event-roster { size: A4 landscape; margin: 12mm; }
 @page household-envelope { size: 220mm 110mm; margin: 12mm; }
+@page postal-card { size: 148mm 100mm; margin: 8mm; }
+@page postal-card-a6 { size: 148mm 105mm; margin: 8mm; }
+@page postal-letter-a4 { size: 210mm 297mm; margin: 12mm; }
+@page postal-letter-a5 { size: 148mm 210mm; margin: 12mm; }
 
 .envelope-sheet { min-height: 52mm; display: grid; align-content: center; padding-inline: 12mm; }
 .envelope-sheet h2 { font-size: 1rem; }
 .envelope-sheet p { margin-block: 3px; }
 .prayer-text, .memorial-rite-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.postal-postcard { width: min(100%, 132mm); min-height: 84mm; padding: 6mm; }
+.postal-postcard.postal-alternate { min-height: 89mm; }
+.postal-address-face { display: grid; grid-template-columns: 2fr 3fr; gap: 6mm; }
+.postal-address-face h2 { font-size: 1rem; }
+.postal-address-face p { margin-block: 2px; }
+.postal-letter { width: min(100%, 186mm); padding: 8mm; }
+.postal-letter.postal-alternate { width: min(100%, 124mm); }
+.postal-letter header, .postal-letter footer { margin-block: 4mm; break-inside: avoid; }
+.postal-letter :is(header, footer) p { margin-block: 2px; }
+.postal-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 @media print {
   body.print-preview { background: white; font-size: 11pt; }
@@ -280,10 +294,17 @@ td .button { white-space: nowrap; }
   .print-preview .table-wrap { overflow: visible; }
   .event-roster-wide { page: event-roster; }
   .envelope-sheet { page: household-envelope; }
+  .postal-postcard { page: postal-card; }
+  .postal-postcard.postal-alternate { page: postal-card-a6; }
+  .postal-letter { page: postal-letter-a4; }
+  .postal-letter.postal-alternate { page: postal-letter-a5; }
+  .print-preview .print-paper:is(.postal-postcard, .postal-letter) {
+    width: 100%; min-height: 0; padding: 0; border: 0;
+  }
   .event-roster-print :is(th, td) { padding: 1.3mm 1.5mm; font-size: 9pt; overflow-wrap: anywhere; }
   .print-preview .print-paper { margin: 0 auto; }
   .print-preview .print-stack > article, .print-preview .label-grid { break-after: page; break-inside: avoid; }
-  .print-preview .print-stack > :is(.roster-sheet, .dues-card, .memorial-rite) { break-inside: auto; }
+  .print-preview .print-stack > :is(.roster-sheet, .dues-card, .memorial-rite, .postal-letter) { break-inside: auto; }
   .print-preview .print-stack > :last-child { break-after: auto; }
   .print-preview :is(.receipt-total, .receipt-sign, tr) { break-inside: avoid; }
 }

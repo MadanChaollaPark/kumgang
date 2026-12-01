@@ -56,6 +56,8 @@ ROUTES = (
     _r(r"/spirits/print", "memorial_directory", "preview", GET=ALL, POST=STAFF),
     _r(r"/spirits/presets", "memorial_directory", "presets", GET=STAFF, POST=STAFF),
     _r(rf"/spirits/presets/{ID}", "memorial_directory", "saved_preset", GET=STAFF),
+    _r(r"/print/postcard", "household_print", "postal_preview", GET=ALL, POST=STAFF),
+    _r(r"/print/letter", "household_print", "postal_preview", GET=ALL, POST=STAFF),
     # K17 · lane k17-term · term.py
     _r(rf"/intake/{ID}/extend", "term", "extend", GET=STAFF, POST=STAFF),
     _r(rf"/intake/{ID}/adjust", "term", "adjust", GET=STAFF, POST=STAFF),

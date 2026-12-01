@@ -60,7 +60,8 @@ MODUM_ACTIONS = {"add": "선택 축원을 모듬에 추가", "add-matching": "�
                  "remove": "선택 축원의 모듬 소속 해제", "clear": "모듬 소속 전체 해제"}
 PRINT_KINDS = {"chukwon": "축원문", "spirit-chukwon": "영가축원문", "lamp": "등표",
                "wipae": "위패", "labels": "봉투·라벨", "combined": "가족·영가 축원문",
-               "envelope": "봉투", "roster": "전체신도 명단", "dues-card": "회비수납카드"}
+               "envelope": "봉투", "postcard": "엽서", "letter": "편지",
+               "roster": "전체신도 명단", "dues-card": "회비수납카드"}
 PRINT_SCOPES = (("all", "전체신도"), ("search", "검색 결과"), ("modum", "모듬"), ("event", "행사"),
                 ("selected", "선택한 축원번호"))
 SMS_BANNER = "이 시제품은 문자를 실제로 보내지 않습니다. 보관함에만 기록합니다."
@@ -716,6 +717,8 @@ class Page:
         body += panel("이 축원 인쇄", buttons(
             link("영가축원문", url("/print/spirit-chukwon", household=household_id), class_="button secondary"),
             link("등표", url("/print/lamp", household=household_id), class_="button secondary"),
+            link("엽서", url("/print/postcard", household=household_id), class_="button secondary"),
+            link("편지", url("/print/letter", household=household_id), class_="button secondary"),
             link("인쇄 양식과 동참자 선택", url("/print", household=household_id, scope="selected", show="1"),
                  class_="button secondary"),
         ))
@@ -1133,7 +1136,11 @@ class Page:
         show = self.query.get("show") == "1"
         if self.query.get("kind") and not show:
             kind = svc.choice(self.query["kind"], "인쇄 양식", PRINT_KINDS)
-            return self.redirect(f"/print/{kind}", **household_print.scope_params(self.query))
+            params = household_print.scope_params(self.query)
+            if kind in household_print.POSTAL_PAPERS:
+                params = household_print.postal_scope(self.query)
+                params["paper"] = household_print.postal_paper(self.query, kind)
+            return self.redirect(f"/print/{kind}", **params)
         groups = [(row["id"], row["name"]) for row in svc.modum_groups(self.conn)]
         events = [(row["id"], f'{row["year"]} · {row["name"]}') for row in svc.events(self.conn)]
         scope = household_print.source_scope(self.query)
@@ -1150,6 +1157,8 @@ class Page:
         )
         params = household_print.scope_params(self.query)
         controls += "".join(hidden(key, params[key]) for key in ("household", "household_ids", "ids") if key in params)
+        if selected_format in household_print.POSTAL_PAPERS and self.query.get("paper"):
+            controls += hidden("paper", household_print.postal_paper(self.query, selected_format))
         controls += household_print.filter_controls(self.query)
         if params.get("household"):
             household_id = svc.record_id(params["household"], "축원")
