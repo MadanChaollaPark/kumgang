@@ -10,7 +10,7 @@ import secrets
 import sqlite3
 
 KST = timezone(timedelta(hours=9), "KST")
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 10
 DB_SIDECARS = ("-wal", "-shm", "-journal")
 
 RECEIPT_ITEM = """
@@ -410,6 +410,23 @@ SCHEMA = f"""
     CREATE INDEX IF NOT EXISTS ledger_date ON ledger(tx_date, status);
     CREATE INDEX IF NOT EXISTS ledger_household ON ledger(household_id);
     """
+SCHEMA10_TABLES = {"memorial_archive", "memorial_archive_row"}
+SCHEMA += """
+    CREATE TABLE IF NOT EXISTS memorial_archive (
+        digest TEXT PRIMARY KEY,
+        source_name TEXT NOT NULL,
+        workbook_format TEXT NOT NULL,
+        worksheet TEXT NOT NULL,
+        saved_at TEXT NOT NULL,
+        row_count INTEGER NOT NULL CHECK (row_count >= 0)
+    );
+    CREATE TABLE IF NOT EXISTS memorial_archive_row (
+        digest TEXT NOT NULL REFERENCES memorial_archive(digest) ON DELETE RESTRICT,
+        row_number INTEGER NOT NULL CHECK (row_number > 0),
+        payload TEXT NOT NULL,
+        PRIMARY KEY (digest, row_number)
+    );
+"""
 REQUIRED_TABLES = frozenset(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", SCHEMA))
 
 

@@ -25,7 +25,9 @@ def open_readonly(path):
 def prototype_version(conn):
     version = db.check_schema_version(conn)
     meta = conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'app_meta'").fetchone()
-    if not meta or not conn.execute("SELECT 1 FROM app_meta WHERE key = 'demo_seed'").fetchone():
+    if not meta or not conn.execute("""
+        SELECT 1 FROM app_meta WHERE key IN ('demo_seed', 'live_workspace')
+    """).fetchone():
         raise ValueError("연화 사찰 사무실에서 만든 자료 파일을 선택해 주세요.")
     return version
 
@@ -46,6 +48,8 @@ def snapshot_structure(version, required):
         for table, names in columns.items():
             added.setdefault(table, set()).update(names)
 
+    if version < 10:
+        added_tables |= db.SCHEMA10_TABLES
     if version < 7:
         added_tables |= db.SCHEMA7_TABLES
         add({table: {name for name, _ in columns} for table, columns in db.SCHEMA7_COLUMNS.items()})

@@ -10,6 +10,7 @@ python3 prototype/run.py
 
 브라우저에서 [로컬 사무실](http://127.0.0.1:8765)을 열고 터미널에 표시된 최초 관리자 비밀번호로 로그인합니다.
 
+- [별도 사찰 자료 파일과 위패 대장 이관](docs/LOCAL_TEMPLE_PILOT.md)
 - [설치와 운영자 계정 관리](docs/ADMIN_GUIDE.md)
 - [종무실 업무 사용법](docs/USER_GUIDE.md)
 - [CSV/XLSX와 SQLite 자료 이관](docs/MIGRATION_NOTE.md)

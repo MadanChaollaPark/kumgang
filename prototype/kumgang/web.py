@@ -17,6 +17,7 @@ import sqlite3
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from . import auth, db, domains, transfer
+from . import memorial_archive
 from . import services as svc
 
 
@@ -1703,6 +1704,68 @@ class Page:
             account_id=self.query.get("account_id"), worker=self.query.get("worker", ""),
         ))
 
+    def memorial_archives(self):
+        archives = memorial_archive.workbooks(self.conn)
+        rows = [
+            (link(row["source_name"], "/admin/temple-archive/" + row["digest"]),
+             h(row["worksheet"]), h(row["row_count"]), h(row["saved_at"][:10]))
+            for row in archives
+        ]
+        return self.content(
+            "위패 자료 보관함",
+            '<p>위패 대장 사본의 원래 행 번호와 기록을 확인할 수 있습니다.</p>'
+            + table(("대장", "시트", "보관 행", "이관 날짜"), rows, "보관된 위패 대장이 없습니다."),
+            back="/admin/import",
+        )
+
+    def memorial_archive_detail(self, digest):
+        workbook, rows = memorial_archive.workbook_rows(self.conn, digest)
+        labels = {
+            "conflicting-merge-groups": "병합 범위가 서로 다름",
+            "group-names-differ": "병합 범위에서 명단이 다름",
+            "merged-cell-has-value": "병합 아래에 별도 값이 있음",
+            "missing-memorial-entries": "영가 기록 미기재",
+            "missing-applicant": "신청자 또는 명단 미기재",
+            "missing-enshrinement-data": "신청 또는 비고 미기재",
+            "index-only": "순번만 기재",
+        }
+        base = "/admin/temple-archive/" + digest
+        review = self.query.get("review") == "1"
+        if review:
+            rows = [row for row in rows if row["issues"]]
+        requested = self.query.get("page", "1")
+        page = int(requested) if re.fullmatch(r"[1-9][0-9]{0,3}", requested) else 1
+        page_size = 50
+        maximum_page = max(1, (len(rows) + page_size - 1) // page_size)
+        page = min(page, maximum_page)
+        start = (page - 1) * page_size
+        display = []
+        for row in rows[start:start + page_size]:
+            source = str(row["row_number"])
+            if row["group_row_number"] != row["row_number"]:
+                source += f' (병합 시작 {row["group_row_number"]}행)'
+            memorial = "<br>".join(h(entry["relationship"] + " · " + entry["value"])
+                                    for entry in row["entries"])
+            status = "<br>".join(h(labels.get(issue, issue)) for issue in row["issues"])
+            display.append((
+                h(source), h(row["sequence"]), h(row["applicant"]), h(row["dharma_name"]),
+                h(row["declared_count"]), memorial, h(row["request"]), h(row["note"]),
+                h(row["payment_confirmation"]), status,
+            ))
+        pagination = []
+        for label, number in (("이전 페이지", page - 1), ("다음 페이지", page + 1)):
+            if 1 <= number <= maximum_page:
+                pagination.append(link(label, base + f"?page={number}&review={int(review)}"))
+        body = (
+            f'<p>{h(workbook["source_name"])} · {h(workbook["worksheet"])} · '
+            f'{len(rows)}행 · {page}/{maximum_page} 페이지</p>'
+            + link("전체 행" if review else "검토 필요 행", base + ("?review=0" if review else "?review=1"))
+            + table(("원본 행", "순번", "명단·이름", "법명", "영가수", "영가 기록", "신청", "비고", "입금 확인", "검토"),
+                    display, "해당하는 행이 없습니다.")
+            + " ".join(pagination)
+        )
+        return self.content("위패 대장 확인", body, back="/admin/temple-archive")
+
     def admin_import(self):
         exports = buttons(link("신도 CSV 내보내기", "/export/members.csv", class_="button secondary"),
                           link("신도 Excel 내보내기", "/export/members.xlsx", class_="button secondary"))
@@ -1712,7 +1775,8 @@ class Page:
             contents = ('<p>최대 5MB, 자료 50,000행까지 검토할 수 있습니다.</p>'
                         + form("/admin/import", upload + buttons(button("검토 시작", class_="primary")),
                                enctype="multipart/form-data", class_="stack-form") + exports)
-            return self.content("자료 가져오기", panel("신도 자료", contents))
+            archived = link("위패 자료 보관함", "/admin/temple-archive", class_="button secondary")
+            return self.content("자료 가져오기", panel("신도 자료", contents) + archived)
         stage = svc.choice(self.fields.get("stage"), "가져오기 단계", ("upload", "review", "commit"))
         filename = self.fields.get("filename", "")
         if stage == "upload":
@@ -1954,6 +2018,8 @@ ROUTES = (
     (r"/admin/users/([0-9]{1,18})", "admin_user", "GET POST"),
     (r"/admin/audit", "admin_audit", "GET"),
     (r"/admin/import", "admin_import", "GET POST"),
+    (r"/admin/temple-archive", "memorial_archives", "GET"),
+    (r"/admin/temple-archive/([0-9a-f]{64})", "memorial_archive_detail", "GET"),
     (r"/export/members\.(csv|xlsx)", "member_export", "GET"),
     (r"/export/ledger\.(csv|xlsx)", "ledger_export", "GET"),
     (r"/", "home", "GET"),
