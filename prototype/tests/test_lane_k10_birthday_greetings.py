@@ -91,6 +91,8 @@ class BirthdayGreetingsHTTP(WebFixture):
         self.assertIn("생일을 맞으신 것을 축하드립니다.", viewer_default)
         self.assertNotIn("축하편지 편집", viewer_default)
         self.assertEqual(self.request(path, {**selected, "letter_body": typed}, viewer)[0], 403)
+        staff_preview = self.request(standard_url, headers=staff)[2]
+        submitted = {**selected, "letter_body": typed, "letter_review": self.hidden(staff_preview, "letter_review")}
 
         with self.connection() as conn:
             conn.execute("UPDATE session SET last_seen = ? WHERE user_id = ?",
@@ -98,7 +100,7 @@ class BirthdayGreetingsHTTP(WebFixture):
             before = list(conn.iterdump())
         logs = StringIO()
         with redirect_stderr(logs), closing(BufferedHTTPConnection(self.server, handler_class=web.Handler)) as client:
-            client.request("POST", path, urlencode({**selected, "letter_body": typed}, doseq=True).encode(),
+            client.request("POST", path, urlencode(submitted, doseq=True).encode(),
                            {"Content-Type": "application/x-www-form-urlencoded", **staff})
             with closing(client.getresponse()) as response:
                 self.assertEqual(response.status, 200)
@@ -134,6 +136,8 @@ class BirthdayGreetingsHTTP(WebFixture):
             svc.save_member(conn, household, member, birth_y=2015)
         fields = {"member_ids": member, "year": "2027", "start": "05-10", "end": "05-10"}
         path = "/birthdays/letter"
+        preview = self.get(f"{path}?{urlencode(fields)}", "축하편지 편집")
+        fields["letter_review"] = self.hidden(preview, "letter_review")
         status, _, body = self.request(path, {**fields, "letter_body": " \n\t "})
         self.assertEqual(status, 200)
         self.assertIn("좋아하는 일을 찾아가는 하루하루", body)
@@ -144,6 +148,30 @@ class BirthdayGreetingsHTTP(WebFixture):
                 self.assertIn("축하편지 편집", body)
                 self.assertIn("data-print-button autofocus disabled", body)
                 self.assertNotIn('class="birthday-letter-body"', body)
+
+    def test_custom_letter_rejects_a_reused_recipient_id(self):
+        home, _ = self.person("가상 기존 가족의 대주")
+        other, _ = self.person("가상 다른 가족의 대주")
+        with self.connection() as conn:
+            recipient = svc.save_member(conn, home, name="가상 기존 수신인", relation="자녀",
+                                        birth_y=2010, birth_m=5, birth_d=11)
+        path = "/birthdays/letter"
+        fields = {"member_ids": recipient, "year": "2027", "start": "05-11", "end": "05-11"}
+        target = f"{path}?{urlencode(fields)}"
+        preview = self.get(target, "가상 기존 수신인 님")
+        old_post = {**fields, "letter_body": "가상 받는 분만 읽는 문구", "letter_review": self.hidden(preview, "letter_review")}
+        with self.connection() as conn:
+            svc.delete_member(conn, home, recipient)
+            replacement = svc.save_member(conn, other, name="가상 새 수신인", relation="자녀",
+                                          birth_y=2010, birth_m=5, birth_d=11)
+        self.assertEqual(replacement, recipient)
+        status, _, rejected = self.request(path, old_post)
+        self.assertEqual(status, 409)
+        self.assertNotIn(old_post["letter_body"], rejected)
+        self.assertNotIn("가상 새 수신인 님", rejected)
+        fresh = self.get(target, "가상 새 수신인 님")
+        current = {**fields, "letter_body": "가상 새 수신인용 문구", "letter_review": self.hidden(fresh, "letter_review")}
+        self.assertEqual(self.request(path, current)[0], 200)
 
     def test_preset_recomputes_recipients_by_year_and_rejects_stale_consent(self):
         prior, member = self.person("가상과거동의")

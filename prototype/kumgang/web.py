@@ -1357,11 +1357,24 @@ class Page:
             raise svc.NotFound("선택한 생일자 중 찾을 수 없는 자료가 있습니다.")
         back = url("/birthdays", **scope)
         title = "생일 편지 미리보기"
+        can_edit = self.user["role"] in auth.ROLE_POLICY[("birthday_letters", "POST")]
+        review = ""
+        if can_edit:
+            recipients = [[birthday_lists.occurrence_key(row, dated), row["reading_identity"], row["household_id"],
+                           row["chukwon_no"], row["name"], row["calendar"], row["birthday_date"], row["age"]]
+                          for row in rows]
+            review = db.signed_review(self.conn, "birthday.letter", [
+                self.user["id"], self.session_token, scope, recipients,
+            ])
+            if editing and not hmac.compare_digest(review.encode("ascii"),
+                                                  self.fields.get("letter_review", "").encode("utf-8")):
+                self.error = "생일자 정보나 로그인 상태가 바뀌었습니다. 목록에서 다시 편지를 열어 주세요."
+                return self.print_document(title, "", back, status=409, printable=False)
         raw_body = self.fields.get("letter_body", "") if editing else ""
         letter_body = self.attempt(lambda: birthday_lists.literal_letter_body(raw_body))
         editor = ""
-        if self.user["role"] in auth.ROLE_POLICY[("birthday_letters", "POST")]:
-            carried = "".join(hidden(key, value) for key, value in scope.items()) + "".join(
+        if can_edit:
+            carried = hidden("letter_review", review) + "".join(hidden(key, value) for key, value in scope.items()) + "".join(
                 hidden("member_ids", birthday_lists.occurrence_key(row, dated)) for row in rows
             )
             # HTML consumes one leading line feed when parsing a textarea.
