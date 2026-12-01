@@ -90,6 +90,8 @@ ROUTES = (
     _r(rf"/messages/templates/{ID}", "messaging", "template", GET=STAFF, POST=STAFF),
     _r(rf"/messages/templates/{ID}/delete", "messaging", "remove_template", POST=ONLY_ADMIN),
     _r(r"/messages/history", "messaging", "history", GET=ALL),
+    _r(r"/birthdays/presets", "birthday_greetings", "presets", GET=STAFF, POST=STAFF),
+    _r(rf"/birthdays/presets/{ID}", "birthday_greetings", "edit", GET=STAFF, POST=STAFF),
     _r(r"/events/rosters", "event_rosters", "index", GET=ALL),
     _r(r"/events/rosters/print", "event_rosters", "printable", GET=STAFF),
     _r(r"/events/rosters/export", "event_rosters", "export", GET=STAFF),
@@ -140,6 +142,7 @@ NOTICES = {
     "signers-saved": "결재란 설정을 저장했습니다.",
     "account-renamed": "계정과목 이름을 바꿨습니다.",
     "message-archived": "문자 보관함에 기록했습니다. 실제로 보내지 않았습니다.",
+    "birthday-preset-saved": "반복 인사 조건을 저장했습니다.",
     "template-saved": "문구를 저장했습니다.",
     "template-deleted": "문구를 삭제했습니다.",
 }

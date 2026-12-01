@@ -18,7 +18,7 @@ import re
 import sqlite3
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import auth, calendar_entries, db, domains, transfer
+from . import auth, birthday_lists, calendar_entries, db, domains, transfer
 from . import memorial_archive
 from . import services as svc
 from .domains.message_image import MAX_ENCODED_LENGTH as MAX_MESSAGE_IMAGE
@@ -1054,44 +1054,51 @@ class Page:
         return cards
 
     def birthdays(self):
-        params = bulk_fields(self.query, "start end min_age max_age kind")
-        rows = self.attempt(lambda: svc.birthdays(self.conn, **params))
-        controls = (
-            field("양력 시작 월일", input_box, "start", params["start"], placeholder="MM-DD", maxlength=5, autofocus=True)
-            + field("양력 끝 월일", input_box, "end", params["end"], placeholder="MM-DD", maxlength=5)
-            + field("최소 나이", input_box, "min_age", params["min_age"], type="number", min=1, max=150)
-            + field("최대 나이", input_box, "max_age", params["max_age"], type="number", min=1, max=150)
-            + field("신도 구분", select_box, "kind", (("", "전체신도"), *svc.HOUSEHOLD_KINDS), params["kind"])
-            + buttons(button("검색", class_="primary"))
-        )
+        from .domains.birthday_greetings import PATH as PRESETS, filter_controls
+
+        scope = self.attempt(lambda: birthday_lists.search_scope(self.query))
+        rows = self.attempt(lambda: birthday_lists.find(self.conn, scope)) if scope is not None else []
+        dated = birthday_lists.dated_scope(scope or {})
+        controls = filter_controls(self.query, include_year=True) + buttons(button("검색", class_="primary"))
         filters = form("/birthdays", controls, method="get", class_="form-grid")
         entries = [
-            (check("member_ids", f'{row["name"]} 선택', value=row["id"]),
+            (check("member_ids", f'{row["name"]} 선택', value=birthday_lists.occurrence_key(row, dated)),
              link(row["chukwon_no"], f'/chukwon/{row["household_id"]}'), h(row["name"]), h(row["relation"]),
-             h(format_birth(row)), h(row["age"] if row["age"] is not None else "—"))
+             h(row["birthday_date"] if dated else format_birth(row)), h(row["age"] if row["age"] is not None else "—"))
             for row in rows or ()
         ]
-        body = panel("생일자 조건설정", filters + '<p class="hint">나이는 올해 기준 세는 나이입니다. '
-                     '양력 기간을 입력하면 양력 생일만 포함합니다.</p>')
+        body = panel("생일자 조건설정", filters + '<p class="hint">나이는 생일이 속한 연도의 세는 나이입니다. '
+                     '달력 기준에서는 음력 생일을 실제 양력 날짜로 표시합니다.</p>')
         results = table(("선택", "축원번호", "이름", "관계", "생일", "나이"), entries, "해당하는 생일자가 없습니다.")
+        carried = "".join(hidden(key, value) for key, value in (scope or {}).items())
         body += panel(f"검색 결과 · {len(entries)}명", form(
-            "/birthdays/letter", results + buttons(button("생일 편지 미리보기", class_="primary")),
+            "/birthdays/letter", carried + results + buttons(button("생일 편지 미리보기", class_="primary")),
             method="get", class_="stack-form"
         ) if entries else results)
-        start = params["start"] or ""
-        if re.fullmatch(r"(0[1-9]|1[0-2])-[0-3][0-9]", start):
-            carried = {name: params[name] for name in ("start", "end", "min_age", "max_age", "kind")
-                       if params.get(name) not in (None, "")}
-            filters = "&" + urlencode(carried) if carried else ""
-            body += buttons(domain_links("birthday_list", month=int(start[:2]), filters=filters))
+        if scope is not None and self.user["role"] in (auth.ADMIN, auth.CLERK):
+            start = scope.get("start") or scope.get("end") or scope.get("start_on", "")[5:]
+            audience = scope if start else {**scope, "whole_year": "1"}
+            if entries:
+                body += buttons(domain_links("birthday_list", month=int(start[:2]) if start else 1,
+                                             filters="&" + urlencode(audience)))
+            recurring = {key: value for key, value in scope.items() if key in birthday_lists.LABELS and key != "year"}
+            body += buttons(
+                link("반복 인사 조건 저장", url(PRESETS, **recurring), class_="button secondary"),
+                link("저장된 반복 인사", PRESETS, class_="button quiet"),
+            )
         return self.content("생일관리", body, status=self.error_status())
 
     def birthday_letters(self):
-        ids = set(svc.selected_ids(self.query.get("member_ids", ()) or self.query.get("ids", ""), "생일자"))
-        rows = [row for row in svc.birthdays(self.conn) if row["id"] in ids]
+        scope = birthday_lists.search_scope(self.query)
+        dated = birthday_lists.dated_scope(scope)
+        selection = self.query.get("member_ids", ()) or self.query.get("ids", "")
+        ids = (set(svc.selection_tokens(selection)) if dated
+               else set(map(str, svc.selected_ids(selection, "생일자"))))
         if not ids:
             self.error = "편지를 인쇄할 생일자를 하나 이상 선택해 주세요."
             return self.birthdays()
+        rows = [row for row in birthday_lists.find(self.conn, scope)
+                if birthday_lists.occurrence_key(row, dated) in ids]
         if len(rows) != len(ids):
             raise svc.NotFound("선택한 생일자 중 찾을 수 없는 자료가 있습니다.")
         cards = []
@@ -1105,14 +1112,16 @@ class Page:
                 wish = "새로운 한 해에도 하시는 일마다 평안과 좋은 인연이 함께하기를 기원합니다."
             calendar = "음력" if row["calendar"] == "음" else "양력"
             age_text = f" · {age}세" if age is not None else ""
+            birthday = (h(row["birthday_date"]) if dated
+                        else f'{calendar} {h(row["birth_m"])}월 {h(row["birth_d"])}일')
             cards.append(
                 '<article class="print-paper birthday-letter"><h2>생일을 축하합니다</h2>'
                 f'<p><strong>{h(row["name"])} 님</strong>{h(age_text)}</p>'
-                f'<p>{calendar} {h(row["birth_m"])}월 {h(row["birth_d"])}일</p>'
+                f'<p>{birthday}</p>'
                 f'<p>생일을 맞으신 것을 축하드립니다. {h(wish)}</p><p>연화사 합장</p></article>'
             )
         return self.print_document("생일 편지 미리보기", '<div class="print-stack">' + "".join(cards) + "</div>",
-                                   "/birthdays")
+                                   url("/birthdays", **scope))
 
     def modum_review(self, criteria, group_id, target):
         group = svc.get_modum(self.conn, self.fields.get("group"))

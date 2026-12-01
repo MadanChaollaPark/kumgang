@@ -48,6 +48,8 @@ def snapshot_structure(version, required):
         for table, names in columns.items():
             added.setdefault(table, set()).update(names)
 
+    if version < 16:
+        added_tables.add("birthday_greeting_preset")
     if version < 15:
         add({"modum": {"filter_json"}})
     if version < 14:

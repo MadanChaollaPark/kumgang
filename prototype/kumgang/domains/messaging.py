@@ -9,13 +9,13 @@ import json
 import re
 from secrets import token_hex
 
-from .. import auth, db, services as svc
-from ..calendar_entries import date_range, dated_birthdays, event_expiries
+from .. import auth, birthday_lists, db, services as svc
+from ..calendar_entries import date_range, event_expiries
 from ..web import (
     badge, button, buttons, check, field, form, h, hidden, input_box, link,
     metrics, panel, select_box, table, textarea, url,
 )
-from . import message_image
+from . import birthday_greetings, message_image
 
 SOURCES = {
     "household": ("축원", "household"),
@@ -25,16 +25,12 @@ SOURCES = {
     "birthday": ("생일", "month"),
     "expiry": ("기간 만료", "days"),
 }
-BIRTHDAY_FILTERS = {
-    "start": "양력 시작 월일", "end": "양력 끝 월일", "min_age": "최소 나이",
-    "max_age": "최대 나이", "kind": "신도 구분",
-}
 CALENDAR_FILTERS = {"start_on": "달력 시작일", "end_on": "달력 종료일"}
 SEARCH_FILTERS = {
     "q": "검색어", "field": "검색 기준", "kind": "신도 구분",
     "partial": "검색어 포함", "flags_review": "검토 필요",
 }
-FILTER_LABELS = {**BIRTHDAY_FILTERS, **CALENDAR_FILTERS, **SEARCH_FILTERS}
+FILTER_LABELS = {**birthday_lists.LABELS, **CALENDAR_FILTERS, **SEARCH_FILTERS}
 SEARCH_FLAGS = {"partial", "flags_review"}
 PLACEHOLDERS = ("이름", "행사", "날짜")
 TOKEN = re.compile(r"\{([^{}]+)\}|([{}])")
@@ -94,17 +90,6 @@ def recipient(household, name, raw_number, day, event="", key=None):
     )
 
 
-def birthday_label(member, today):
-    month, day = member["birth_m"], member["birth_d"]
-    month_day = f"{month:02d}-{day:02d}"
-    if member["calendar"] != "양":
-        return f"음력 {month_day}"
-    try:
-        return date(today.year, month, day).isoformat()
-    except ValueError:
-        return month_day
-
-
 def audience_for(conn, source, value, filters=None):
     filters = filters or {}
     today = db.today()
@@ -124,30 +109,28 @@ def audience_for(conn, source, value, filters=None):
         return Audience(source, value, f"{title} · 검색 결과", people, filters)
 
     households = {row["id"]: row for row in svc.search_households(conn)}
-    dated = "start_on" in filters
     if source == "birthday":
+        dated = birthday_lists.dated_scope(filters)
+        members = birthday_lists.find(conn, filters, month=value)
         if dated:
-            members = dated_birthdays(conn, filters["start_on"], filters["end_on"])
             label = f"{title} · 달력 목록"
         else:
-            members = svc.birthdays(conn, **filters)
             label = f"{title} · 생일관리 검색 결과" if filters else f"{title} · {value}월"
         people = []
         for member in members:
-            if not filters and member["birth_m"] != value:
-                continue
             household = households.get(member["household_id"])
             if household is None:
                 continue
             mobile = member["mobile"]
             if member["id"] == household["head_member_id"]:
                 mobile = mobile or household["mobile"]
-            birthday = member["date"] if dated else birthday_label(member, today)
-            key = f'{member["id"]}:{birthday}' if dated else member["id"]
+            birthday = member["birthday_date"]
+            key = birthday_lists.occurrence_key(member, dated) if dated else member["id"]
             people.append(recipient(household, member["name"], mobile, birthday, key=key))
         return Audience(source, value, label, people, filters)
 
     if source == "expiry":
+        dated = "start_on" in filters
         start = filters["start_on"] if dated else day
         end = filters["end_on"] if dated else (today + timedelta(days=value)).isoformat()
         people = []
@@ -180,10 +163,12 @@ def audience_for(conn, source, value, filters=None):
 
 
 def source_filters(source, params):
-    if source in ("birthday", "expiry") and any(key in params for key in CALENDAR_FILTERS):
+    if source == "birthday":
+        return birthday_lists.search_scope(params)
+    if source == "expiry" and any(key in params for key in CALENDAR_FILTERS):
         first, last = date_range(params.get("start_on"), params.get("end_on"))
         return {"start_on": first.isoformat(), "end_on": last.isoformat()}
-    keys = SEARCH_FILTERS if source == "search" else BIRTHDAY_FILTERS if source == "birthday" else ()
+    keys = SEARCH_FILTERS if source == "search" else ()
     return {key: params[key] for key in keys if params.get(key)
             and (key not in SEARCH_FLAGS or svc.flag(params[key]))}
 
@@ -239,12 +224,13 @@ def source_navigation(source):
     return f'<nav aria-label="문자 대상 출처">{buttons(*links)}</nav>'
 
 
-def audience_fields(audience, batch):
+def audience_fields(audience, batch, preset=None):
     return (hidden("source", audience.source) + hidden(SOURCES[audience.source][1], audience.value)
-            + hidden("batch", batch) + "".join(hidden(key, value) for key, value in audience.filters.items()))
+            + hidden("batch", batch) + "".join(hidden(key, value) for key, value in audience.filters.items())
+            + (hidden("birthday_preset", preset) if preset else ""))
 
 
-def batch_navigation(audience, batch, total, reuse=None):
+def batch_navigation(audience, batch, total, reuse=None, preset=None):
     if total <= 1:
         return ""
     adjacent = []
@@ -253,6 +239,9 @@ def batch_navigation(audience, batch, total, reuse=None):
             if audience.source == "search" and not reuse:
                 adjacent.append(form("/messages", audience_fields(audience, number) + hidden("stage", "handoff")
                                      + button(label, class_="quiet")))
+            elif preset:
+                page_url = url("/messages", birthday_preset=preset, year=audience.filters.get("year"), batch=number)
+                adjacent.append(link(label, page_url, class_="button quiet"))
             else:
                 page_url = url("/messages", reuse=reuse, batch=number) if reuse else url(
                     "/messages", source=audience.source, batch=number,
@@ -343,13 +332,14 @@ def draft_fields(page, draft, image):
 
 
 def draft_panel(page, audience, people, batch, total, draft, selected, image, reuse):
-    scope = audience_filter_summary(audience) + batch_navigation(audience, batch, total, reuse)
+    preset = draft.get("birthday_preset") if audience.source == "birthday" else None
+    scope = audience_filter_summary(audience) + batch_navigation(audience, batch, total, reuse, preset)
     if reuse:
         scope += '<p class="hint">보관 당시의 수신자 중 현재 이름·번호와 수신 동의가 일치하는 대상을 선택했습니다.</p>'
     if not any(not person.exclusions for person in people):
         return panel(audience.label, scope + recipient_table(people, selected))
     return panel(audience.label, scope + form(
-        "/messages", audience_fields(audience, batch)
+        "/messages", audience_fields(audience, batch, preset)
         + hidden("stage", "review") + recipient_table(people, selected)
         + '<div class="form-grid footer-actions">' + draft_fields(page, draft, image)
         + buttons(button("수신자와 본문 검토", class_="primary")) + "</div>",
@@ -362,7 +352,7 @@ def selection_identity(person):
 
 
 def selected_keys(audience, values):
-    if audience.source == "birthday" and "start_on" in audience.filters:
+    if audience.source == "birthday" and birthday_lists.dated_scope(audience.filters):
         if any(not re.fullmatch(r"[0-9]{1,18}:[0-9]{4}-[0-9]{2}-[0-9]{2}", value) for value in values):
             raise svc.RuleError("수신자를 확인해 주세요.")
         return set(values)
@@ -413,7 +403,8 @@ def review_signature(page, audience, people, batch, selected, prepared, nonce):
 
 
 def carry_draft(audience, batch, draft, selected):
-    return (audience_fields(audience, batch)
+    preset = draft.get("birthday_preset") if audience.source == "birthday" else None
+    return (audience_fields(audience, batch, preset)
             + "".join(hidden(key, draft.get(key, "")) for key in ("callback", "body", "template_id"))
             + "".join(hidden("household_ids", value) for value in sorted(selected)))
 
@@ -433,7 +424,7 @@ def preview_records(records):
 def audience_filter_summary(audience):
     if not audience.filters:
         return ""
-    summary = " · ".join(f'{FILTER_LABELS[key]} {"예" if key in SEARCH_FLAGS else value}'
+    summary = " · ".join(f'{FILTER_LABELS[key]} {"예" if key in SEARCH_FLAGS else birthday_lists.display_filter(key, value)}'
                          for key, value in audience.filters.items())
     return f'<p class="hint">{h(summary)}</p>'
 
@@ -530,6 +521,10 @@ def compose(page):
         source = previous["source"]
         draft = {"source": source, SOURCES[source][1]: str(previous["value"]),
                  "batch": draft.get("batch"), **previous["filters"]}
+    elif page.fields is None and draft.get("birthday_preset"):
+        preset_id = svc.record_id(draft["birthday_preset"], "반복 인사 조건")
+        preset_scope = birthday_greetings.message_scope(page.conn, preset_id, draft.get("year"))
+        draft = {**preset_scope, "batch": draft.get("batch")}
     source = draft.get("source") or ("household" if draft.get("household") else "")
     svc.choice(source, "수신자 출처", ("", *SOURCES))
     if page.fields is not None and not source:
