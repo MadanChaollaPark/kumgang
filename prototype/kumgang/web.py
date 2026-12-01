@@ -1212,7 +1212,8 @@ class Page:
             options = household_print.lantern_options(self.query)
             cards = household_print.lantern_cards(
                 self.conn, selection, options, self.office["office_name"],
-                sort_households=bool(self.query.get("sort")) or self.query.get("direction") == "desc",
+                sort_households=(bool(self.query.get("sort") or self.query.get("search_order"))
+                                 or self.query.get("direction") == "desc"),
             )
         elif kind == "labels":
             cards = household_print.label_cards(households)

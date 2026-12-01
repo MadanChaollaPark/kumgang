@@ -174,15 +174,15 @@ def index(page, saved=None, *, directory_query=None):
                     list_rows(rows, actions=True), "조건에 맞는 영가가 없습니다.")
     content = panel("검색 조건", form(directory, controls, method="get", class_="filters"))
     content += panel("검색 결과", f"<p>{total:,}명</p>" + output + results + buttons(*paging))
+    report_scope = query | {"page": page_no}
+    if saved:
+        report_scope["preset_id"] = saved["id"]
     if rows:
-        postal = mailing_form(query, *(button(label, name="format", value=kind, class_="secondary")
-                                       for kind, label in MAIL_FORMATS.items()))
+        postal = mailing_form(report_scope, *(button(label, name="format", value=kind, class_="secondary")
+                                              for kind, label in MAIL_FORMATS.items()))
         content += panel("검색 결과 우편 인쇄", postal)
     if page.user["role"] in (auth.ADMIN, auth.CLERK):
         if rows:
-            report_scope = query | {"page": page_no}
-            if saved:
-                report_scope["preset_id"] = saved["id"]
             content += panel("동참회비", dues_form(report_scope, button("회비현황 인쇄", class_="secondary")))
         name = saved["name"] if saved else "인쇄 설정"
         content += panel(name, settings_form(query, print_options(params), current.get("rite_text", ""),
@@ -195,6 +195,20 @@ def mailing_form(scope, *actions):
     return form(MAIL_PATH, carried + buttons(*actions))
 
 
+def directory_context(page, params):
+    context = {"page": svc.number(params.get("page", 1), "페이지", 1, 100_000)}
+    if params.get("preset_id") and page.user["role"] in auth.ROLE_POLICY[("memorial_directory.saved_preset", "GET")]:
+        context["preset_id"] = svc.record_id(params["preset_id"], "저장한 인쇄 설정")
+    return context
+
+
+def restore_directory(page, selection, context):
+    directory_query = selection | {"page": context["page"]}
+    if "preset_id" in context:
+        return saved_preset(page, context["preset_id"], directory_query=directory_query)
+    return index(page, directory_query=directory_query)
+
+
 def mailing_content(page):
     return mailing(page, compose=True)
 
@@ -204,8 +218,9 @@ def mailing(page, *, compose=False):
     formats = tuple(household_print.POSTAL_PAPERS) if compose else (*MAIL_FORMATS, "directory")
     kind = svc.choice(params.get("format"), "우편 양식", formats)
     selection = filters(params)
+    context = directory_context(page, params)
     if kind == "directory":
-        return index(page, directory_query=selection)
+        return restore_directory(page, selection, context)
 
     rows = matches(page.conn, selection, MAX_PRINT + 1)
     if len(rows) > MAX_PRINT:
@@ -218,11 +233,12 @@ def mailing(page, *, compose=False):
                 and row["head_name"] and household_print.postal_address(row)):
             recipients.setdefault(household_id, row)
 
-    scope = {key: value for key, value in selection.items() if value not in (None, "")}
+    scope = {key: value for key, value in selection.items() if value not in (None, "")} | context
     excluded = len(candidate_ids) - len(recipients)
+    back = button("돌아가기", name="format", value="directory", class_="secondary", data_back_link=True)
     content = ('<div class="no-print">'
                f"<p>검색 영가 {len(rows):,}명 · 우편 인쇄 대상 {len(recipients):,}세대 · 확인 필요 {excluded:,}세대</p>"
-               + mailing_form(scope, button("같은 검색 결과로 돌아가기", name="format", value="directory")))
+               + mailing_form(scope, back))
     staff = page.user["role"] in (auth.ADMIN, auth.CLERK)
     if kind in household_print.POSTAL_PAPERS:
         paper = household_print.postal_paper(params, kind)
@@ -249,7 +265,7 @@ def mailing(page, *, compose=False):
     content += "</div>"
     if cards:
         content += '<div class="print-stack">' + "".join(cards) + "</div>"
-    return page.print_document(f"영가 {MAIL_FORMATS[kind]} 미리보기", content, "/spirits", printable=bool(cards))
+    return page.print_document(f"영가 {MAIL_FORMATS[kind]} 미리보기", content, None, printable=bool(cards))
 
 
 def dues_form(scope, action):
@@ -278,22 +294,15 @@ def dues(page):
     params = page.fields
     selection = filters(params)
     stage = svc.choice(params.get("stage", "preview"), "회비현황 작업", ("preview", "directory"))
-    page_no = svc.number(params.get("page", 1), "페이지", 1, 100_000)
-    preset_id = svc.record_id(params["preset_id"], "저장한 인쇄 설정") if params.get("preset_id") else None
+    context = directory_context(page, params)
     if stage == "directory":
-        directory_query = selection | {"page": page_no}
-        if preset_id is not None:
-            return saved_preset(page, preset_id, directory_query=directory_query)
-        return index(page, directory_query=directory_query)
+        return restore_directory(page, selection, context)
 
     spirits = matches(page.conn, selection, MAX_PRINT + 1)
     if len(spirits) > MAX_PRINT:
         raise svc.RuleError("한 번에 영가 1,000명의 검색 결과까지 처리할 수 있습니다. 검색 조건을 더 좁혀 주세요.")
     registrations = dues_registrations(page.conn, spirits, selection["event"])
-    scope = {key: value for key, value in selection.items() if value not in (None, "")}
-    scope["page"] = page_no
-    if preset_id is not None:
-        scope["preset_id"] = preset_id
+    scope = {key: value for key, value in selection.items() if value not in (None, "")} | context
     back = button("돌아가기", name="stage", value="directory", class_="secondary", data_back_link=True)
     content = f'<div class="no-print">{dues_form(scope, back)}</div>'
     if not registrations:
@@ -383,8 +392,7 @@ def preview(page):
         options.extend(link(label, url("/spirits/print", **(choices | {"layout": option})), class_="button")
                        for option, label in LAYOUTS)
     cards = print_cards(rows, kind, size, layout, rite_text)
-    control_class = "screen-only no-print" if landscape else "screen-only"
-    content = f'<div class="{control_class}"><p>{len(rows):,}명</p>{buttons(*options)}</div>'
+    content = f'<div class="screen-only no-print"><p>{len(rows):,}명</p>{buttons(*options)}</div>'
     if kind in LANDSCAPE_KINDS:
         papers = buttons(*(link(label, url("/spirits/print", **(choices | {"paper": option})), class_="button",
                                 aria_current="true" if option == settings["paper"] else None)

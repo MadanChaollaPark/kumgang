@@ -15,6 +15,27 @@ class HouseholdPrintHTTP(WebFixture):
     def connection(self):
         return closing(db.connect(self.db_path))
 
+    def test_lantern_honors_inherited_search_order_and_explicit_print_override(self):
+        with self.connection() as conn:
+            later_name, later_head, _ = self.person(conn, "가상등표 순서 Z")
+            earlier_name, earlier_head, _ = self.person(conn, "가상등표 순서 A")
+            event = svc.save_event(conn, year=2026, category="연등행사", name="가상 순서 확인",
+                                   intake_type="등접수", lamp_count=2, location_prefix="가상 법당")
+            first_slot, second_slot = svc.lamp_slots(conn, event)
+            svc.create_registration(conn, event, later_name, member_ids=(later_head,), slot_id=first_slot["id"])
+            svc.create_registration(conn, event, earlier_name, member_ids=(earlier_head,), slot_id=second_slot["id"])
+        filters = {"q": "가상등표 순서", "field": "성명", "partial": "1", "event": event}
+        for scope in ("search", "event"):
+            with self.subTest(scope=scope):
+                chosen = filters | {"scope": scope}
+                inherited = self.get("/print/lamp?" + urlencode(chosen | {"search_order": "name"}), "등표 미리보기")
+                self.assertLess(inherited.index("가상등표 순서 A"), inherited.index("가상등표 순서 Z"))
+                slot_order = self.get("/print/lamp?" + urlencode(chosen), "등표 미리보기")
+                self.assertLess(slot_order.index("가상등표 순서 Z"), slot_order.index("가상등표 순서 A"))
+                override = self.get("/print/lamp?" + urlencode(chosen | {"search_order": "name", "sort": "number"}),
+                                    "등표 미리보기")
+                self.assertLess(override.index("가상등표 순서 Z"), override.index("가상등표 순서 A"))
+
     def person(self, conn, name, **fields):
         household = svc.create_household(conn, name, **fields)
         saved = svc.get_household(conn, household)

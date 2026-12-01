@@ -94,6 +94,7 @@ def source_scope(params):
 
 def scoped_search(params, scope):
     return bool(scope == "search" or svc.flag(params.get("filter_scope")) or params.get("member_kind")
+                or params.get("search_order")
                 or (params.get("field") and (params.get("q") or svc.flag(params.get("flags_review")))))
 
 
@@ -169,8 +170,10 @@ def select(conn, params):
             household_ids=ids, numbers=numbers,
         )
         if apply_search:
-            matching = {row["id"] for row in search(conn, params)}
+            matching = {row["id"]: index for index, row in enumerate(search(conn, params))}
             households = [row for row in households if row["id"] in matching]
+            if params.get("search_order"):
+                households.sort(key=lambda row: matching[row["id"]])
     if household_id is not None:
         households = [row for row in households if row["id"] == household_id]
     elif ids and scope != "selected":

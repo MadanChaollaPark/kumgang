@@ -25,6 +25,7 @@ class MemorialDirectoryTests(WebFixture):
         self.assertEqual(status, HTTPStatus.OK)
         self.assertEqual(printed.count('class="print-paper tablet-card memorial-small"'), 1)
         self.assertIn("가상영가 &lt;표시&gt;", printed)
+        self.assertIn('class="screen-only no-print"', printed)
 
     def test_selected_event_contains_only_its_active_memorial_participants(self):
         with closing(db.connect(self.db_path)) as conn:
@@ -186,6 +187,38 @@ class MemorialDirectoryTests(WebFixture):
         self.assertEqual(status, HTTPStatus.OK)
         self.assertEqual(envelopes.count('class="print-paper envelope-sheet"'), 2)
         self.assertIn("가상 다음 페이지", envelopes)
+
+    def test_memorial_mail_back_restores_page_and_only_staff_get_the_saved_preset(self):
+        with closing(db.connect(self.db_path)) as conn, db.atomic(conn):
+            household = svc.create_household(conn, "가상 우편 축원", road_addr="가상 우편길")
+            for number in range(51):
+                svc.save_spirit(conn, household, name=f"가상 우편 페이지 {number:02d}")
+        private_body = "가상 담당 직원만 보는 본문"
+        query = {"q": "가상 우편 페이지", "sort": "name"}
+        preset = self.submit("/spirits/presets", {
+            **query, "name": "가상 보관 우편 검색", "format": "cheonhonmun", "rite_text": private_body,
+        }, "memorial-print-preset-saved")
+        preset_id = preset.split("?")[0].rsplit("/", 1)[-1]
+        directory = self.get(preset + "&page=2", "가상 우편 페이지 50")
+        self.assertIn('name="page" value="2"', directory)
+        scope = {**query, "page": 2, "preset_id": preset_id}
+        status, _, preview = self.request("/spirits/mail", scope | {"format": "envelope"})
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertEqual(preview.count("data-back-link"), 1)
+        self.assertIn('name="page" value="2"', preview)
+        self.assertIn(f'name="preset_id" value="{preset_id}"', preview)
+        self.assertNotIn(private_body, preview)
+        status, _, restored = self.request("/spirits/mail", scope | {"format": "directory"})
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertIn("가상 우편 페이지 50", restored)
+        self.assertNotIn("가상 우편 페이지 00", restored)
+        self.assertIn("가상 보관 우편 검색", restored)
+        self.assertIn(private_body, restored)
+        status, _, viewer = self.request("/spirits/mail", scope | {"format": "directory"}, self.as_user("viewer"))
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertIn("가상 우편 페이지 50", viewer)
+        self.assertNotIn("가상 보관 우편 검색", viewer)
+        self.assertNotIn(private_body, viewer)
 
     def test_memorial_mail_body_preview_is_staff_only_and_post_only(self):
         with closing(db.connect(self.db_path)) as conn:
