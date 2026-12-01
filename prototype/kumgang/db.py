@@ -10,7 +10,7 @@ import secrets
 import sqlite3
 
 KST = timezone(timedelta(hours=9), "KST")
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 24
 DB_SIDECARS = ("-wal", "-shm", "-journal")
 RECURRING_EVENT = "정기행사"
 RECURRING_PAYMENT_ACCOUNT = "정기행사 회비"
@@ -483,6 +483,20 @@ SCHEMA += """
         id INTEGER PRIMARY KEY,
         name TEXT NOT NULL COLLATE NOCASE UNIQUE,
         settings_json TEXT NOT NULL CHECK (json_valid(settings_json))
+    );
+    CREATE TABLE IF NOT EXISTS accounting_report_preset (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        owner_id INTEGER NOT NULL REFERENCES app_user(id) ON DELETE CASCADE,
+        label TEXT NOT NULL COLLATE NOCASE,
+        report TEXT NOT NULL CHECK (report IN ('계표', '결의서', '총계정원장')),
+        kind TEXT NOT NULL CHECK (kind IN ('일', '월', '년')),
+        period TEXT NOT NULL,
+        direction TEXT NOT NULL CHECK (direction IN ('', '수입', '지출')),
+        account_id INTEGER REFERENCES account(id) ON DELETE SET NULL,
+        account_scoped INTEGER NOT NULL CHECK (account_scoped IN (0, 1)),
+        options_json TEXT NOT NULL CHECK (json_valid(options_json) AND json_type(options_json) = 'object'),
+        CHECK (account_id IS NULL OR account_scoped = 1),
+        UNIQUE (owner_id, label)
     );
     CREATE TABLE IF NOT EXISTS memorial_archive (
         digest TEXT PRIMARY KEY,

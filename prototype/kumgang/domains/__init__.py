@@ -89,6 +89,10 @@ ROUTES = (
     _r(r"/accounting/resolution", "accounting", "resolution", GET=ALL),
     _r(r"/accounting/general-ledger", "accounting", "general_ledger", GET=ALL),
     _r(r"/accounting/signers", "accounting", "signers", GET=ALL, POST=ONLY_ADMIN),
+    # K24 · 개인별 회계 보고서 조건
+    _r(r"/accounting/presets", "report_presets", "index", GET=STAFF, POST=STAFF),
+    _r(rf"/accounting/presets/{ID}", "report_presets", "preview", GET=STAFF),
+    _r(rf"/accounting/presets/{ID}/remove", "report_presets", "remove", POST=STAFF),
     # K24 · 계정과목 이름 정정
     _r(r"/accounting/accounts", "accounting", "accounts", GET=ALL),
     _r(rf"/accounting/accounts/{ID}", "accounting", "account", GET=ALL, POST=ONLY_ADMIN),
@@ -159,6 +163,8 @@ NOTICES = {
     "period-closed": "기간 결산을 완료했습니다.",
     "period-reopened": "기간 결산을 다시 열었습니다.",
     "signers-saved": "결재란 설정을 저장했습니다.",
+    "accounting-report-preset-saved": "보고서 조건을 저장했습니다.",
+    "accounting-report-preset-removed": "저장한 보고서 조건을 삭제했습니다.",
     "account-renamed": "계정과목 이름을 바꿨습니다.",
     "budget-saved": "연간 예산을 저장했습니다.",
     "budget-removed": "연간 예산 항목을 제외했습니다.",

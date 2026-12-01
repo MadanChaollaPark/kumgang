@@ -14,6 +14,7 @@ CLOSE = ROOT + "/close"
 REPORTS = {"계표": ROOT + "/schedule", "결의서": ROOT + "/resolution",
            "총계정원장": ROOT + "/general-ledger"}
 SIGNERS = ROOT + "/signers"
+PRESETS = ROOT + "/presets"
 ACCOUNTS = ROOT + "/accounts"
 BUDGET = ROOT + "/budget"
 CASH_FLOW = ROOT + "/cash-flow"
@@ -47,10 +48,10 @@ def get_period(data, *, closing=False, required=False):
     return Period(kind, key, start, end)
 
 
-def period_fields(period, *, closing=False):
+def period_fields(kind, key, *, closing=False):
     choices = (("월", "월"), ("년", "년")) if closing else ("일", "월", "년")
-    return (field("결산 단위", select_box, "kind", choices, period.kind, autofocus=True)
-            + field("기간", input_box, "period", period.key, required=True, maxlength=10,
+    return (field("결산 단위", select_box, "kind", choices, kind, autofocus=True)
+            + field("기간", input_box, "period", key, required=True, maxlength=10,
                     hint="일 YYYY-MM-DD · 월 YYYY-MM · 년 YYYY" if not closing else "월 YYYY-MM · 년 YYYY"))
 
 
@@ -59,11 +60,10 @@ def close_link(period, label="기간 결산"):
     return link(label, path, class_="button secondary")
 
 
-def report_scope(page):
-    data = page.query
-    period = get_period(data)
+def report_scope(conn, data, *, required=False):
+    period = get_period(data, required=required)
     direction = svc.choice(data.get("direction", ""), "수입/지출", ("", *svc.DIRECTIONS))
-    accounts = {row["id"]: row for row in svc.accounts(page.conn)}
+    accounts = {row["id"]: row for row in svc.accounts(conn)}
     account_id = data.get("account_id", "")
     if account_id:
         account_id = svc.record_id(account_id, "계정과목")
@@ -84,13 +84,20 @@ def account_path(account):
     return " › ".join(value for value in (account["root_name"], account["middle_name"], account["name"]) if value)
 
 
+def account_choices(accounts):
+    return [("", "전체 계정")] + [
+        (aid, f'{account["direction"]} · {account["level"]} · {account_path(account)}')
+        for aid, account in accounts.items()
+    ]
+
+
 def totals_display(summary):
     return [("총 세입", money(summary["income"])), ("총 세출", money(summary["expense"])),
             ("거래 건수", f'{summary["count"]:,}건')]
 
 
 def index(page):
-    period, direction, account_id, accounts = report_scope(page)
+    period, direction, account_id, accounts = report_scope(page.conn, page.query)
     options = report_options(page.query)
     name = svc.clean(page.query.get("name"), "이름", limit=60)
     chukwon_no = svc.clean(page.query.get("chukwon_no"), "축원번호", limit=20)
@@ -99,14 +106,10 @@ def index(page):
         rows = [row for row in rows if row["status"] == "결산" and name.casefold() in row["payer_name"].casefold()
                 and chukwon_no in (row["chukwon_no"] or "")]
     summary = svc.totals(rows)
-    account_choices = [("", "전체")] + [
-        (aid, f'{account["direction"]} · {account["level"]} · {account_path(account)}')
-        for aid, account in accounts.items()
-    ]
     controls = (
-        period_fields(period)
+        period_fields(period.kind, period.key)
         + field("수입/지출", select_box, "direction", (("", "전체"), *svc.DIRECTIONS), direction)
-        + field("계정과목", select_box, "account_id", account_choices, account_id)
+        + field("계정과목", select_box, "account_id", account_choices(accounts), account_id)
         + field("입금자 이름", input_box, "name", name, maxlength=60)
         + field("축원번호", input_box, "chukwon_no", chukwon_no, maxlength=20,
                 hint="이름·축원번호는 결산 거래 조회에만 적용됩니다.")
@@ -120,7 +123,11 @@ def index(page):
     data = [(h(row["tx_date"]), badge(row["direction"]), h(row["account_path"] or row["account_name"]),
              money(row["amount"]), h(row["payer_name"]), h(row["chukwon_no"]), h(row["memo"]), badge(row["status"]))
             for row in rows]
-    body = panel("조회 및 인쇄 조건", form(ROOT, controls, method="get", class_="form-grid"))
+    preset_link = ""
+    if page.user["role"] in (auth.ADMIN, auth.CLERK):
+        path = url(PRESETS, **period.params(), direction=direction, account_id=account_id, **options)
+        preset_link = link("저장한 보고서 조건", path, class_="button secondary")
+    body = panel("조회 및 인쇄 조건", form(ROOT, controls, method="get", class_="form-grid"), action=preset_link)
     body += panel("거래 내역", metrics([*totals_display(summary), ("기간 증감", money(summary["net"]))])
                   + table(("거래일", "구분", "계정과목", "금액", "입금자", "축원번호", "내역", "상태"), data))
     return page.content("회계관리", body, actions=(
@@ -239,7 +246,7 @@ def close(page):
                                   before={}, after={key: updated[key] for key in CLOSE_VALUES + ("kind", "period")})
             return page.redirect(CLOSE, "period-closed", **period.params())
 
-    controls = period_fields(period, closing=True) + buttons(button("조회", class_="secondary"))
+    controls = period_fields(period.kind, period.key, closing=True) + buttons(button("조회", class_="secondary"))
     body = panel("결산 기간 선택", form(CLOSE, controls, method="get", class_="filters"))
     state = ("장부 변경 · 재결산 필요" if stale else "결산 완료") if active else (
         "다시 열림" if saved else "결산 대기")
@@ -372,16 +379,18 @@ def signature_block(conn, report):
     ) + "</div>"
 
 
-def print_report(page, title, period, body):
-    back = url(ROOT, **{**period.params(), **{key: page.query[key] for key in (
-        "direction", "account_id", "payment_date", "show_balance", "include_balance", "name", "chukwon_no",
-    ) if key in page.query}})
+def print_report(page, title, period, body, back):
+    if back is None:
+        back = url(ROOT, **period.params(), **{key: page.query[key] for key in (
+            "direction", "account_id", "payment_date", "show_balance", "include_balance", "name", "chukwon_no",
+        ) if key in page.query})
     return page.print_document(f"{title} 미리보기", f'<div class="print-stack">{body}</div>', back)
 
 
-def account_schedule(page):
-    period, direction, account_id, accounts = report_scope(page)
-    options = report_options(page.query)
+def account_schedule(page, *, data=None, back=None):
+    data = page.query if data is None else data
+    period, direction, account_id, accounts = report_scope(page.conn, data)
+    options = report_options(data)
     records = svc.ledger_rows(page.conn, period.start, period.end, direction=direction, account_id=account_id)
     amounts = defaultdict(lambda: [0, 0])
     for row in records:
@@ -408,12 +417,13 @@ def account_schedule(page):
     body = (report_title("계표", period, direction, account_id, accounts, payment_date=options["payment_date"])
             + metrics(ending) + table(("단계", "계정과목", "세입", "세출"), grouped)
             + signature_block(page.conn, "계표"))
-    return print_report(page, "계표", period, f'<article class="print-paper receipt-sheet">{body}</article>')
+    return print_report(page, "계표", period, f'<article class="print-paper receipt-sheet">{body}</article>', back)
 
 
-def resolution(page):
-    period, direction, account_id, accounts = report_scope(page)
-    payment_date = report_options(page.query)["payment_date"] or period.end
+def resolution(page, *, data=None, back=None):
+    data = page.query if data is None else data
+    period, direction, account_id, accounts = report_scope(page.conn, data)
+    payment_date = report_options(data)["payment_date"] or period.end
     directions = (direction,) if direction else ((accounts[account_id]["direction"],) if account_id else svc.DIRECTIONS)
     records = svc.ledger_rows(page.conn, period.start, period.end, direction=direction, account_id=account_id)
     articles = []
@@ -428,11 +438,12 @@ def resolution(page):
                 + metrics((("결의 금액", money(total)), ("거래 건수", f"{len(rows):,}건")))
                 + table(("거래일", "계정과목", "내역", "금액"), rows) + signature_block(page.conn, "결의서"))
         articles.append(f'<article class="print-paper receipt-sheet">{body}</article>')
-    return print_report(page, "수입·지출결의서", period, "".join(articles))
+    return print_report(page, "수입·지출결의서", period, "".join(articles), back)
 
 
-def general_ledger(page):
-    period, direction, account_id, accounts = report_scope(page)
+def general_ledger(page, *, data=None, back=None):
+    data = page.query if data is None else data
+    period, direction, account_id, accounts = report_scope(page.conn, data)
     records = svc.ledger_rows(page.conn, period.start, period.end, direction=direction, account_id=account_id)
     groups = defaultdict(list)
     for row in reversed(records):
@@ -454,7 +465,7 @@ def general_ledger(page):
             rows.append((h(row["tx_date"]), h(row["memo"]), money(income), money(expense), money(balance)))
         body += f'<h3>{h(account_path(accounts[aid]))}</h3>' + table(("거래일", "내역", "세입", "세출", "잔액"), rows)
     body += signature_block(page.conn, "총계정원장")
-    return print_report(page, "총계정원장", period, f'<article class="print-paper receipt-sheet">{body}</article>')
+    return print_report(page, "총계정원장", period, f'<article class="print-paper receipt-sheet">{body}</article>', back)
 
 
 def accounts(page):
