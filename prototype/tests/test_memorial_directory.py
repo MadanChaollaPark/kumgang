@@ -122,7 +122,7 @@ class MemorialDirectoryTests(WebFixture):
             self.assertEqual(maintenance.validate_snapshot(conn), 21)
             self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 21)
             maintenance.migrate_snapshot(conn)
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 22)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM memorial_print_preset").fetchone()[0], 0)
             self.assertEqual(dict(svc.spirits(conn, 1)[0]), spirit)
 
