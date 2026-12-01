@@ -13,10 +13,16 @@ from ..web import button, buttons, field, form, hidden, h, input_box, link, mone
 
 PATH = "/ledger/bank-evidence"
 HEADINGS = ("증빙 거래일", "이체금액", "수수료", "출금금액")
+LEDGER_DATE = "현재 장부 거래일"
+DATE_MISMATCH = '<span class="badge warning">증빙 거래일과 장부 거래일이 다릅니다.</span>'
 
 
 def amount_cells(day, principal, fee, withdrawn):
     return h(day), h(money(principal)), h(money(fee)), h(money(withdrawn))
+
+
+def date_mismatch(source):
+    return DATE_MISMATCH if source["ledger_id"] is not None and source["ledger_tx_date"] != source["tx_date"] else ""
 
 
 def intake(page):
@@ -26,11 +32,12 @@ def intake(page):
             path = f'{PATH}/{row["id"]}'
             amounts = amount_cells(row["tx_date"], row["principal"], row["fee"], row["withdrawn"])
             status = "검토 대기" if row["ledger_id"] is None else f'장부 연결 · {row["ledger_status"]}'
-            rows.append((link(row["source_name"], path), *amounts, h(status)))
+            rows.append((link(row["source_name"], path), *amounts, h(row["ledger_tx_date"] or "—"),
+                         h(status) + " " + date_mismatch(row)))
         upload = field("이체 증빙 PDF 사본", input_box, "file", required=True, type="file", accept=".pdf")
         body = panel("증빙 가져오기", form(PATH, upload + buttons(button("증빙 검토", class_="primary")),
                                             enctype="multipart/form-data", class_="stack-form"))
-        body += panel("증빙 목록", table(("증빙", *HEADINGS, "상태"), rows, "등록한 증빙이 없습니다."))
+        body += panel("증빙 목록", table(("증빙", *HEADINGS, LEDGER_DATE, "상태"), rows, "등록한 증빙이 없습니다."))
         return page.content("이체 증빙", body, back="/ledger")
 
     stage = svc.choice(page.fields.get("stage"), "증빙 단계", ("upload", "confirm"))
@@ -85,8 +92,12 @@ def detail(page, draft_value):
         page.record_write("ledger", entry_id, "expense", "bank_evidence",
                           related={"bank_evidence": draft_id, "source_digest": source["digest"]})
         return page.redirect(path, "bank-evidence-posted")
-    body = panel("증빙", f'<p>{h(source["source_name"])}</p>' + table(HEADINGS, [cells]))
-    if source["ledger_id"] is not None:
+    linked = source["ledger_id"] is not None
+    headings = (*HEADINGS, LEDGER_DATE) if linked else HEADINGS
+    if linked:
+        cells += (h(source["ledger_tx_date"] or "—"),)
+    body = panel("증빙", f'<p>{h(source["source_name"])}</p>' + date_mismatch(source) + table(headings, [cells]))
+    if linked:
         body += buttons(link("연결 장부 내역", f'/ledger/{source["ledger_id"]}/edit', class_="button primary"))
     else:
         accounts = tuple(

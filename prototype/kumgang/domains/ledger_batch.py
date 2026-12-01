@@ -3,7 +3,7 @@
 from hmac import compare_digest
 from http import HTTPStatus
 
-from .. import db
+from .. import bank_receipt, db
 from .. import services as svc
 from ..web import (badge, button, buttons, check, form, h, hidden, ledger_redirect,
                    ledger_return, money, panel, table)
@@ -13,6 +13,7 @@ PATH = "/ledger/selected"
 ACTIONS = {"date": "날짜 변경", "delete": "삭제내역으로 이동", "restore": "삭제 취소·복원"}
 NOTICES = {"date": "ledger-batch-dated", "delete": "ledger-batch-deleted", "restore": "ledger-batch-restored"}
 MULTI_REVIEW = "검토한 뒤 선택한 거래나 연결 정보가 바뀌었습니다. 목록에서 다시 검토해 주세요."
+PROOF_ACKNOWLEDGEMENT = "증빙 거래일과 변경할 장부 거래일이 다름을 확인했습니다"
 
 
 def read_snapshot(conn, records, destination):
@@ -65,8 +66,10 @@ def review(page):
     records = [svc.get_ledger(page.conn, ledger_id) for ledger_id in ledger_ids]
     return_to = ledger_return(data.get("return_to") or "/ledger/report", records[0]["tx_date"])
     reviewed = read_snapshot(page.conn, records, destination)
+    proofs = bank_receipt.linked_drafts(page.conn, ledger_ids) if operation == "date" else {}
+    different_proofs = [proof["id"] for proof in proofs.values() if proof["tx_date"] != destination]
     token = db.signed_review(page.conn, "ledger.selected", [
-        page.user["id"], page.session_token, operation, destination, return_to, reviewed,
+        page.user["id"], page.session_token, operation, destination, return_to, reviewed, list(proofs.values()),
     ])
     if phase == "confirm":
         if not svc.flag(data.get("checked")):
@@ -74,18 +77,23 @@ def review(page):
         if not compare_digest(data.get("token", "").encode("utf-8"), token.encode("ascii")):
             page.error = MULTI_REVIEW
             return page.content("선택 거래 검토", "", back=return_to, status=HTTPStatus.CONFLICT)
-        apply_batch(page.conn, records, operation, destination)
-        changes = []
-        for before in records:
-            after = svc.get_ledger(page.conn, before["id"])
-            keys = ("tx_date", "status")
-            changes.append({
-                "id": before["id"], "before": {key: before[key] for key in keys},
-                "after": {key: after[key] for key in keys},
-            })
-        page.record_write("ledger", records[0]["id"], "tx_date" if operation == "date" else "status",
-                          related={"operation": operation, "ledger_ids": ledger_ids, "changes": changes})
-        return ledger_redirect(return_to, NOTICES[operation])
+        if different_proofs and not svc.flag(data.get("proof_checked")):
+            page.error = "증빙 거래일과 변경할 장부 거래일의 차이를 확인해 주세요."
+        else:
+            apply_batch(page.conn, records, operation, destination)
+            changes = []
+            for before in records:
+                after = svc.get_ledger(page.conn, before["id"])
+                keys = ("tx_date", "status")
+                changes.append({
+                    "id": before["id"], "before": {key: before[key] for key in keys},
+                    "after": {key: after[key] for key in keys},
+                })
+            related = {"operation": operation, "ledger_ids": ledger_ids, "changes": changes}
+            if different_proofs:
+                related["different_bank_evidence_dates_confirmed"] = different_proofs
+            page.record_write("ledger", records[0]["id"], "tx_date" if operation == "date" else "status", related=related)
+            return ledger_redirect(return_to, NOTICES[operation])
 
     check_batch(page.conn, records, operation, destination)
     rows = [
@@ -96,13 +104,22 @@ def review(page):
     detail = f'{ACTIONS[operation]} · {len(rows):,}건'
     if destination:
         detail += f" · 새 날짜 {destination}"
+    proof_check = check("proof_checked", PROOF_ACKNOWLEDGEMENT, required=True) if different_proofs else ""
     controls = (
         hidden("stage", "confirm") + hidden("operation", operation)
         + hidden("ledger_ids", ",".join(str(ledger_id) for ledger_id in ledger_ids))
         + hidden("destination", destination) + hidden("return_to", return_to) + hidden("token", token)
-        + check("checked", "선택 거래와 처리 내용을 확인했습니다", required=True)
+        + check("checked", "선택 거래와 처리 내용을 확인했습니다", svc.flag(data.get("checked")), required=True)
+        + proof_check
         + buttons(button("선택 거래 확정", class_="primary"))
     )
     body = f'<p class="record-line">{h(detail)}</p>'
-    body += table(("거래번호", "거래일", "구분", "금액", "내역", "상태"), rows) + form(PATH, controls)
-    return page.content("선택 거래 검토", panel("처리 대상", body), back=return_to)
+    body += table(("거래번호", "거래일", "구분", "금액", "내역", "상태"), rows)
+    if proofs:
+        comparison = [(h(row["id"]), h(proofs[row["id"]]["tx_date"]), h(row["tx_date"]), h(destination))
+                      for row in records if row["id"] in proofs]
+        body += "<h3>이체 증빙 날짜 비교</h3>" + table(
+            ("거래번호", "증빙 거래일", "현재 장부 거래일", "변경할 장부 거래일"), comparison,
+        )
+    body += form(PATH, controls)
+    return page.content("선택 거래 검토", panel("처리 대상", body), back=return_to, status=page.error_status())

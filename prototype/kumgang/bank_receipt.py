@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
+import json
 import re
 
 from . import db
@@ -83,19 +84,30 @@ def store_draft(conn, digest, source_name, proof):
     return existing["id"], False
 
 
+PROOF_WITH_LEDGER = """
+    SELECT b.*, l.tx_date AS ledger_tx_date, l.status AS ledger_status
+    FROM bank_evidence b LEFT JOIN ledger l ON l.id = b.ledger_id
+"""
+
+
 def drafts(conn):
-    return conn.execute("""
-        SELECT b.*, l.status AS ledger_status
-        FROM bank_evidence b LEFT JOIN ledger l ON l.id = b.ledger_id
-        ORDER BY b.tx_date DESC, b.id DESC
-    """).fetchall()
+    return conn.execute(PROOF_WITH_LEDGER + "ORDER BY b.tx_date DESC, b.id DESC").fetchall()
 
 
 def draft(conn, draft_id):
-    row = conn.execute("SELECT * FROM bank_evidence WHERE id = ?", (draft_id,)).fetchone()
+    row = conn.execute(PROOF_WITH_LEDGER + "WHERE b.id = ?", (draft_id,)).fetchone()
     if row is None:
         raise svc.NotFound("이체 증빙 초안을 찾을 수 없습니다.")
     return row
+
+
+def linked_drafts(conn, ledger_ids):
+    rows = conn.execute("""
+        SELECT id, ledger_id, tx_date, digest FROM bank_evidence
+        WHERE ledger_id IN (SELECT value FROM json_each(?))
+        ORDER BY ledger_id
+    """, (json.dumps(ledger_ids),)).fetchall()
+    return {row["ledger_id"]: dict(row) for row in rows}
 
 
 def record_expense(conn, draft_id, *, account_id, method, memo, worker):
