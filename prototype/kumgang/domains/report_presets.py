@@ -1,10 +1,11 @@
 """개인별 회계 보고서 인쇄 조건 저장 및 다시 열기."""
 
+from hmac import compare_digest
 import json
 
 from . import accounting as reports
-from .. import services as svc
-from ..web import button, buttons, field, form, h, input_box, link, panel, select_box, table
+from .. import db, services as svc
+from ..web import button, buttons, field, form, h, hidden, input_box, link, panel, select_box, table, url
 
 
 VIEWS = {
@@ -19,6 +20,8 @@ OPTION_KEYS = {
 }
 ENTITY = "accounting_report_preset"
 REMOVED_ACCOUNT = "계정과목이 삭제되어 이 조건을 사용할 수 없습니다."
+REOPEN_LIST = "저장한 보고서 조건 목록을 다시 열어 선택해 주세요."
+NOT_FOUND = "저장한 보고서 조건을 찾을 수 없습니다. " + REOPEN_LIST
 
 
 def print_options(report, data):
@@ -28,12 +31,24 @@ def print_options(report, data):
 
 
 def owned_preset(page, preset_id):
-    row = page.conn.execute("""
+    return page.conn.execute("""
         SELECT * FROM accounting_report_preset WHERE owner_id = ? AND id = ?
     """, (page.user["id"], preset_id)).fetchone()
-    if row is None:
-        raise svc.NotFound("저장한 보고서 조건을 찾을 수 없습니다.")
-    return row
+
+
+def review_token(page, row, action):
+    return db.signed_review(page.conn, f"accounting.report_preset.{action}", [
+        page.user["id"], page.session_token, dict(row),
+    ])
+
+
+def is_current_review(page, row, action, supplied):
+    return compare_digest(supplied.encode("utf-8"), review_token(page, row, action).encode("ascii"))
+
+
+def reopen_list(page, message, status):
+    page.error = message
+    return page.content("저장한 보고서 조건", "", back=reports.PRESETS, status=status)
 
 
 def save(page):
@@ -114,9 +129,11 @@ def preset_rows(page, accounts):
         if removed:
             account_name = REMOVED_ACCOUNT
         else:
-            preview_link = link("미리보기", path, aria_label=f'{row["label"]} 미리보기', class_="button secondary")
-        remove_form = form(path + "/remove", button("삭제", class_="quiet", aria_label=f'{row["label"]} 삭제'),
-                           data_confirm="저장한 보고서 조건을 삭제하시겠습니까?")
+            target = url(path, review_token=review_token(page, row, "preview"))
+            preview_link = link("미리보기", target, aria_label=f'{row["label"]} 미리보기', class_="button secondary")
+        remove_controls = (hidden("review_token", review_token(page, row, "remove"))
+                           + button("삭제", class_="quiet", aria_label=f'{row["label"]} 삭제'))
+        remove_form = form(path + "/remove", remove_controls, data_confirm="저장한 보고서 조건을 삭제하시겠습니까?")
         rows.append((h(row["label"]), h(row["report"]), h(f'{row["period"]} · {row["kind"]}'),
                      h(row["direction"] or "수입·지출"), h(account_name), h(format_options(row)),
                      buttons(preview_link, remove_form)))
@@ -142,9 +159,12 @@ def preview(page, preset_id):
     with page.conn:
         page.conn.execute("BEGIN")
         row = owned_preset(page, preset_id)
+        if row is None:
+            return reopen_list(page, NOT_FOUND, 404)
         if row["account_scoped"] and row["account_id"] is None:
-            page.error = REMOVED_ACCOUNT
-            return page.content("저장한 보고서 조건", "", back=reports.PRESETS, status=422)
+            return reopen_list(page, REMOVED_ACCOUNT, 422)
+        if not is_current_review(page, row, "preview", page.query.get("review_token", "")):
+            return reopen_list(page, REOPEN_LIST, 409)
         data = {key: row[key] for key in ("kind", "period", "direction", "account_id")}
         data.update(print_options(row["report"], json.loads(row["options_json"])))
         return VIEWS[row["report"]](page, data=data, back=reports.PRESETS)
@@ -152,6 +172,10 @@ def preview(page, preset_id):
 
 def remove(page, preset_id):
     row = owned_preset(page, preset_id)
+    if row is None:
+        return reopen_list(page, NOT_FOUND, 404)
+    if not is_current_review(page, row, "remove", page.fields.get("review_token", "")):
+        return reopen_list(page, REOPEN_LIST, 409)
     page.conn.execute("DELETE FROM accounting_report_preset WHERE id = ? AND owner_id = ?",
                       (row["id"], page.user["id"]))
     page.record_write(ENTITY, row["id"], "removed", related={"report": row["report"]})
