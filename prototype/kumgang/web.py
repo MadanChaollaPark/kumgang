@@ -1436,27 +1436,44 @@ class Page:
     def event_editor(self, event_id=None):
         path = f"/events/{event_id or 'new'}"
         existing = dict(svc.get_event(self.conn, event_id)) if event_id else {}
+        data = self.query if self.fields is None else self.fields
+        source = None
+        if data.get("copy_from"):
+            if event_id is not None:
+                raise svc.RuleError("다른 연도로 복사할 행사는 새로 등록해 주세요.")
+            source = svc.get_event(self.conn, svc.record_id(data["copy_from"], "기준 행사"))
+            if source["year"] == 9999:
+                raise svc.RuleError("복사할 수 있는 이후 행사년도가 없습니다.")
         year = self.query.get("year", str(db.today().year))
         category = self.query.get("category") or svc.CATEGORIES[0]
         defaults = {"year": year, "category": category, "amount": 0,
                     "intake_type": "등접수" if category in svc.CATEGORIES[1:4] else "일반접수",
                     "location_prefix": "대웅전", "lamp_count": 108 if category == "인등행사" else 100}
         values = {**defaults, **existing}
+        if source is not None:
+            values.update({key: source[key] for key in (
+                "name", "category", "fee_type", "amount", "intake_type", "lamp_count", "location_prefix",
+            )})
+            values["year"] = ""
         if self.fields is not None:
             changes = bulk_fields(self.fields, "year category name start_on end_on intake_type fee_type amount "
                                                 "lamp_count location_prefix memo")
             values.update(changes)
-            saved = self.attempt(lambda: svc.save_event(self.conn, event_id, **changes))
+            source_id = source["id"] if source is not None else None
+            saved = self.attempt(lambda: svc.save_event(self.conn, event_id, source_event_id=source_id, **changes))
             if saved is not None:
                 event = svc.get_event(self.conn, saved)
-                self.record_update("event", saved, existing, event, EVENT_AUDIT_VALUES)
+                self.record_update("event", saved, existing, event, EVENT_AUDIT_VALUES,
+                                   related={"source_event_id": source_id} if source_id is not None else None)
                 return self.redirect("/events", "event-saved", year=event["year"], category=event["category"])
+        copy_field = hidden("copy_from", source["id"]) if source is not None else ""
+        first_year = source["year"] + 1 if source is not None else 1900
         controls = (
-            field("행사명", input_box, "name", values.get("name"), required=True, autofocus=True, maxlength=100)
-            + field("행사년도", input_box, "year", values["year"], type="number", min=1900, max=9999, required=True)
+            copy_field + field("행사명", input_box, "name", values.get("name"), required=True, autofocus=True, maxlength=100)
+            + field("행사년도", input_box, "year", values["year"], type="number", min=first_year, max=9999, required=True)
             + field("행사분류", select_box, "category", svc.CATEGORIES, values["category"])
-            + field("시작일", input_box, "start_on", values.get("start_on"), type="date")
-            + field("만료일", input_box, "end_on", values.get("end_on"), type="date")
+            + field("시작일", input_box, "start_on", values.get("start_on"), type="date", required=source is not None)
+            + field("만료일", input_box, "end_on", values.get("end_on"), type="date", required=source is not None)
             + field("접수종류", select_box, "intake_type", svc.INTAKE_TYPES, values["intake_type"], data_intake_type=True)
             + field("회비구분", select_box, "fee_type", svc.FEE_TYPES, values.get("fee_type", "동참금"))
             + field("금액 (원)", input_box, "amount", values["amount"], type="number", min=0,
@@ -1470,10 +1487,20 @@ class Page:
             + buttons(button("저장", class_="primary"))
         )
         content = form(path, controls, class_="form-grid")
-        content += '<p class="hint">행사기간을 비워 두면 선택한 연도의 1월 1일부터 12월 31일까지 설정됩니다.</p>'
-        label = "행사수정" if event_id else "행사등록"
         back = url("/events", year=existing.get("year") or year, category=existing.get("category") or category)
-        return self.content(label, panel("행사 기본 정보", content), back=back, status=self.error_status())
+        if source is not None:
+            source_path = f'/events/{source["id"]}'
+            reference = link(f'{source["year"]}년 {source["name"]}', source_path)
+            hint = '<p class="hint">새 연도와 행사기간을 입력하세요. 검토한 행사 설정만 새 행사에 저장합니다.</p>'
+            body = panel("기준 행사", reference + hint) + panel("행사 기본 정보", content)
+            return self.content("행사 복사 등록", body, back=source_path, status=self.error_status())
+        content += '<p class="hint">행사기간을 비워 두면 선택한 연도의 1월 1일부터 12월 31일까지 설정됩니다.</p>'
+        actions = ""
+        if event_id and existing["year"] < 9999 and self.user["role"] == auth.ADMIN:
+            actions = link("다른 연도로 복사", url("/events/new", copy_from=event_id), class_="button secondary")
+        label = "행사수정" if event_id else "행사등록"
+        return self.content(label, panel("행사 기본 정보", content), back=back,
+                            actions=actions, status=self.error_status())
 
     def intake(self):
         data = self.query if self.fields is None else self.fields

@@ -420,14 +420,25 @@ def slot_label(prefix, slot_no):
 
 
 @writes
-def save_event(conn, event_id=None, **fields):
+def save_event(conn, event_id=None, *, source_event_id=None, **fields):
+    if event_id is not None and source_event_id is not None:
+        raise RuleError("다른 연도로 복사할 행사는 새로 등록해 주세요.")
     previous = get_event(conn, event_id) if event_id is not None else {}
     fields = {**dict(previous), **fields}
     year = number(fields.get("year"), "행사년도", 1900, 9999)
     category = choice(fields.get("category"), "행사분류", CATEGORIES)
     name = clean(fields.get("name"), "행사명", required=True, limit=100)
-    start = date_value(fields.get("start_on") or f"{year}-01-01", "시작일")
-    end = date_value(fields.get("end_on") or f"{year}-12-31", "만료일")
+    if source_event_id is None:
+        start = date_value(fields.get("start_on") or f"{year}-01-01", "시작일")
+        end = date_value(fields.get("end_on") or f"{year}-12-31", "만료일")
+    else:
+        source = get_event(conn, source_event_id)
+        if year <= source["year"]:
+            raise RuleError("기준 행사보다 이후의 연도를 입력해 주세요.")
+        start = date_value(fields.get("start_on"), "시작일")
+        end = date_value(fields.get("end_on"), "만료일")
+        if start[:4] != str(year):
+            raise RuleError("시작일은 새 행사년도에 속해야 합니다.")
     if end < start:
         raise RuleError("만료일은 시작일과 같거나 이후여야 합니다.")
     intake_type = choice(fields.get("intake_type", "일반접수"), "접수종류", INTAKE_TYPES)
