@@ -10,13 +10,16 @@ import re
 from secrets import token_hex
 
 from .. import auth, db, services as svc
+from ..calendar_entries import date_range, dated_birthdays, event_expiries
 from ..web import (
     badge, button, buttons, check, field, form, h, hidden, input_box, link,
     metrics, panel, select_box, table, textarea, url,
 )
+from . import message_image
 
 SOURCES = {
     "household": ("축원", "household"),
+    "search": ("전체신도검색", "search"),
     "modum": ("모듬", "modum"),
     "event": ("행사", "event"),
     "birthday": ("생일", "month"),
@@ -26,6 +29,13 @@ BIRTHDAY_FILTERS = {
     "start": "양력 시작 월일", "end": "양력 끝 월일", "min_age": "최소 나이",
     "max_age": "최대 나이", "kind": "신도 구분",
 }
+CALENDAR_FILTERS = {"start_on": "달력 시작일", "end_on": "달력 종료일"}
+SEARCH_FILTERS = {
+    "q": "검색어", "field": "검색 기준", "kind": "신도 구분",
+    "partial": "검색어 포함", "flags_review": "검토 필요",
+}
+FILTER_LABELS = {**BIRTHDAY_FILTERS, **CALENDAR_FILTERS, **SEARCH_FILTERS}
+SEARCH_FLAGS = {"partial", "flags_review"}
 PLACEHOLDERS = ("이름", "행사", "날짜")
 TOKEN = re.compile(r"\{([^{}]+)\}|([{}])")
 MOBILE = re.compile(r"(01[016789])([0-9]{3,4})([0-9]{4})")
@@ -40,7 +50,7 @@ ARCHIVE_REVIEW_CHANGED = "검토 내용이 바뀌었거나 유효하지 않습�
 
 @dataclass(frozen=True)
 class Recipient:
-    key: int
+    key: int | str
     chukwon_no: str
     name: str
     number: str
@@ -84,21 +94,19 @@ def recipient(household, name, raw_number, day, event="", key=None):
     )
 
 
-def expiry_entries(conn, start, end):
-    return conn.execute("""
-        SELECT r.id, r.household_id, e.name AS event_name,
-               COALESCE(r.term_end, e.end_on) AS expiry
-        FROM registration r JOIN event e ON e.id = r.event_id
-        WHERE r.status = '접수'
-          AND COALESCE(r.term_end, e.end_on) BETWEEN ? AND ?
-          AND NOT EXISTS (
-              SELECT 1 FROM registration newer WHERE newer.renewed_from_id = r.id AND newer.status = '접수'
-          )
-        ORDER BY expiry, e.id, r.reg_no, r.id
-    """, (start, end)).fetchall()
+def birthday_label(member, today):
+    month, day = member["birth_m"], member["birth_d"]
+    month_day = f"{month:02d}-{day:02d}"
+    if member["calendar"] != "양":
+        return f"음력 {month_day}"
+    try:
+        return date(today.year, month, day).isoformat()
+    except ValueError:
+        return month_day
 
 
 def audience_for(conn, source, value, filters=None):
+    filters = filters or {}
     today = db.today()
     day = today.isoformat()
     title, _ = SOURCES[source]
@@ -107,13 +115,26 @@ def audience_for(conn, source, value, filters=None):
         person = recipient(household, household["head_name"], household["mobile"], day)
         return Audience(source, value, f'{title} · {household["chukwon_no"]}', [person])
 
+    if source == "search":
+        rows = svc.search_households(
+            conn, filters.get("q", ""), filters.get("field", "성명"), svc.flag(filters.get("partial")),
+            filters.get("kind", ""), review_only=svc.flag(filters.get("flags_review")),
+        )
+        people = [recipient(row, row["head_name"], row["mobile"], day) for row in rows]
+        return Audience(source, value, f"{title} · 검색 결과", people, filters)
+
     households = {row["id"]: row for row in svc.search_households(conn)}
+    dated = "start_on" in filters
     if source == "birthday":
-        filters = filters or {}
+        if dated:
+            members = dated_birthdays(conn, filters["start_on"], filters["end_on"])
+            label = f"{title} · 달력 목록"
+        else:
+            members = svc.birthdays(conn, **filters)
+            label = f"{title} · 생일관리 검색 결과" if filters else f"{title} · {value}월"
         people = []
-        for member in svc.birthdays(conn, **filters):
-            month = member["birth_m"]
-            if not filters and month != value:
+        for member in members:
+            if not filters and member["birth_m"] != value:
                 continue
             household = households.get(member["household_id"])
             if household is None:
@@ -121,23 +142,16 @@ def audience_for(conn, source, value, filters=None):
             mobile = member["mobile"]
             if member["id"] == household["head_member_id"]:
                 mobile = mobile or household["mobile"]
-            month_day = f'{month:02d}-{member["birth_d"]:02d}'
-            birthday = month_day
-            if member["calendar"] == "양":
-                try:
-                    birthday = date(today.year, month, member["birth_d"]).isoformat()
-                except ValueError:
-                    pass
-            else:
-                birthday = f"음력 {month_day}"
-            people.append(recipient(household, member["name"], mobile, birthday, key=member["id"]))
-        label = f"{title} · 생일관리 검색 결과" if filters else f"{title} · {value}월"
+            birthday = member["date"] if dated else birthday_label(member, today)
+            key = f'{member["id"]}:{birthday}' if dated else member["id"]
+            people.append(recipient(household, member["name"], mobile, birthday, key=key))
         return Audience(source, value, label, people, filters)
 
     if source == "expiry":
-        end = (today + timedelta(days=value)).isoformat()
+        start = filters["start_on"] if dated else day
+        end = filters["end_on"] if dated else (today + timedelta(days=value)).isoformat()
         people = []
-        for row in expiry_entries(conn, day, end):
+        for row in event_expiries(conn, start, end):
             household = households.get(row["household_id"])
             if household is None:
                 continue
@@ -145,7 +159,7 @@ def audience_for(conn, source, value, filters=None):
                 household, household["head_name"], household["mobile"], row["expiry"],
                 row["event_name"], key=row["id"],
             ))
-        return Audience(source, value, f"{title} · {day} ~ {end}", people)
+        return Audience(source, value, f"{title} · {start} ~ {end}", people, filters)
 
     if source == "modum":
         ids = svc.modum_household_ids(conn, value)
@@ -165,9 +179,23 @@ def audience_for(conn, source, value, filters=None):
     return Audience(source, value, label, people)
 
 
-def source_value(source, params):
+def source_filters(source, params):
+    if source in ("birthday", "expiry") and any(key in params for key in CALENDAR_FILTERS):
+        first, last = date_range(params.get("start_on"), params.get("end_on"))
+        return {"start_on": first.isoformat(), "end_on": last.isoformat()}
+    keys = SEARCH_FILTERS if source == "search" else BIRTHDAY_FILTERS if source == "birthday" else ()
+    return {key: params[key] for key in keys if params.get(key)
+            and (key not in SEARCH_FLAGS or svc.flag(params[key]))}
+
+
+def source_value(source, params, filters):
     title, key = SOURCES[source]
     value = params.get(key, "")
+    if "start_on" in filters:
+        first, last = date.fromisoformat(filters["start_on"]), date.fromisoformat(filters["end_on"])
+        return first.month if source == "birthday" else (last - first).days
+    if source == "search":
+        return svc.number(value, "검색 결과", 1, 1)
     if source == "birthday":
         return svc.number(value, "생일 월", 1, 12)
     if source == "expiry":
@@ -177,6 +205,8 @@ def source_value(source, params):
 
 def source_panel(page, source, value):
     title, key = SOURCES[source]
+    if source == "search":
+        return panel("수신자 출처", link("축원 검색에서 대상 선택", "/chukwon", class_="button quiet"))
     if source == "expiry":
         control = field("만료까지 남은 일수", input_box, key, value if value is not None else 7,
                         type="number", min=0, max=365, required=True, autofocus=value is None)
@@ -214,16 +244,21 @@ def audience_fields(audience, batch):
             + hidden("batch", batch) + "".join(hidden(key, value) for key, value in audience.filters.items()))
 
 
-def batch_navigation(audience, batch, total):
+def batch_navigation(audience, batch, total, reuse=None):
     if total <= 1:
         return ""
     adjacent = []
     for number, label in ((batch - 1, "이전 묶음"), (batch + 1, "다음 묶음")):
         if 1 <= number <= total:
-            adjacent.append(link(label, url(
-                "/messages", source=audience.source, batch=number,
-                **{SOURCES[audience.source][1]: audience.value, **audience.filters},
-            ), class_="button quiet"))
+            if audience.source == "search" and not reuse:
+                adjacent.append(form("/messages", audience_fields(audience, number) + hidden("stage", "handoff")
+                                     + button(label, class_="quiet")))
+            else:
+                page_url = url("/messages", reuse=reuse, batch=number) if reuse else url(
+                    "/messages", source=audience.source, batch=number,
+                    **{SOURCES[audience.source][1]: audience.value, **audience.filters},
+                )
+                adjacent.append(link(label, page_url, class_="button quiet"))
     return f'<p class="hint">대상 묶음 {batch} / {total} · 묶음마다 검토하고 보관합니다.</p>{buttons(*adjacent)}'
 
 
@@ -286,7 +321,13 @@ def template_list(conn):
     return conn.execute("SELECT * FROM sms_template ORDER BY name, id").fetchall()
 
 
-def draft_fields(page, draft):
+def image_fields(image):
+    if not image:
+        return ""
+    return hidden("image_name", image.name) + hidden("image_payload", image.encoded())
+
+
+def draft_fields(page, draft, image):
     choices = [("", "직접 작성"), *((row["id"], row["name"]) for row in template_list(page.conn))]
     return (
         field("회신번호", input_box, "callback", draft.get("callback", ""),
@@ -295,22 +336,40 @@ def draft_fields(page, draft):
         + field("문자 본문", textarea, "body", draft.get("body", ""), wide=True, rows=4, maxlength=2000,
                 hint="직접 작성할 때 입력하세요. 저장 문구를 고르면 해당 문구를 사용합니다. "
                      "사용할 수 있는 값은 {이름}, {행사}, {날짜}입니다.")
+        + field("MMS 이미지", input_box, "image_file", type="file", accept="image/png,image/jpeg",
+                hint="PNG 또는 JPEG · 최대 512KB")
+        + (image_fields(image) + check("remove_image", f"{image.name} 첨부 해제") if image else "")
     )
 
 
-def draft_panel(page, audience, people, batch, total, draft, selected):
-    scope = audience_filter_summary(audience) + batch_navigation(audience, batch, total)
+def draft_panel(page, audience, people, batch, total, draft, selected, image, reuse):
+    scope = audience_filter_summary(audience) + batch_navigation(audience, batch, total, reuse)
+    if reuse:
+        scope += '<p class="hint">보관 당시의 수신자 중 현재 이름·번호와 수신 동의가 일치하는 대상을 선택했습니다.</p>'
     if not any(not person.exclusions for person in people):
         return panel(audience.label, scope + recipient_table(people, selected))
     return panel(audience.label, scope + form(
         "/messages", audience_fields(audience, batch)
         + hidden("stage", "review") + recipient_table(people, selected)
-        + '<div class="form-grid footer-actions">' + draft_fields(page, draft)
+        + '<div class="form-grid footer-actions">' + draft_fields(page, draft, image)
         + buttons(button("수신자와 본문 검토", class_="primary")) + "</div>",
+        enctype="multipart/form-data",
     ))
 
 
-def prepare(page, audience, people, draft, selected):
+def selection_identity(person):
+    return [person.key, person.chukwon_no, person.name, person.number]
+
+
+def selected_keys(audience, values):
+    if audience.source == "birthday" and "start_on" in audience.filters:
+        if any(not re.fullmatch(r"[0-9]{1,18}:[0-9]{4}-[0-9]{2}-[0-9]{2}", value) for value in values):
+            raise svc.RuleError("수신자를 확인해 주세요.")
+        return set(values)
+    return set(svc.selected_ids(values, "수신자"))
+
+
+def prepare(page, audience, people, draft, selected, image=None):
     callback = phone_parts(svc.clean(draft.get("callback"), "회신번호", required=True, limit=30), CALLBACK)
     if not callback:
         raise svc.RuleError("회신번호를 국내 전화번호 형식으로 입력해 주세요.")
@@ -323,9 +382,11 @@ def prepare(page, audience, people, draft, selected):
     template_row = get_template(page.conn, template_id) if template_id else None
     body = message_body(template_row["body"] if template_row else draft.get("body"))
     records = []
+    selection = []
     for person in allowed.values():
         if person.key not in selected:
             continue
+        selection.append(selection_identity(person))
         rendered = merge_body(body, {"이름": person.name, "행사": person.event or SOURCES[audience.source][0],
                                      "날짜": person.day})
         count, _ = measure(rendered)
@@ -334,8 +395,10 @@ def prepare(page, audience, people, draft, selected):
     count = max(row["byte_count"] for row in records)
     return {
         "callback": callback, "body": body, "records": records, "byte_count": count,
-        "kind": "SMS" if count <= 90 else "MMS",
+        "kind": "MMS" if image or count > 90 else "SMS",
         "template": dict(template_row) if template_row else None,
+        "selection": selection,
+        "image": image.review_details() if image else None,
     }
 
 
@@ -344,7 +407,7 @@ def review_signature(page, audience, people, batch, selected, prepared, nonce):
         page.user["id"], page.session_token, nonce, audience.source, audience.value, audience.label,
         batch, sorted(selected), [asdict(person) for person in people], prepared,
     ]
-    if audience.source == "birthday":
+    if audience.filters or audience.source == "birthday":
         revision.append(audience.filters)
     return db.signed_review(page.conn, "messaging.compose", revision)
 
@@ -370,21 +433,30 @@ def preview_records(records):
 def audience_filter_summary(audience):
     if not audience.filters:
         return ""
-    summary = " · ".join(f"{BIRTHDAY_FILTERS[key]} {value}" for key, value in audience.filters.items())
+    summary = " · ".join(f'{FILTER_LABELS[key]} {"예" if key in SEARCH_FLAGS else value}'
+                         for key, value in audience.filters.items())
     return f'<p class="hint">{h(summary)}</p>'
 
 
-def review_panel(audience, people, batch, draft, selected, prepared, nonce, signature):
+def review_panel(audience, people, batch, draft, selected, prepared, nonce, signature, image):
     excluded = [(h(person.name), h(" · ".join(person.exclusions))) for person in people if person.exclusions]
     omitted = sum(not person.exclusions and person.key not in selected for person in people)
     info = (("선택", f"{len(selected)}명"), ("선택 해제", f"{omitted}명"),
             ("회신번호", prepared["callback"]),
             ("문자 종류 및 최대 길이", f'{prepared["kind"]} · {prepared["byte_count"]}바이트'))
     source_label = f'<p class="record-line">출처 <strong>{h(audience.label)}</strong></p>'
-    draft_data = carry_draft(audience, batch, draft, selected)
+    draft_data = carry_draft(audience, batch, draft, selected) + image_fields(image)
+    image_preview = ""
+    if image:
+        image_preview = panel(
+            "MMS 이미지 미리보기",
+            f'<p>{h(image.name)} · {len(image.data):,}바이트</p>'
+            f'<img src="data:{image.mime};base64,{image.encoded()}" alt="{h(image.name)}" width="240">',
+        )
     return (
         panel("수신자 검토", source_label + audience_filter_summary(audience) + metrics(info)
               + preview_records(prepared["records"]))
+        + image_preview
         + panel("자동 제외", table(("이름", "제외 사유"), excluded, "자동 제외 대상이 없습니다."))
         + buttons(
             form("/messages", draft_data + hidden("stage", "edit") + button("선택·본문 수정", class_="secondary")),
@@ -397,7 +469,13 @@ def review_panel(audience, people, batch, draft, selected, prepared, nonce, sign
     )
 
 
-def archive(page, audience, prepared, signature):
+def archive_context(conn, outbox_id):
+    return conn.execute("""
+        SELECT scope_json, image_name FROM sms_archive_context WHERE outbox_id = ?
+    """, (outbox_id,)).fetchone()
+
+
+def archive(page, audience, batch, prepared, signature, image):
     review_digest = sha256(signature.encode("ascii")).hexdigest()
     prior = page.conn.execute("""
         SELECT o.id FROM audit_log a JOIN sms_outbox o ON o.id = a.entity_id
@@ -419,9 +497,19 @@ def archive(page, audience, prepared, signature):
     """, (db.now().isoformat(timespec="seconds"), json.dumps(records, ensure_ascii=False), prepared["body"],
           prepared["kind"], svc.SMS_ARCHIVED, audience.label, prepared["callback"],
           template_row["id"] if template_row else None, prepared["byte_count"])).lastrowid
+    scope = {
+        "source": audience.source, "value": audience.value, "filters": audience.filters,
+        "batch": batch, "selected": prepared["selection"],
+    }
+    page.conn.execute("""
+        INSERT INTO sms_archive_context (outbox_id, scope_json, image_name, image_mime, image_data)
+        VALUES (?, ?, ?, ?, ?)
+    """, (outbox_id, json.dumps(scope, ensure_ascii=False), image.name if image else "",
+          image.mime if image else "", image.data if image else None))
+    audited_fields = ("image",) if image else ()
     page.record_write(
         "sms_outbox", outbox_id, "body", "recipients_json", "kind", "status", "source", "callback",
-        "template_id", "byte_count",
+        "template_id", "byte_count", *audited_fields,
         related={"source_type": audience.source, "recipient_count": len(records), "kind": prepared["kind"],
                  "template_id": template_row["id"] if template_row else None,
                  "byte_count": prepared["byte_count"], "review_digest": review_digest},
@@ -431,6 +519,17 @@ def archive(page, audience, prepared, signature):
 
 def compose(page):
     draft = page.fields if page.fields is not None else page.query
+    reuse = None
+    previous = None
+    if page.fields is None and draft.get("reuse"):
+        reuse = svc.record_id(draft["reuse"], "문자 보관 기록")
+        context = archive_context(page.conn, reuse)
+        if not context:
+            raise svc.NotFound("다시 선택할 수신자 기록이 없습니다.")
+        previous = json.loads(context["scope_json"])
+        source = previous["source"]
+        draft = {"source": source, SOURCES[source][1]: str(previous["value"]),
+                 "batch": draft.get("batch"), **previous["filters"]}
     source = draft.get("source") or ("household" if draft.get("household") else "")
     svc.choice(source, "수신자 출처", ("", *SOURCES))
     if page.fields is not None and not source:
@@ -442,20 +541,21 @@ def compose(page):
     if not source:
         return page.content("문자 발송 준비", body, actions=actions)
 
-    value = None
-    if page.fields is not None or draft.get(SOURCES[source][1], "") != "":
-        value = source_value(source, draft)
-    if page.fields is None:
-        body += source_panel(page, source, value)
-    if value is None:
-        return page.content("문자 발송 준비", body, actions=actions)
-
+    handoff = source == "search" and draft.get("stage") == "handoff"
+    reading = page.fields is None or handoff
     archive_requested = page.fields is not None and draft.get("stage") == "archive"
     nonce, signature = draft.get("review_id", ""), draft.get("review_token", "")
     confirming = (archive_requested and re.fullmatch(r"[0-9a-f]{32}", nonce)
                   and REVIEW_TOKEN.fullmatch(signature))
-    filters = {key: draft[key] for key in BIRTHDAY_FILTERS if draft.get(key)} if source == "birthday" else {}
     try:
+        filters = source_filters(source, draft)
+        value = None
+        if page.fields is not None or draft.get(SOURCES[source][1], "") != "" or "start_on" in filters:
+            value = source_value(source, draft, filters)
+        if reading:
+            body += source_panel(page, source, value)
+        if value is None:
+            return page.content("문자 발송 준비", body, actions=actions)
         audience = audience_for(page.conn, source, value, filters)
     except (svc.NotFound, svc.RuleError):
         if not confirming:
@@ -465,23 +565,32 @@ def compose(page):
                             actions=actions, status=HTTPStatus.CONFLICT)
 
     total = max(1, (len(audience.recipients) + BATCH_SIZE - 1) // BATCH_SIZE)
-    batch = svc.number(draft.get("batch", "1"), "대상 묶음", 1, 999_999_999)
+    default_batch = min(previous["batch"], total) if previous else 1
+    raw_batch = draft.get("batch")
+    batch = svc.number(str(default_batch) if raw_batch is None else raw_batch, "대상 묶음", 1, 999_999_999)
     start = (batch - 1) * BATCH_SIZE
     people = audience.recipients[start:start + BATCH_SIZE]
     selected = None
+    if previous:
+        identities = {tuple(identity) for identity in previous["selected"]}
+        selected = {
+            person.key for person in people if not person.exclusions and tuple(selection_identity(person)) in identities
+        }
+    image = None
     conflict = False
-    if page.fields is not None:
+    if not reading:
         try:
             stage = svc.choice(draft.get("stage"), "문자 작업", ("review", "edit", "archive"))
-            selected = set(svc.selected_ids(draft.get("household_ids", ()), "수신자"))
+            selected = selected_keys(audience, draft.get("household_ids", ()))
             if archive_requested and not confirming:
                 raise svc.RuleError(ARCHIVE_REVIEW_CHANGED)
+            image = message_image.read(draft)
             if stage in ("review", "archive"):
-                prepared = prepare(page, audience, people, draft, selected)
+                prepared = prepare(page, audience, people, draft, selected, image)
                 if stage == "review":
                     nonce = token_hex(16)
                     signature = review_signature(page, audience, people, batch, selected, prepared, nonce)
-                    body = review_panel(audience, people, batch, draft, selected, prepared, nonce, signature)
+                    body = review_panel(audience, people, batch, draft, selected, prepared, nonce, signature, image)
                     return page.content("문자 보관 검토", body, actions=actions)
                 expected = review_signature(page, audience, people, batch, selected, prepared, nonce)
                 if not compare_digest(signature, expected):
@@ -491,14 +600,14 @@ def compose(page):
             page.error = ARCHIVE_REVIEW_CHANGED if conflict else str(exc)
         else:
             if archive_requested:
-                return archive(page, audience, prepared, signature)
+                return archive(page, audience, batch, prepared, signature, image)
 
     if batch > total:
         if not conflict:
             raise svc.RuleError("대상 묶음이 바뀌었습니다. 출처에서 대상을 다시 불러와 주세요.")
         body += source_panel(page, source, value)
     else:
-        body += draft_panel(page, audience, people, batch, total, draft, selected)
+        body += draft_panel(page, audience, people, batch, total, draft, selected, image, reuse)
     status = HTTPStatus.CONFLICT if conflict else page.error_status()
     return page.content("문자 발송 준비", body, actions=actions, status=status)
 
@@ -591,8 +700,22 @@ def remove_template(page, template_id):
     return page.redirect("/messages/templates", "template-deleted")
 
 
+def archive_image(page, entry):
+    outbox_id = svc.record_id(entry, "문자 보관 기록")
+    row = page.conn.execute("""
+        SELECT image_mime, image_data FROM sms_archive_context WHERE outbox_id = ? AND image_data IS NOT NULL
+    """, (outbox_id,)).fetchone()
+    if row is None:
+        raise svc.NotFound("첨부 이미지가 없습니다.")
+    suffix = "png" if row["image_mime"] == "image/png" else "jpg"
+    page.attachment = (f"message-{outbox_id}.{suffix}", row["image_mime"])
+    return HTTPStatus.OK, row["image_data"]
+
+
 def history(page):
     entry = page.query.get("entry", "")
+    if page.query.get("image") == "download":
+        return archive_image(page, entry)
     rows, detail = [], ""
     for row, people in svc.sms_outbox(page.conn):
         outbox_id = row["id"]
@@ -602,7 +725,17 @@ def history(page):
                 "number": person.get("number", ""), "body": person.get("body", row["body"]),
                 "byte_count": person.get("byte_count") or row["byte_count"],
             } for person in people]
-            detail = panel(f"{outbox_id}번 수신자와 본문", preview_records(records))
+            context = archive_context(page.conn, outbox_id)
+            actions = []
+            if context and context["image_name"]:
+                actions.append(link(f'{context["image_name"]} 저장',
+                                    url("/messages/history", entry=outbox_id, image="download"),
+                                    class_="button quiet"))
+            if context and page.user["role"] != auth.VIEWER:
+                actions.append(link("이 수신자 선택 다시 사용", url("/messages", reuse=outbox_id),
+                                    class_="button quiet"))
+            detail = panel(f"{outbox_id}번 수신자와 본문", preview_records(records),
+                           action=buttons(*actions) if actions else "")
         template_name = next((person["template_name"] for person in people if person.get("template_name")), "—")
         rows.append((
             h(outbox_id), h(row["created_at"][:19].replace("T", " ")), badge(row["status"]),

@@ -34,6 +34,20 @@ SMS_OUTBOX = """
         status TEXT NOT NULL DEFAULT '보관(미발송)' CHECK (status = '보관(미발송)')
     )
 """
+SMS_ARCHIVE_CONTEXT = """
+    CREATE TABLE IF NOT EXISTS sms_archive_context (
+        outbox_id INTEGER PRIMARY KEY REFERENCES sms_outbox(id) ON DELETE CASCADE,
+        scope_json TEXT NOT NULL CHECK (json_valid(scope_json)),
+        image_name TEXT NOT NULL DEFAULT '',
+        image_mime TEXT NOT NULL DEFAULT '',
+        image_data BLOB,
+        CHECK (
+            (image_data IS NULL AND image_name = '' AND image_mime = '')
+            OR (typeof(image_data) = 'blob' AND length(image_data) BETWEEN 1 AND 524288
+                AND length(image_name) BETWEEN 1 AND 150 AND image_mime IN ('image/png', 'image/jpeg'))
+        )
+    )
+"""
 
 
 def now():
@@ -433,7 +447,7 @@ SCHEMA += """
         PRIMARY KEY (digest, row_number)
     );
 """
-REQUIRED_TABLES = frozenset(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", SCHEMA))
+REQUIRED_TABLES = frozenset(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", SCHEMA + SMS_ARCHIVE_CONTEXT))
 
 
 def init(conn):
@@ -510,6 +524,7 @@ def init(conn):
         migrate_schema8(conn)
         migrate_schema9(conn)
         migrate_schema11(conn)
+        conn.execute(SMS_ARCHIVE_CONTEXT)
         migrate_spirit_codes(conn)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 

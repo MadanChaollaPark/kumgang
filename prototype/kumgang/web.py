@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from . import auth, calendar_entries, db, domains, transfer
 from . import memorial_archive
 from . import services as svc
+from .domains.message_image import MAX_ENCODED_LENGTH as MAX_MESSAGE_IMAGE
 
 
 STATIC_ROOT = Path(__file__).with_name("static")
@@ -490,6 +491,14 @@ class Page:
         actions = link("축원입력", "/chukwon/new", class_="button primary")
         if self.user["role"] in auth.ROLE_POLICY[("member_export", "GET")]:
             actions += link("연락처 제외 Excel 내보내기", "/export/members.xlsx?contacts=0", class_="button secondary")
+        if results and self.user["role"] in (auth.ADMIN, auth.CLERK):
+            scope = {
+                "source": "search", "search": "1", "stage": "handoff",
+                "q": query, "field": criterion, "kind": kind,
+                "partial": "1" if partial else "", "flags_review": "1" if review_only else "",
+            }
+            actions += form("/messages", "".join(hidden(key, value) for key, value in scope.items())
+                            + button("검색 결과 문자 준비", class_="secondary"))
         return self.content("축원검색", body, actions=actions)
 
     def household_form(self, values, path, *, new=False):
@@ -2295,7 +2304,8 @@ class Handler(BaseHTTPRequestHandler):
             filename, content_type = page.attachment
             self.respond(status, body, content_type, attachment=filename)
         else:
-            self.respond(status, body.encode(), "text/html; charset=utf-8", cookie=page.set_cookie)
+            self.respond(status, body.encode(), "text/html; charset=utf-8", cookie=page.set_cookie,
+                         image_preview=parsed.path == "/messages")
 
     def read_session_token(self):
         cookies = SimpleCookie()
@@ -2309,19 +2319,22 @@ class Handler(BaseHTTPRequestHandler):
     def post_fields(self, path):
         content_type = self.headers.get_content_type()
         is_import = path == "/admin/import"
-        is_upload = is_import and content_type == "multipart/form-data"
+        is_message = path == "/messages"
+        is_upload = (is_import or is_message) and content_type == "multipart/form-data"
         if not is_upload and content_type != "application/x-www-form-urlencoded":
             return None, (415, "양식 형식을 확인해 주세요.")
         try:
             length = int(self.headers.get("Content-Length", "0"))
             limit = transfer.MAX_FILE * 2 if is_import else 131_072
+            if is_message:
+                limit += MAX_MESSAGE_IMAGE * 3
             if not 0 <= length <= limit:
                 return None, (413, "입력한 자료가 너무 큽니다.")
             data = self.rfile.read(length)
             if len(data) != length:
                 raise ValueError("incomplete form")
             if is_upload:
-                return self.upload_fields(data), None
+                return (self.upload_fields(data) if is_import else self.message_fields(data)), None
             max_fields = transfer.MAX_ROWS + 6 if is_import else 2048
             fields = parse_form(data.decode("utf-8"), max_fields=max_fields)
             if is_import and fields.get("stage") == "upload":
@@ -2330,13 +2343,16 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return None, (400, "요청 형식을 확인해 주세요.")
 
-    def upload_fields(self, data):
+    def multipart_parts(self, data):
         content_type = self.headers["Content-Type"]
         message = BytesParser(policy=policy.default).parsebytes(
             b"Content-Type: " + content_type.encode("ascii") + b"\r\n\r\n" + data)
         if not message.is_multipart() or message.defects:
             raise ValueError("invalid multipart form")
-        part, = message.iter_parts()
+        return message.iter_parts()
+
+    def upload_fields(self, data):
+        part, = self.multipart_parts(data)
         filename = part.get_filename()
         if not filename or part.get_param("name", header="content-disposition") != "file":
             raise ValueError("missing upload")
@@ -2344,6 +2360,28 @@ class Handler(BaseHTTPRequestHandler):
         if payload is None or part.defects:
             raise ValueError("invalid upload body")
         return {"stage": "upload", "filename": filename, "file": payload}
+
+    def message_fields(self, data):
+        fields = {}
+        for index, part in enumerate(self.multipart_parts(data)):
+            name = part.get_param("name", header="content-disposition")
+            payload = part.get_payload(decode=True)
+            if (index >= 2048 or not name or payload is None or part.defects
+                    or part.get_content_disposition() != "form-data"):
+                raise ValueError("invalid message form")
+            filename = part.get_filename()
+            if name == "image_file":
+                if filename:
+                    if name in fields:
+                        raise ValueError("multiple message images")
+                    fields[name] = filename, payload
+            elif filename is not None:
+                raise ValueError("unexpected form upload")
+            elif name == "household_ids":
+                fields.setdefault(name, []).append(payload.decode("utf-8"))
+            else:
+                fields[name] = payload.decode("utf-8")
+        return fields
 
     def valid_host(self):
         port = self.server.server_port
@@ -2408,14 +2446,17 @@ class Handler(BaseHTTPRequestHandler):
     def send_text(self, status, text):
         self.respond(status, text.encode(), "text/plain; charset=utf-8")
 
-    def respond(self, status, body, content_type, *, location=None, cookie=None, attachment=None):
+    def respond(self, status, body, content_type, *, location=None, cookie=None, attachment=None,
+                image_preview=False):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy",
-                         "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        policy = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        if image_preview:
+            policy += "; img-src 'self' data:"
+        self.send_header("Content-Security-Policy", policy)
         if attachment:
             self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
         if location is not None:

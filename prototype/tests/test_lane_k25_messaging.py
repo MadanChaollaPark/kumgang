@@ -1,16 +1,20 @@
 """K25 문자 준비, 수신자 검토와 로컬 보관을 HTTP 진입점에서 확인한다."""
 
+from base64 import b64encode
 from contextlib import closing
 from datetime import date
 from html import unescape
 import json
 import re
+import struct
 import unittest
 from unittest.mock import patch
 from urllib.parse import urlencode
+import zlib
 
 from test_round3 import FormHTML
 from test_web import WebFixture, auth, db, svc
+from kumgang import maintenance
 from kumgang.domains import messaging
 
 
@@ -135,6 +139,77 @@ class MessagingHTTP(WebFixture):
         self.submit("/messages", payload, "message-archived")
         _, recipients = self.one_archive()
         self.assertEqual([person["name"] for person in recipients], [included])
+
+    def test_general_search_handoff_binds_current_filters_and_uses_post(self):
+        included, _ = self.make_household("가상선택목록")
+        self.make_household("가상선택외부", kind="비신도")
+        self.make_household("가상기타")
+        filters = {"q": "가상선택", "field": "성명", "kind": "신도", "partial": "1"}
+        origin = "/chukwon?" + urlencode(filters)
+        html = self.get(origin, "검색 결과 문자 준비")
+        self.assertIn('action="/messages" method="post"', html)
+        self.assertNotIn("/messages?source=search", html)
+        scope = {"source": "search", "search": "1", **filters}
+        status, _, html = self.request("/messages", {**scope, "stage": "handoff"})
+        self.assertEqual(status, 200)
+        self.assertIn("전체신도검색 · 검색 결과", html)
+        self.assertIn("가상선택목록 선택", html)
+        self.assertNotIn("가상선택외부 선택", html)
+        self.assertNotIn("가상기타 선택", html)
+        payload, _ = self.review(**scope, household_ids=[included])
+        self.assertEqual(self.request("/messages", {**payload, "q": "선택목록"})[0], 409)
+        self.submit("/messages", payload, "message-archived")
+        row, records = self.one_archive()
+        self.assertEqual([record["name"] for record in records], ["가상선택목록"])
+        reuse = self.get(f'/messages?reuse={row["id"]}', "검색어 가상선택")
+        self.assertNotIn("가상선택외부 선택", reuse)
+        status, _, html = self.request(origin, headers=self.as_user("viewer"))
+        self.assertEqual(status, 200)
+        self.assertNotIn("검색 결과 문자 준비", html)
+
+    def test_calendar_birthday_handoff_binds_occurrence_dates(self):
+        household, member = self.make_household("가상달력생일")
+        outside, other_member = self.make_household("가상달력제외")
+        with self.connection() as conn:
+            svc.save_member(conn, household, member, birth_y=1980, birth_m=1, birth_d=1)
+            svc.save_member(conn, outside, other_member, birth_y=1980, birth_m=1, birth_d=2)
+        scope = {"source": "birthday", "start_on": "2026-01-01", "end_on": "2026-01-01"}
+        html = self.get("/messages?" + urlencode(scope), "생일 · 달력 목록")
+        self.assertIn(f'value="{member}:2026-01-01"', html)
+        self.assertNotIn("가상달력제외 선택", html)
+        long_scope = {**scope, "end_on": "2027-01-01"}
+        html = self.get("/messages?" + urlencode(long_scope), "가상달력생일 선택")
+        self.assertIn(f'value="{member}:2026-01-01"', html)
+        self.assertIn(f'value="{member}:2027-01-01"', html)
+        payload, html = self.review(**long_scope, household_ids=[f"{member}:2027-01-01"], body="{날짜}")
+        self.assertIn("달력 종료일 2027-01-01", html)
+        self.assertIn(">2027-01-01</td>", html)
+        self.assertEqual(self.request("/messages", {**payload, "end_on": "2026-12-31"})[0], 409)
+        self.assertEqual(self.request("/messages", {**payload, "end_on": ""})[0], 409)
+        self.submit("/messages", payload, "message-archived")
+        _, records = self.one_archive()
+        self.assertEqual([(row["name"], row["date"]) for row in records], [("가상달력생일", "2027-01-01")])
+
+    def test_calendar_expiry_handoff_uses_dates_and_skips_active_renewals(self):
+        event = self.make_event()
+        household, member = self.make_household("가상달력만료")
+        other, other_member = self.make_household("가상달력연장")
+        registration = self.register(event, household, member)
+        renewed = self.register(event, other, other_member)
+        successor = self.register(event, other, other_member)
+        with self.connection() as conn:
+            conn.execute("UPDATE registration SET term_end = ?, renewed_from_id = ? WHERE id = ?",
+                         ("2026-11-30", renewed, successor))
+        scope = {"source": "expiry", "start_on": "2026-11-22", "end_on": "2026-11-22"}
+        with patch.object(db, "today", return_value=date(2026, 12, 1)):
+            html = self.get("/messages?" + urlencode(scope), "기간 만료 · 2026-11-22 ~ 2026-11-22")
+            self.assertIn("가상달력만료 선택", html)
+            self.assertNotIn("가상달력연장 선택", html)
+            payload, _ = self.review(**scope, household_ids=[registration], body="{날짜}")
+            self.assertEqual(self.request("/messages", {**payload, "start_on": "2026-11-21"})[0], 409)
+            self.submit("/messages", payload, "message-archived")
+        _, records = self.one_archive()
+        self.assertEqual([(row["name"], row["date"]) for row in records], [("가상달력만료", "2026-11-22")])
 
     def test_k25_stale_archive_confirmation_rejected_after_recipient_change(self):
         event = self.make_event()
@@ -297,6 +372,133 @@ class MessagingHTTP(WebFixture):
             "stage": "review", "callback": "가상 번호", "body": "안내", **draft,
         })
         self.assertEqual(status, 422)
+
+    @staticmethod
+    def png(red):
+        def chunk(kind, data):
+            return (struct.pack(">I", len(data)) + kind + data
+                    + struct.pack(">I", zlib.crc32(kind + data)))
+        return (b"\x89PNG\r\n\x1a\n"
+                + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(bytes((0, red, 0, 0)))) + chunk(b"IEND", b""))
+
+    def image_review(self, draft, image, filename="가상연꽃.png"):
+        boundary = "kumgang-test-local-mms"
+        parts = b"".join(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
+            for key, value in draft.items()
+        )
+        parts += (f'--{boundary}\r\nContent-Disposition: form-data; name="image_file"; filename="{filename}"\r\n'
+                  f'Content-Type: image/png\r\n\r\n').encode() + image + f'\r\n--{boundary}--\r\n'.encode()
+        status, headers, body = self.request_bytes(
+            "/messages", parts, {"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        )
+        return status, headers, body.decode()
+
+    def test_mms_image_review_archive_download_and_tamper_protection(self):
+        household, _ = self.make_household("가상이미지수신")
+        path = f"/messages?household={household}"
+        self.assertIn('enctype="multipart/form-data"', self.get(path, "MMS 이미지"))
+        draft = {"stage": "review", "household": household, "household_ids": household,
+                 "callback": "010-0000-7200", "body": "안내"}
+        png = self.png(150)
+        status, headers, html = self.image_review(draft, png)
+        self.assertEqual(status, 200, html)
+        self.assertIn("MMS · 4바이트", html)
+        self.assertIn("가상연꽃.png", html)
+        self.assertIn("MMS 이미지 미리보기", html)
+        self.assertIn("img-src 'self' data:", headers["Content-Security-Policy"])
+        encoded = b64encode(png).decode("ascii")
+        self.assertIn(f'src="data:image/png;base64,{encoded}"', html)
+        details = {
+            name: unescape(re.search(rf'name="{name}" value="([^"]*)"', html)[1])
+            for name in ("image_name", "image_payload", "review_id", "review_token")
+        }
+        payload = {**draft, **details, "stage": "archive"}
+        wrong_image = b64encode(self.png(225)).decode("ascii")
+        self.assertEqual(self.request("/messages", {**payload, "image_payload": wrong_image})[0], 409)
+        self.assertEqual(self.request("/messages", {**payload, "image_payload": ""})[0], 409)
+        self.assertEqual(self.request("/messages", {**payload, "image_name": "다른파일.png"})[0], 409)
+        status, _, html = self.request("/messages", {**payload, "stage": "edit"})
+        self.assertEqual(status, 200)
+        self.assertIn("가상연꽃.png 첨부 해제", html)
+        status, _, html = self.request("/messages", {**payload, "stage": "review", "remove_image": "1"})
+        self.assertEqual(status, 200)
+        self.assertIn("SMS · 4바이트", html)
+        self.assertNotIn("MMS 이미지 미리보기", html)
+        location = self.submit("/messages", payload, "message-archived")
+        self.assertEqual(self.request("/messages", payload)[0], 200)
+        html = self.get(location, "가상연꽃.png 저장")
+        row, _ = self.one_archive()
+        self.assertEqual((row["kind"], row["status"]), ("MMS", svc.SMS_ARCHIVED))
+        download = f'/messages/history?entry={row["id"]}&image=download'
+        self.assertIn(download, unescape(html))
+        status, headers, data = self.request_bytes(download, headers=self.as_user("viewer"))
+        self.assertEqual((status, headers["Content-Type"], data), (200, "image/png", png))
+        self.assertIn(f'message-{row["id"]}.png', headers["Content-Disposition"])
+        self.assertNotEqual(self.request_bytes(download, anonymous=True)[0], 200)
+        with self.connection() as conn:
+            detail, = conn.execute("SELECT detail_json FROM audit_log WHERE action = 'messaging.compose'").fetchone()
+            self.assertNotIn("가상연꽃.png", detail)
+            self.assertNotIn(encoded, detail)
+            self.assertIsNone(auth.verify_audit_chain(conn))
+
+    def test_mms_image_rejects_wrong_format_and_oversize(self):
+        household, _ = self.make_household("가상첨부제한")
+        draft = {"stage": "review", "household": household, "household_ids": household,
+                 "callback": "010-0000-7200", "body": "안내"}
+        for data, message in ((b"<svg/>", "PNG 또는 JPEG"), (b" " * 524289, "512KB까지")):
+            with self.subTest(message=message):
+                status, _, html = self.image_review(draft, data)
+                self.assertEqual(status, 422)
+                self.assertIn(message, html)
+        with self.connection() as conn:
+            self.assertEqual(svc.sms_outbox(conn), [])
+
+    def test_reuse_selection_rechecks_phone_consent_and_current_audience(self):
+        event = self.make_event()
+        people = [self.make_household(name, f"010-0000-721{index}") for index, name in enumerate(
+            ("가상유지", "가상동의변경", "가상번호변경", "가상원래제외")
+        )]
+        for household, member in people:
+            self.register(event, household, member)
+        payload, _ = self.review(source="event", event=event, household_ids=[person[0] for person in people[:3]])
+        self.submit("/messages", payload, "message-archived")
+        row, _ = self.one_archive()
+        with self.connection() as conn:
+            conn.execute("UPDATE household SET sms_ok = 0 WHERE id = ?", (people[1][0],))
+            conn.execute("UPDATE household SET mobile = '010-0000-7299' WHERE id = ?", (people[2][0],))
+        added, member = self.make_household("가상신규")
+        self.register(event, added, member)
+        location = f'/messages?reuse={row["id"]}'
+        history = self.get("/messages/history", "이 수신자 선택 다시 사용")
+        self.assertIn(location, history)
+        compose = FormHTML(self.get(location, "보관 당시의 수신자 중"))
+        controls = [control for control in compose.controls if control.get("name") == "household_ids"]
+        self.assertEqual({control["value"] for control in controls},
+                         {str(people[0][0]), str(people[2][0]), str(people[3][0]), str(added)})
+        self.assertEqual([control["value"] for control in controls if "checked" in control],
+                         [str(people[0][0])])
+        self.assertEqual(self.request(location, headers=self.as_user("viewer"))[0], 403)
+        viewer_history = self.request("/messages/history", headers=self.as_user("viewer"))[2]
+        self.assertNotIn(location, viewer_history)
+
+    def test_version_seven_archive_is_still_readable_after_migration(self):
+        with self.connection() as conn:
+            conn.execute("DROP TABLE sms_archive_context")
+            conn.execute("PRAGMA user_version = 7")
+            entry = conn.execute("""
+                INSERT INTO sms_outbox (created_at, recipients_json, body, kind)
+                VALUES ('2026-11-27T09:00:00', '[]', '가상이전본문', 'SMS')
+            """).lastrowid
+            self.assertEqual(maintenance.validate_snapshot(conn), 7)
+            maintenance.migrate_snapshot(conn)
+            self.assertEqual(db.check_schema_version(conn), db.SCHEMA_VERSION)
+            self.assertIn("sms_archive_context", db.REQUIRED_TABLES)
+            self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+        html = self.get(f"/messages/history?entry={entry}", "이전 보관 기록")
+        self.assertNotIn("이 수신자 선택 다시 사용", html)
+        self.assertEqual(self.request(f"/messages?reuse={entry}")[0], 404)
 
     def test_archive_requires_current_review_token_and_is_audited(self):
         event = self.make_event()

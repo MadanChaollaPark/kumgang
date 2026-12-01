@@ -28,6 +28,10 @@ Planner-owned. Builders read this file and implement inside their own lane paths
 | K24 | `period_close(kind '월'/'년', period 'YYYY-MM'/'YYYY', income, expense, carry_in, carry_out, count, closed_at, worker, reopened_at, reopen_reason)` unique per kind and period; `signer_preset(report '계표'/'결의서'/'총계정원장', role_label, name, ord)` |
 | K25 | `sms_template(name unique, body, kind 'SMS'/'MMS', created_at, updated_at)`, `sms_outbox.source`, `.callback`, `.template_id`, `.byte_count`. Status stays `보관(미발송)`. Nothing is ever sent. |
 
+Schema 12 adds `sms_archive_context` for the reviewed audience scope and optional local MMS image. It is written with the outbox row. Previously archived rows remain readable. The review signature binds the attachment name, type, byte length and digest. Recipient reuse applies the stored selection to the current source and verifies the current identity and consent before checking recipients.
+
+The household-search handoff uses a POST with the current search fields for `source=search`. Calendar handoffs use `source=birthday` or `source=expiry` with the calendar's ISO `start_on` and `end_on` dates. These fields are carried into review, archive and selection reuse. Date-scoped birthday recipients use occurrence keys so a second occurrence in the same range stays separately selectable.
+
 ## Routes, roles and audit
 
 `prototype/kumgang/domains/__init__.py` lists every lane route with its handler (`<module>.<function>`) and its roles per method. `auth.ROLE_POLICY` merges them, and the shell enforces them before the handler runs. Denials return 403 and write `access.denied`. A successful POST on a lane route must call `page.record_write(...)` or `page.record_update(...)` and return `page.redirect(...)`. The shell then writes a hash-chained audit row whose action is the route name (for example `term.extend`). POST handlers run inside one write transaction, so a raised `services.RuleError` (422) or `services.NotFound` (404) rolls back everything.

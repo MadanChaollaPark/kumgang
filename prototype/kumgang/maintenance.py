@@ -50,6 +50,8 @@ def snapshot_structure(version, required):
 
     if version < 13:
         add({"spirit": {"public_code"}})
+    if version < 12:
+        added_tables.add("sms_archive_context")
     if version < 11:
         add({"account": {"payment_code"}})
     if version < 10:
