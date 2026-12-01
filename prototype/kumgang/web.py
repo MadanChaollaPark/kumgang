@@ -488,6 +488,11 @@ class Page:
         partial = svc.flag(self.query.get("partial"))
         review_only = svc.flag(self.query.get("flags_review"))
         results = svc.search_households(self.conn, query, criterion, partial, kind, review_only=review_only)
+        page_size = 100
+        last_page = max(1, (len(results) + page_size - 1) // page_size)
+        requested = svc.number(self.query.get("page", "1"), "페이지", 1, 100_000)
+        page = min(requested, last_page)
+        offset = (page - 1) * page_size
         controls = (
             field("검색어", input_box, "q", query, autofocus=True, data_search=True, maxlength=200)
             + field("검색 기준", select_box, "field", svc.SEARCH_FIELDS, criterion)
@@ -498,7 +503,7 @@ class Page:
         )
         filters = form("/chukwon", controls, method="get", class_="filters")
         rows = []
-        for row in results:
+        for row in results[offset:offset + page_size]:
             detail = f'/chukwon/{row["id"]}'
             address = "주소불명" if row["addr_unknown"] else row["road_addr"]
             for person in svc.members(self.conn, row["id"]):
@@ -510,9 +515,19 @@ class Page:
                              h(format_birth(person)), h(person["mobile"] or row["mobile"] or row["phone"]),
                              h(address)))
         results_title = f"검색 결과 · {len(results)}세대"
+        navigation = []
+        if last_page > 1:
+            for title, destination in (("이전 페이지", page - 1), ("다음 페이지", page + 1)):
+                if 1 <= destination <= last_page:
+                    navigation.append(link(
+                        title, url("/chukwon", q=query, field=criterion, kind=kind,
+                                   partial="1" if partial else "", flags_review="1" if review_only else "",
+                                   page=destination), class_="button",
+                    ))
+            navigation.append(f'<span class="hint">{page}/{last_page} 페이지</span>')
         body = panel("검색 조건", filters) + panel(results_title, table(
             ("축원번호", "구분", "성명", "관계", "생년월일", "연락처", "도로명주소"), rows, "찾는 축원이 없습니다."
-        ))
+        ) + (buttons("".join(navigation)) if navigation else ""))
         actions = link("축원입력", "/chukwon/new", class_="button primary")
         if self.user["role"] in auth.ROLE_POLICY[("member_export", "GET")]:
             actions += link("연락처 제외 Excel 내보내기", "/export/members.xlsx?contacts=0", class_="button secondary")

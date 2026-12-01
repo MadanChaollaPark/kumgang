@@ -69,6 +69,25 @@ class HouseholdPrintHTTP(WebFixture):
         ranged = self.get(f"/print/roster?scope=selected&number_first={no2}&number_last={no2}", "가상회향가족 둘")
         self.assertNotIn("가상회향가족 하나", ranged)
 
+    def test_pages_keep_filters_and_print_the_full_result(self):
+        with self.connection() as conn:
+            with db.atomic(conn):
+                for number in range(101):
+                    self.person(conn, f"가상검색대상 {number:03d}", kind="신도")
+                self.person(conn, "가상검색대상 제외", kind="비신도")
+        origin = "/chukwon?" + urlencode({"q": "검색대상", "partial": "1", "kind": "신도"})
+        first_page = self.get(origin, "검색 결과 · 101세대")
+        self.assertIn("가상검색대상 000", first_page)
+        self.assertNotIn("가상검색대상 100", first_page)
+        next_page = re.search(r'href="([^"]+)"[^>]*>다음 페이지</a>', first_page)
+        second_page = self.get(unescape(next_page[1]), "2/2 페이지")
+        self.assertIn("가상검색대상 100", second_page)
+        self.assertNotIn("가상검색대상 000", second_page)
+        self.assertNotIn("가상검색대상 제외", second_page)
+        self.assertIn("이전 페이지", second_page)
+        print_link = re.search(r'href="([^"]+)"[^>]*>검색 결과 인쇄</a>', second_page)
+        self.get(unescape(print_link[1]), "인쇄 대상 · 101세대")
+
     def test_personal_links_and_selected_living_memorial_and_lamp_scope(self):
         with self.connection() as conn:
             household, head, _ = self.person(conn, "가상개인대주")
