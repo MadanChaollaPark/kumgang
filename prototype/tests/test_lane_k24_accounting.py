@@ -5,8 +5,30 @@ import json
 import unittest
 from urllib.parse import urlencode
 
+from kumgang import seed
 from test_round3 import FormHTML
 from test_web import WebFixture, db, svc
+
+
+class AccountingChartMigration(unittest.TestCase):
+    def test_existing_chart_gains_bindings_and_new_chart_seeds_them(self):
+        with closing(db.connect(":memory:")) as conn:
+            conn.executescript(db.SCHEMA)
+            root = conn.execute("INSERT INTO account (level, name, direction) VALUES ('관', '행사수입', '수입')").lastrowid
+            parent = conn.execute("""
+                INSERT INTO account (parent_id, level, name, direction) VALUES (?, '항', '행사 동참금', '수입')
+            """, (root,)).lastrowid
+            leaf = conn.execute("""
+                INSERT INTO account (parent_id, level, name, direction) VALUES (?, '목', '기도', '수입')
+            """, (parent,)).lastrowid
+            conn.execute("PRAGMA user_version = 7")
+            db.init(conn)
+            self.assertEqual(svc.account_for_payment(conn, "일반행사"), leaf)
+        with closing(db.connect(":memory:")) as conn:
+            db.init(conn)
+            leaves = seed.seed_accounts(conn)
+            self.assertEqual({category: svc.account_for_payment(conn, category) for category in svc.CATEGORIES},
+                             {category: leaves[name] for category, name in svc.PAYMENT_ACCOUNTS.items()})
 
 
 class AccountingHTTP(WebFixture):
@@ -35,6 +57,59 @@ class AccountingHTTP(WebFixture):
     def saved_close(self, period):
         with self.connection() as conn:
             return conn.execute("SELECT * FROM period_close WHERE period = ?", (period,)).fetchone()
+
+    def test_account_rename_preserves_existing_and_new_event_postings(self):
+        day = "2030-02-08"
+        account_id = self.add_entry(day, 4_000, account="기도")
+        with self.connection() as conn:
+            account = next(row for row in svc.accounts(conn) if row["id"] == account_id)
+        root_path = f'/accounting/accounts/{account["root_id"]}'
+        leaf_path = f"/accounting/accounts/{account_id}"
+        self.assertIn('href="/accounting/accounts"', self.get("/accounting", "계정과목관리"))
+        self.assertIn(f'href="{leaf_path}"', self.get("/accounting/accounts", "행사수입 › 행사 동참금 › 기도"))
+        self.get(self.submit(root_path, {"original_name": "행사수입", "name": "가상 행사 수입"}, "account-renamed"),
+                 "가상 행사 수입")
+        self.get(self.submit(leaf_path, {"original_name": "기도", "name": "가상 기도 수입"}, "account-renamed"),
+                 "가상 행사 수입 › 행사 동참금 › 가상 기도 수입")
+        with self.connection() as conn:
+            registration = conn.execute("""
+                SELECT r.id FROM registration r JOIN event e ON e.id = r.event_id
+                WHERE e.category = '일반행사' AND r.status = '접수' AND r.pledged >= 5000
+                  AND NOT EXISTS (SELECT 1 FROM payment p WHERE p.registration_id = r.id) LIMIT 1
+            """).fetchone()
+            svc.add_payment(conn, registration["id"], 5000, paid_on=day, memo="가상 새 행사 납부")
+            ledger = svc.ledger_rows(conn, day, day)
+            self.assertEqual({row["account_id"] for row in ledger}, {account_id})
+            self.assertEqual(sorted(row["amount"] for row in ledger), [4000, 5000])
+            self.assertTrue(all(row["account_path"] == "가상 행사 수입 › 행사 동참금 › 가상 기도 수입" for row in ledger))
+            events = conn.execute("""
+                SELECT actor_id, entity_id, detail_json FROM audit_log WHERE action = 'accounting.account' ORDER BY id
+            """).fetchall()
+            self.assertEqual([row["entity_id"] for row in events], [account["root_id"], account_id])
+            self.assertTrue(all(row["actor_id"] == self.user_ids["admin"] for row in events))
+            self.assertEqual(json.loads(events[-1]["detail_json"])["before"], {"name": "기도"})
+            self.assertEqual(json.loads(events[-1]["detail_json"])["after"], {"name": "가상 기도 수입"})
+
+    def test_account_rename_rejects_conflicts_stale_forms_and_non_admin_writes(self):
+        with self.connection() as conn:
+            account_id = svc.account_for_payment(conn, "일반행사")
+        path = f"/accounting/accounts/{account_id}"
+        data = {"original_name": "기도", "name": "가상 기도 수입"}
+        for role in ("viewer", "clerk"):
+            user = self.as_user(role)
+            self.assertNotIn('name="original_name"', self.request(path, None, user)[2])
+            self.assertEqual(self.request(path, data, user)[0], 403)
+        self.assertEqual(self.request(path, {**data, "name": "연등"})[0], 422)
+        self.assertEqual(self.request(path, {**data, "name": " "})[0], 422)
+        self.assertEqual(self.request(path, {**data, "name": "기도"})[0], 422)
+        self.submit(path, data, "account-renamed")
+        self.assertEqual(self.request(path, {**data, "name": "오래된 요청"})[0], 422)
+        self.assertEqual(self.request("/accounting/accounts/99999")[0], 404)
+        with self.connection() as conn:
+            self.assertEqual(conn.execute("SELECT name FROM account WHERE id = ?", (account_id,)).fetchone()[0],
+                             "가상 기도 수입")
+            history = conn.execute("SELECT count(*) FROM audit_log WHERE action = 'accounting.account'").fetchone()[0]
+            self.assertEqual(history, 1)
 
     def test_month_close_requires_daily_closes_and_saves_totals(self):
         self.add_entry("2030-02-06", 50_000, "가상 보시")

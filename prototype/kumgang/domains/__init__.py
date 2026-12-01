@@ -80,7 +80,7 @@ ROUTES = (
     _r(r"/accounting/resolution", "accounting", "resolution", GET=ALL),
     _r(r"/accounting/general-ledger", "accounting", "general_ledger", GET=ALL),
     _r(r"/accounting/signers", "accounting", "signers", GET=ALL, POST=ONLY_ADMIN),
-    # Round 9: 계정과목관리 (account-name correction, K24 step 4). Stubs until lane k24 implements them.
+    # K24 · 계정과목 이름 정정
     _r(r"/accounting/accounts", "accounting", "accounts", GET=ALL),
     _r(rf"/accounting/accounts/{ID}", "accounting", "account", GET=ALL, POST=ONLY_ADMIN),
     # K25 · lane k25-messaging · messaging.py

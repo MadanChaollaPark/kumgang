@@ -50,6 +50,8 @@ def snapshot_structure(version, required):
 
     if version < 13:
         add({"spirit": {"public_code"}})
+    if version < 11:
+        add({"account": {"payment_code"}})
     if version < 10:
         added_tables |= db.SCHEMA10_TABLES
     if version < 9:

@@ -17,7 +17,7 @@ DIRECTIONS = ("수입", "지출")
 METHODS = ("구분없음", "현금", "카드", "통장1", "통장2", "기타")
 HOUSEHOLD_KINDS = ("신도", "비신도")
 SEARCH_FIELDS = ("성명", "주소", "축원번호", "전화", "영가명")
-PAYMENT_ACCOUNTS = dict(zip(CATEGORIES, ("기도", "인등", "연등", "영가", "불사")))
+PAYMENT_ACCOUNTS = dict(zip(CATEGORIES, db.PAYMENT_ACCOUNT_NAMES))
 CLOSED_ERROR = "결산된 내역은 수정할 수 없습니다"
 MAX_MONEY = 999_999_999_999
 MAX_LAMP_SLOTS = 1000
@@ -618,10 +618,7 @@ def accounts(conn):
 
 def account_for_payment(conn, category):
     row = conn.execute("""
-        SELECT a.id FROM account a JOIN account parent ON parent.id = a.parent_id
-        JOIN account root ON root.id = parent.parent_id
-        WHERE a.level = '목' AND a.direction = '수입'
-            AND root.name = '행사수입' AND a.name = ?
+        SELECT id FROM account WHERE payment_code = ?
     """, (PAYMENT_ACCOUNTS[category],)).fetchone()
     if row is None:
         raise RuleError("행사 수입 계정을 찾을 수 없습니다.")

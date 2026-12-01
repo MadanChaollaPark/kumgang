@@ -12,6 +12,7 @@ import sqlite3
 KST = timezone(timedelta(hours=9), "KST")
 SCHEMA_VERSION = 13
 DB_SIDECARS = ("-wal", "-shm", "-journal")
+PAYMENT_ACCOUNT_NAMES = ("기도", "인등", "연등", "영가", "불사")
 
 RECEIPT_ITEM = """
     CREATE TABLE IF NOT EXISTS receipt_item (
@@ -508,6 +509,7 @@ def init(conn):
         migrate_schema7(conn)
         migrate_schema8(conn)
         migrate_schema9(conn)
+        migrate_schema11(conn)
         migrate_spirit_codes(conn)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
@@ -603,6 +605,29 @@ def migrate_schema9(conn):
         WHERE renewed_from_id IS NOT NULL
     """)
     conn.execute("DROP INDEX IF EXISTS registration_renewed_from")
+
+
+def migrate_schema11(conn):
+    if "payment_code" not in column_names(conn, "account"):
+        conn.execute("""
+            ALTER TABLE account ADD COLUMN payment_code TEXT
+                CHECK (payment_code IS NULL OR (level = '목' AND direction = '수입'))
+        """)
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS account_payment_code ON account(payment_code)")
+    set_default_payment_accounts(conn)
+
+
+def set_default_payment_accounts(conn):
+    for code in PAYMENT_ACCOUNT_NAMES:
+        conn.execute("""
+            UPDATE account SET payment_code = ? WHERE id = (
+                SELECT leaf.id FROM account leaf JOIN account parent ON parent.id = leaf.parent_id
+                JOIN account root ON root.id = parent.parent_id
+                WHERE leaf.level = '목' AND leaf.direction = '수입' AND root.name = '행사수입'
+                  AND leaf.name = ? AND leaf.payment_code IS NULL
+                ORDER BY leaf.id LIMIT 1
+            ) AND NOT EXISTS (SELECT 1 FROM account WHERE payment_code = ?)
+        """, (code, code, code))
 
 
 def migrate_spirit_codes(conn):

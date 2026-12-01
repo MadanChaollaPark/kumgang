@@ -14,10 +14,12 @@ CLOSE = ROOT + "/close"
 REPORTS = {"계표": ROOT + "/schedule", "결의서": ROOT + "/resolution",
            "총계정원장": ROOT + "/general-ledger"}
 SIGNERS = ROOT + "/signers"
+ACCOUNTS = ROOT + "/accounts"
 SIGNER_ROLES = (("proposer", "발의자"), ("organizer", "정리자"), ("author", "작성자"))
 PERIOD_WIDTHS = {"일": 10, "월": 7, "년": 4}
 PERIOD_PATTERNS = {"일": r"[0-9]{4}-[0-9]{2}-[0-9]{2}", "월": r"[0-9]{4}-[0-9]{2}", "년": r"[0-9]{4}"}
 ACCOUNT_LEVELS = {"관": 0, "항": 1, "목": 2}
+ACCOUNT_NAME_LIMIT = 60
 CLOSE_VALUES = ("income", "expense", "count", "carry_in", "carry_out", "closed_at", "reopened_at")
 
 
@@ -122,6 +124,7 @@ def index(page):
     return page.content("회계관리", body, actions=(
         close_link(period, "일일 결산" if period.kind == "일" else "기간 결산")
         + link("결재란 설정", SIGNERS, class_="button secondary")
+        + link("계정과목관리", ACCOUNTS, class_="button secondary")
     ))
 
 
@@ -450,13 +453,39 @@ def general_ledger(page):
     return print_report(page, "총계정원장", period, f'<article class="print-paper receipt-sheet">{body}</article>')
 
 
-# Round 9 planner stubs (lane k24-accounting replaces them). Hidden from menus while they return 501.
-from . import not_ready  # noqa: E402
-
-
 def accounts(page):
-    return not_ready(page, "계정과목관리")
+    chart = sorted(svc.accounts(page.conn), key=lambda row: (row["direction"] != "수입", account_path(row), row["id"]))
+    rows = [(badge(row["direction"]), h(row["level"]), link(account_path(row), f'{ACCOUNTS}/{row["id"]}'))
+            for row in chart]
+    return page.content("계정과목관리", panel("관·항·목", table(("구분", "단계", "계정과목"), rows)), back=ROOT)
 
 
 def account(page, account_id):
-    return not_ready(page, "계정과목 수정")
+    row = next((item for item in svc.accounts(page.conn) if item["id"] == account_id), None)
+    if row is None:
+        raise svc.NotFound("계정과목을 찾을 수 없습니다.")
+    path = f"{ACCOUNTS}/{account_id}"
+    if page.fields is not None:
+        if page.fields.get("original_name") != row["name"]:
+            raise svc.RuleError("계정과목 이름이 바뀌었습니다. 다시 열어 확인해 주세요.")
+        name = svc.clean(page.fields.get("name"), "계정과목 이름", required=True, limit=ACCOUNT_NAME_LIMIT)
+        if name == row["name"]:
+            raise svc.RuleError("현재 이름과 다른 이름을 입력해 주세요.")
+        duplicate = page.conn.execute("""
+            SELECT 1 FROM account WHERE parent_id IS ? AND level = ? AND direction = ? AND name = ? AND id <> ?
+        """, (row["parent_id"], row["level"], row["direction"], name, account_id)).fetchone()
+        if duplicate:
+            raise svc.RuleError("같은 분류에 이미 있는 계정과목 이름입니다.")
+        page.conn.execute("UPDATE account SET name = ? WHERE id = ?", (name, account_id))
+        page.record_write("account", account_id, "name", before={"name": row["name"]}, after={"name": name})
+        return page.redirect(path, "account-renamed")
+
+    chart_path = metrics([("구분", h(row["direction"])), ("단계", h(row["level"])), ("계정과목", h(account_path(row)))])
+    body = panel("계정과목", chart_path)
+    if page.user["role"] == auth.ADMIN:
+        editor = (hidden("original_name", row["name"])
+                  + field("계정과목 이름", input_box, "name", row["name"], required=True,
+                          maxlength=ACCOUNT_NAME_LIMIT, autofocus=True)
+                  + buttons(button("계정과목 이름 저장", class_="primary")))
+        body += panel("이름 수정", form(path, editor, class_="form-grid"))
+    return page.content("계정과목 상세", body, back=ACCOUNTS)
