@@ -43,6 +43,13 @@ def date_range(start, end):
     return first, last
 
 
+def week_bounds(day):
+    sunday = day.toordinal() - (day.weekday() + 1) % 7
+    first = date.fromordinal(max(sunday, date.min.toordinal()))
+    last = date.fromordinal(min(sunday + 6, date.max.toordinal()))
+    return first.isoformat(), last.isoformat()
+
+
 def dated_birthdays(conn, start, end):
     """Return occurrences with member IDs and actual solar ISO dates."""
     first, last = date_range(start, end)

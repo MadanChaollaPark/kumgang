@@ -1666,31 +1666,69 @@ class Page:
         return self.content("일정관리", body, actions=actions)
 
     def schedule_print(self):
-        month = self.query.get("month") or db.today().isoformat()[:7]
-        start, end = svc.period_bounds("월", svc.schedule_month(month))
+        today = db.today().isoformat()
+        month = self.query.get("month") or today[:7]
+        first_day = svc.schedule_month(month)
+        month_start, month_end = svc.period_bounds("월", first_day)
         day = svc.date_value(self.query.get("day"), "인쇄 날짜", optional=True)
-        if day:
-            if not start <= day <= end:
-                raise svc.RuleError("인쇄 날짜를 표시한 달 안에서 골라 주세요.")
-            start = end = day
+        if day and not month_start <= day <= month_end:
+            raise svc.RuleError("인쇄 날짜를 표시한 달 안에서 골라 주세요.")
+        presets = {"today": "오늘", "week": "주간", "month": "월간", "custom": "기간 지정"}
+        preset = svc.choice(self.query.get("preset", ""), "인쇄 기간", ("", *presets))
+        week_day = date.fromisoformat(day or (today if month == today[:7] else month_start))
+        range_start, range_end = self.query.get("start", ""), self.query.get("end", "")
+        if preset == "today":
+            bounds = (today, today)
+        elif preset == "week":
+            bounds = calendar_entries.week_bounds(week_day)
+        elif preset == "custom":
+            bounds = self.attempt(lambda: svc.period_bounds("기간", range_start, range_end))
+            if bounds is not None:
+                range_start, range_end = bounds
+        elif day and preset != "month":
+            bounds = (day, day)
+        else:
+            bounds = (month_start, month_end)
+
         ritual_only = self.query.get("ritual") == "1"
-        rows = [
-            (h(row["date"]), h(row["start_time"]), h(row["category"]), h(row["title"]), h(row["content"]))
-            for row in svc.schedules(self.conn, start, end)
-            if not ritual_only or row["category"] in ("예불", "법회", "49재") or row["memorial_plan_id"] is not None
+        calendar_params = {"month": month, "day": day}
+        preset_links = [
+            link(f"{presets[key]} 일정표", url(self.path, **calendar_params, preset=key, ritual=1 if ritual_only else None),
+                 class_="button", aria_current="page" if preset == key else None)
+            for key in ("today", "week", "month")
         ]
-        filters = buttons(link("전체 일정" if ritual_only else "의식 일정만",
-                               url("/schedule/print", month=month, day=day, ritual=0 if ritual_only else 1),
-                               class_="button"))
-        label = "의식 일정표" if ritual_only else "전체 일정표"
-        interval = start if day else f"{start} ~ {end}"
-        body = ('<div class="screen-only">' + filters + "</div>"
-                + '<div class="print-stack"><article class="print-paper chukwon-sheet">'
-                + f'<h2>{h(self.office["office_name"])} {label}</h2><p>{h(interval)}</p>'
-                + table(("날짜", "시간", "구분", "제목", "메모"), rows, "인쇄할 일정이 없습니다.")
-                + "</article></div>")
-        return self.print_document(label + " 미리보기", body, url("/schedule", month=month, day=day),
-                                   printable=bool(rows))
+        ritual_link = link("전체 일정" if ritual_only else "의식 일정만",
+                           url(self.path, **calendar_params, preset=preset, ritual=0 if ritual_only else 1,
+                               start=range_start if preset == "custom" else None,
+                               end=range_end if preset == "custom" else None), class_="button")
+        controls = (
+            hidden("month", month) + hidden("day", day) + hidden("ritual", "1" if ritual_only else "0")
+            + hidden("preset", "custom")
+            + field("인쇄 시작일", input_box, "start", range_start, type="date", required=True)
+            + field("인쇄 종료일", input_box, "end", range_end, type="date", required=True)
+            + button("기간 지정 미리보기", class_="secondary")
+        )
+        body = '<div class="no-print">' + buttons(*preset_links, ritual_link)
+        body += f'<p class="hint">주간 일정표 기준일 {h(week_day.isoformat())} · 일요일부터 토요일까지</p>'
+        body += form(self.path, controls, method="get", class_="filters") + "</div>"
+        schedule_label = "의식 일정표" if ritual_only else "일정표"
+        prefix = presets.get(preset, "" if ritual_only else "전체")
+        label = f"{prefix} {schedule_label}".strip()
+        rows = []
+        if bounds is not None:
+            start, end = bounds
+            interval = start if start == end else f"{start} ~ {end}"
+            rows = [
+                (h(row["date"]), h(row["start_time"]), h(row["category"]), h(row["title"]), h(row["content"]))
+                for row in svc.schedules(self.conn, start, end)
+                if not ritual_only or row["category"] in ("예불", "법회", "49재") or row["memorial_plan_id"] is not None
+            ]
+            body += ('<div class="print-stack"><article class="print-paper chukwon-sheet schedule-sheet">'
+                     + f'<h2>{h(self.office["office_name"])} {label}</h2><p>{h(interval)}</p>'
+                     + table(("날짜", "시간", "구분", "제목", "메모"), rows, "인쇄할 일정이 없습니다.")
+                     + "</article></div>")
+        return self.print_document(label + " 미리보기", body, url("/schedule", **calendar_params),
+                                   status=self.error_status(), printable=bool(rows))
 
     def schedule_editor(self, schedule_id=None):
         today = db.today()

@@ -104,6 +104,8 @@ class MemorialPlanHTTPTests(WebFixture):
         self.assertEqual(rows[0]["title"], "가상달빛영가 영가 초재")
         self.assertEqual(rows[-1]["title"], "가상달빛영가 영가 칠칠재(49재)")
         self.get("/schedule?month=2028-02", rows[-1]["title"])
+        self.get("/schedule/print?month=2028-02&day=2028-02-11&preset=week&ritual=1", rows[-1]["title"])
+        self.assertEqual(self.state(), (plan, rows))
         with self.connection() as conn:
             self.assertEqual(svc.get_spirit(conn, self.household_id, self.spirit_id)["death_date"], plan["death_date"])
             audit, = conn.execute("SELECT * FROM audit_log WHERE action = 'jae49.plan'").fetchall()
