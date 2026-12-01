@@ -35,6 +35,8 @@ NAV = (
     ("/sms", "문자 보관함", "M"), ("/schedule", "일정관리", "S"),
 ) + domains.NAV
 NOTICE = {
+    "memorial-link-saved": "위패 대장 행에 영가를 연결했습니다.",
+    "memorial-link-removed": "위패 대장 행의 연결을 해제했습니다.",
     "household-saved": "축원을 저장했습니다.", "household-deleted": "축원을 삭제했습니다.",
     "member-saved": "가족 정보를 저장했습니다.", "member-deleted": "가족 정보를 삭제했습니다.",
     "head-changed": "대주를 변경했습니다.", "spirit-saved": "영가 정보를 저장했습니다.",
@@ -1870,12 +1872,52 @@ class Page:
              h(row["worksheet"]), h(row["row_count"]), h(row["saved_at"][:10]))
             for row in archives
         ]
+        actions = ""
+        if memorial_archive.live_workspace(self.conn):
+            actions = link("위패 대장 이관", "/admin/temple-archive/import", class_="button primary")
         return self.content(
             "위패 자료 보관함",
             '<p>위패 대장 사본의 원래 행 번호와 기록을 확인할 수 있습니다.</p>'
             + table(("대장", "시트", "보관 행", "이관 날짜"), rows, "보관된 위패 대장이 없습니다."),
-            back="/admin/import",
+            actions=actions, back="/admin/import",
         )
+
+    def memorial_archive_import(self):
+        memorial_archive.require_live(self.conn)
+        path = "/admin/temple-archive/import"
+        back = "/admin/temple-archive"
+        if self.fields is None:
+            upload = field("위패 대장 사본 (XLSX)", input_box, "file", type="file",
+                           accept=".xlsx", required=True, autofocus=True)
+            return self.content(
+                "위패 대장 이관",
+                form(path, upload + buttons(button("검토 시작", class_="primary")),
+                     enctype="multipart/form-data", class_="stack-form"),
+                back=back,
+            )
+        stage = svc.choice(self.fields.get("stage"), "이관 단계", ("upload", "commit"))
+        filename = memorial_archive.source_display_name(self.fields.get("filename", ""))
+        if stage == "commit":
+            try:
+                raw = b64decode(self.fields.get("payload", "").encode("ascii"), altchars=b"-_", validate=True)
+            except (Base64Error, UnicodeEncodeError) as exc:
+                raise svc.RuleError("위패 대장 사본을 다시 선택해 주세요.") from exc
+            summary = memorial_archive.save_import(self.conn, filename, raw, self.user,
+                                                   self.fields.get("review_token", ""))
+            return self.redirect(back + "/" + summary["sha256"])
+        raw = self.fields["file"]
+        _, summary, token = memorial_archive.pending_import(self.conn, filename, raw, self.user)
+        if summary["already_saved"]:
+            return self.content("이미 이관한 위패 대장",
+                                link("보관한 자료 보기", back + "/" + summary["sha256"]), back=back)
+        counts = table(("원본 행", "검토 필요 행", "영가 입력 칸"),
+                       [(h(summary["rows"]), h(summary["review_rows"]), h(summary["memorial_values"]))])
+        controls = (
+            hidden("stage", "commit") + hidden("filename", filename) + hidden("review_token", token)
+            + hidden("payload", urlsafe_b64encode(raw).decode("ascii"))
+            + buttons(button("위패 보관 확정", class_="primary"))
+        )
+        return self.content("위패 대장 이관 검토", f"<p>{h(filename)}</p>" + counts + form(path, controls), back=back)
 
     def memorial_archive_detail(self, digest):
         workbook, rows = memorial_archive.workbook_rows(self.conn, digest)
@@ -1907,7 +1949,8 @@ class Page:
                                     for entry in row["entries"])
             status = "<br>".join(h(labels.get(issue, issue)) for issue in row["issues"])
             display.append((
-                h(source), h(row["sequence"]), h(row["applicant"]), h(row["dharma_name"]),
+                link(source, f'{base}/{row["row_number"]}'), h(row["sequence"]), h(row["applicant"]),
+                h(row["dharma_name"]),
                 h(row["declared_count"]), memorial, h(row["request"]), h(row["note"]),
                 h(row["payment_confirmation"]), status,
             ))
@@ -1924,6 +1967,67 @@ class Page:
             + " ".join(pagination)
         )
         return self.content("위패 대장 확인", body, back="/admin/temple-archive")
+
+    def memorial_archive_row(self, digest, row_value):
+        row_number = svc.record_id(row_value, "원본 행")
+        back = "/admin/temple-archive/" + digest
+        path = f"{back}/{row_number}"
+        source = memorial_archive.source_row(self.conn, digest, row_number)
+        row = source["row"]
+        if self.fields is not None:
+            stage = svc.choice(self.fields.get("stage"), "연결 단계", ("confirm", "remove"))
+            if stage == "remove":
+                link_id = svc.record_id(self.fields.get("link_id"), "연결")
+                memorial_archive.remove_link(self.conn, digest, row_number, link_id, self.user)
+                return self.redirect(path, "memorial-link-removed")
+            memorial_archive.confirm_link(
+                self.conn, digest, row_number, self.fields.get("column"), self.fields.get("code"),
+                self.user, self.fields.get("review_token", ""),
+            )
+            return self.redirect(path, "memorial-link-saved")
+        headers = ("명단·이름", "법명", "영가수", "신청", "비고", "입금 확인")
+        values = (row["applicant"], row["dharma_name"], row["declared_count"],
+                  row["request"], row["note"], row["payment_confirmation"])
+        contents = f'<p>{h(source["source_name"])} · {h(source["worksheet"])} · {row_number}행</p>'
+        contents += table(headers, [tuple(map(h, values))])
+        if row["entries"]:
+            contents += table(("열", "관계 구분", "원문"),
+                              [(h(e["column"]), h(e["relationship"]), h(e["value"])) for e in row["entries"]])
+        body = panel("원본 기록", contents)
+
+        links = []
+        for record in memorial_archive.links_for_row(self.conn, digest, row_number):
+            name = (link(record["spirit_name"], f'/chukwon/{record["household_id"]}/spirit/{record["spirit_id"]}')
+                    if record["spirit_id"] else h("현재 정보 없음"))
+            remove = form(path, hidden("stage", "remove") + hidden("link_id", record["id"])
+                          + button("연결 해제", class_="quiet"),
+                          data_confirm="위패 대장과 이 영가의 연결을 해제하시겠습니까?")
+            links.append((h(record["column_name"]), h(record["public_code"]), name,
+                          h(record["chukwon_no"]), remove))
+        body += panel("저장한 연결", table(("열", "영가코드", "영가명", "축원번호", "관리"), links,
+                                      "확인하여 연결한 영가가 없습니다."))
+        if row["entries"]:
+            column = self.query.get("column", "")
+            code = self.query.get("code", "")
+            choices = tuple((entry["column"], f'{entry["column"]} · {entry["relationship"]}')
+                            for entry in row["entries"])
+            controls = (
+                field("원본 열", select_box, "column", choices, column)
+                + field("영가코드", input_box, "code", code, maxlength=18, required=True)
+                + buttons(button("연결 검토", class_="primary"), link("영가관리", "/spirits", class_="button"))
+            )
+            body += panel("영가 연결", form(path, controls, method="get", class_="filters"))
+            if code:
+                entry, target, token = memorial_archive.link_preview(self.conn, digest, row_number, column,
+                                                                    code, self.user)
+                comparison = table(("원본 영가 기록", "현재 영가", "축원번호", "복위"),
+                                   [(h(entry["value"]), h(target["name"]), h(target["chukwon_no"]),
+                                     h(target["sponsor_name"]))])
+                confirmation = form(path, hidden("stage", "confirm") + hidden("column", column)
+                                    + hidden("code", target["public_code"]) + hidden("review_token", token)
+                                    + buttons(button("연결 확정", class_="primary")))
+                body += panel("연결할 기록 확인", comparison + confirmation)
+        return self.content("위패 대장 행", body, back=back)
 
     def admin_import(self):
         exports = buttons(link("신도 CSV 내보내기", "/export/members.csv", class_="button secondary"),
@@ -2178,7 +2282,9 @@ ROUTES = (
     (r"/admin/audit", "admin_audit", "GET"),
     (r"/admin/import", "admin_import", "GET POST"),
     (r"/admin/temple-archive", "memorial_archives", "GET"),
+    (r"/admin/temple-archive/import", "memorial_archive_import", "GET POST"),
     (r"/admin/temple-archive/([0-9a-f]{64})", "memorial_archive_detail", "GET"),
+    (r"/admin/temple-archive/([0-9a-f]{64})/([0-9]{1,18})", "memorial_archive_row", "GET POST"),
     (r"/export/members\.(csv|xlsx)", "member_export", "GET"),
     (r"/export/ledger\.(csv|xlsx)", "ledger_export", "GET"),
     (r"/", "home", "GET"),
@@ -2281,7 +2387,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 # Hold the write lock from permission checking through the business write and audit.
                 route = self.find_route(page.path)
-                review_only = (route[0] == "admin_import" and fields is not None
+                review_only = (route[0] in ("admin_import", "memorial_archive_import") and fields is not None
                                and fields.get("stage") != "commit")
                 write_scope = (self.command == "POST" and route[0] not in (None, "login")
                                and auth.TOKEN.fullmatch(token) and not review_only)
@@ -2318,7 +2424,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def post_fields(self, path):
         content_type = self.headers.get_content_type()
-        is_import = path == "/admin/import"
+        is_import = path in ("/admin/import", "/admin/temple-archive/import")
         is_message = path == "/messages"
         is_upload = (is_import or is_message) and content_type == "multipart/form-data"
         if not is_upload and content_type != "application/x-www-form-urlencoded":

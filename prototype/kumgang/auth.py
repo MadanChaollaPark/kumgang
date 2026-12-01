@@ -52,6 +52,8 @@ ROLE_POLICY = {
     ("admin_audit", "GET"): (ADMIN,),
     ("admin_import", "GET"): (ADMIN,), ("admin_import", "POST"): (ADMIN,),
     ("memorial_archives", "GET"): (ADMIN,), ("memorial_archive_detail", "GET"): (ADMIN,),
+    ("memorial_archive_import", "GET"): (ADMIN,), ("memorial_archive_import", "POST"): (ADMIN,),
+    ("memorial_archive_row", "GET"): (ADMIN,), ("memorial_archive_row", "POST"): (ADMIN,),
     ("member_export", "GET"): (ADMIN, CLERK), ("ledger_export", "GET"): (ADMIN, CLERK),
     ("receipt_statement", "GET"): (ADMIN, CLERK),
     ("account_password", "GET"): ROLES, ("account_password", "POST"): ROLES,

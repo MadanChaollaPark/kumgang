@@ -1,15 +1,18 @@
 from contextlib import closing
+from html.parser import HTMLParser
+from http import HTTPStatus
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from kumgang import auth, db, maintenance, memorial_archive
-from kumgang.local_memorial import ENSHRINEMENT_HEADERS
+from kumgang import auth, db, maintenance, memorial_archive, services as svc
+from kumgang.local_memorial import ENSHRINEMENT_HEADERS, MEMORIAL_HEADERS
 from kumgang.services import RuleError
 import run
 from test_local_memorial import workbook
+from test_web import WebFixture
 
 
 PASSWORD = "fictional-workspace-admin"
@@ -58,6 +61,7 @@ class MemorialArchiveTests(unittest.TestCase):
                 SELECT COUNT(*) FROM audit_log WHERE action = 'memorial_archive.import'
             """).fetchone()[0], 1)
             self.assertIsNone(auth.verify_audit_chain(conn))
+
         self.assertEqual(self.source.read_bytes(), raw)
 
     def test_live_database_never_gets_demo_data_and_refuses_reset(self):
@@ -90,3 +94,70 @@ class MemorialArchiveTests(unittest.TestCase):
             origin, rows = memorial_archive.workbook_rows(conn, preview["sha256"])
             self.assertEqual((origin["row_count"], len(rows)), (2, 2))
             self.assertIsNone(auth.verify_audit_chain(conn))
+
+    def test_manual_memorial_link_keeps_full_source_and_rejects_stale_target(self):
+        self.source.write_bytes(workbook([(), (), MEMORIAL_HEADERS,
+                                         ("가상 명단", "", "", "가상 기록 두 사람")]))
+        preview = self.ingest()
+        self.ingest(commit=True, token=preview["review_token"])
+        digest = preview["sha256"]
+        with closing(db.connect(self.database)) as conn:
+            actor = maintenance.authenticated_admin(conn, "admin", PASSWORD)
+            household_id = svc.create_household(conn, "가상 대주")
+            spirit_id = svc.save_spirit(conn, household_id, name="가상 영가")
+            code = svc.get_spirit(conn, household_id, spirit_id)["public_code"]
+            _, _, stale = memorial_archive.link_preview(conn, digest, 4, "D", code, actor)
+            svc.save_spirit(conn, household_id, spirit_id, name="가상 영가 정정")
+            with self.assertRaisesRegex(RuleError, "검토 이후"):
+                memorial_archive.confirm_link(conn, digest, 4, "D", code, actor, stale)
+            self.assertEqual(memorial_archive.links_for_row(conn, digest, 4), [])
+            source, _, token = memorial_archive.link_preview(conn, digest, 4, "D", code, actor)
+            self.assertEqual(source["value"], "가상 기록 두 사람")
+            for _ in range(2):
+                memorial_archive.confirm_link(conn, digest, 4, "D", code, actor, token)
+            link, = memorial_archive.links_for_row(conn, digest, 4)
+            self.assertEqual(link["spirit_name"], "가상 영가 정정")
+            memorial_archive.remove_link(conn, digest, 4, link["id"], actor)
+            self.assertEqual(memorial_archive.links_for_row(conn, digest, 4), [])
+            self.assertEqual(memorial_archive.source_row(conn, digest, 4)["row"]["entries"][0], source)
+            self.assertIsNone(auth.verify_audit_chain(conn))
+
+class HiddenFields(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.fields = {}
+
+    def handle_starttag(self, tag, attrs):
+        fields = dict(attrs)
+        if tag == "input" and fields.get("type") == "hidden":
+            self.fields[fields["name"]] = fields["value"]
+
+
+class MemorialArchiveWebTests(WebFixture):
+    in_process = True
+
+    def test_admin_archive_review_and_confirm(self):
+        database = self.db_path.parent / "temple.db"
+        with patch.dict(os.environ, {"KUMGANG_ADMIN_PASSWORD": self.passwords["admin"]}):
+            run.prepare_database(database, live=True)
+        with closing(db.connect(database)) as conn:
+            auth.create_user(conn, "viewer", "가상 조회", auth.VIEWER, self.passwords["viewer"])
+        self.server.db_path = database
+        self.cookies["admin"] = self.login_as("admin")
+        viewer = {"Cookie": self.login_as("viewer")}
+        path = "/admin/temple-archive/import"
+        raw = workbook([(), (), ENSHRINEMENT_HEADERS, ("1", "", "가상 신청자", "위패")])
+        self.assertEqual(self.upload("sample.xlsx", raw, viewer, path=path)[0], HTTPStatus.FORBIDDEN)
+        status, _, page = self.upload("sample.xlsx", raw, path=path)
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertIn("위패 대장 이관 검토", page)
+        with maintenance.open_readonly(database) as conn:
+            self.assertEqual(memorial_archive.workbooks(conn), [])
+
+        parsed = HiddenFields()
+        parsed.feed(page)
+        status, response, _ = self.request(path, parsed.fields)
+        self.assertEqual(status, HTTPStatus.SEE_OTHER)
+        self.assertIn("가상 신청자", self.get(response["Location"], "위패 대장 확인"))
+        self.assertEqual(self.request(response["Location"], headers=viewer)[0], HTTPStatus.FORBIDDEN)
+        self.assertIn("이미 이관한 위패 대장", self.upload("sample.xlsx", raw, path=path)[2])

@@ -10,7 +10,7 @@ import secrets
 import sqlite3
 
 KST = timezone(timedelta(hours=9), "KST")
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 DB_SIDECARS = ("-wal", "-shm", "-journal")
 PAYMENT_ACCOUNT_NAMES = ("기도", "인등", "연등", "영가", "불사")
 
@@ -446,6 +446,20 @@ SCHEMA += """
         payload TEXT NOT NULL,
         PRIMARY KEY (digest, row_number)
     );
+    CREATE TABLE IF NOT EXISTS memorial_archive_link (
+        id INTEGER PRIMARY KEY,
+        digest TEXT NOT NULL,
+        row_number INTEGER NOT NULL,
+        column_name TEXT NOT NULL,
+        public_code TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        removed_at TEXT,
+        FOREIGN KEY (digest, row_number) REFERENCES memorial_archive_row(digest, row_number)
+            ON DELETE RESTRICT
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS memorial_archive_link_current
+        ON memorial_archive_link(digest, row_number, column_name, public_code)
+        WHERE removed_at IS NULL;
 """
 REQUIRED_TABLES = frozenset(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", SCHEMA + SMS_ARCHIVE_CONTEXT))
 

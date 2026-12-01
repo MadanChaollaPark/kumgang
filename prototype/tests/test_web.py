@@ -133,12 +133,12 @@ class WebFixture(unittest.TestCase):
             result = client.getresponse()
             return result.status, dict(result.getheaders()), result.read()
 
-    def upload(self, filename, data, headers=None):
+    def upload(self, filename, data, headers=None, *, path="/admin/import"):
         boundary = secrets.token_hex(24)
         body = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\n'
                 f'Content-Type: application/octet-stream\r\n\r\n').encode() + data + f'\r\n--{boundary}--\r\n'.encode()
         status, response, content = self.request_bytes(
-            "/admin/import", body, {"Content-Type": f"multipart/form-data; boundary={boundary}", **(headers or {})})
+            path, body, {"Content-Type": f"multipart/form-data; boundary={boundary}", **(headers or {})})
         return status, response, content.decode()
 
     def get(self, path, label):
