@@ -87,8 +87,9 @@ def local_archive_journey(page, expect, screenshots, ctx):
     page.get_by_label("문자 본문", exact=True).fill("{이름}님, {날짜} 생일을 축하합니다.")
     page.get_by_role("button", name="수신자와 본문 검토", exact=True).click()
     expect(page.get_by_role("heading", name="수신자 검토", exact=True)).to_be_visible()
-    expect(page.get_by_text("양력 시작 월일 05-01 · 양력 끝 월일 05-07 · 최소 나이 45 · 최대 나이 50 · 신도 구분 신도",
-                            exact=True)).to_be_visible()
+    expected_scope = ("양력 시작 월일 05-01 · 양력 끝 월일 05-07 · 최소 나이 45 · 최대 나이 50 · 신도 구분 신도"
+                      " · 생일 기준 저장된 생일 월일 · 정렬 기준 생일 · 정렬 순서 오름차순")
+    expect(page.get_by_text(expected_scope, exact=True)).to_be_visible()
     expect(page.get_by_role("cell", name=selected, exact=True)).to_be_visible()
     expect(page.get_by_role("cell", name=omitted, exact=True)).to_have_count(0)
     page.screenshot(path=screenshots / "k25_handoff.png", full_page=True)
