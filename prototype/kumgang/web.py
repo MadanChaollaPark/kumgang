@@ -479,6 +479,18 @@ class Page:
             + panel("오늘 생일 · 양력", birthdays)
             + "</div>"
         )
+        if memorial_archive.live_workspace(self.conn):
+            imported = []
+            if self.user["role"] in auth.ROLE_POLICY[("memorial_archives", "GET")]:
+                count = self.conn.execute("SELECT COALESCE(SUM(row_count), 0) FROM memorial_archive").fetchone()[0]
+                if count:
+                    imported.append(link(f"위패·등 접수 대장 {count:,}행", "/admin/temple-archive", class_="button"))
+            if self.user["role"] in (auth.ADMIN, auth.CLERK):
+                count = self.conn.execute("SELECT count(*) FROM bank_evidence WHERE ledger_id IS NULL").fetchone()[0]
+                if count:
+                    imported.append(link(f"이체 증빙 검토 대기 {count:,}건", "/ledger/bank-evidence", class_="button"))
+            if imported:
+                body = panel("이관 자료", buttons(*imported)) + body
         return self.content("업무 현황", body,
                             actions=link("축원입력", "/chukwon/new", class_="button primary"))
 

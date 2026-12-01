@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
-from kumgang import auth, db, maintenance, memorial_archive, services as svc
+from kumgang import auth, bank_receipt, db, maintenance, memorial_archive, services as svc
 from kumgang.local_memorial import ENSHRINEMENT_HEADERS, LEGACY_MEMORIAL_HEADERS, MEMORIAL_HEADERS
 from kumgang.services import RuleError
 import run
@@ -206,6 +206,13 @@ class MemorialArchiveWebTests(WebFixture):
         self.assertIn("가상 신청자", self.get(response["Location"], "위패 대장 확인"))
         self.assertEqual(self.request(response["Location"], headers=viewer)[0], HTTPStatus.FORBIDDEN)
         self.assertIn("이미 이관한 위패 대장", self.upload("sample.xlsx", raw, path=path)[2])
+        with closing(db.connect(database)) as conn:
+            bank_receipt.store_draft(conn, "f" * 64, "가상 증빙.pdf",
+                                     bank_receipt.TransferProof("2026-11-20", 4000, 0, 4000))
+        dashboard = self.get("/", "위패·등 접수 대장 1행")
+        self.assertIn("이체 증빙 검토 대기 1건", dashboard)
+        _, _, read_only = self.request("/", headers=viewer)
+        self.assertNotIn("이관 자료", read_only)
 
     def test_lantern_archive_can_prepare_one_reviewed_household_with_original_context(self):
         digest = "d" * 64
