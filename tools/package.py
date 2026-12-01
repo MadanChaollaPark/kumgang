@@ -19,7 +19,7 @@ required = {
     "README.md", "PARITY_MATRIX.md", "prototype/README.md", "prototype/run.py",
     "prototype/run_tests.sh", "prototype/requirements-optional.txt", "walkthroughs/REPORT.md", "walkthroughs/output.log",
     "walkthroughs/run.sh", "walkthroughs/run_walkthroughs.py", "tools/package.sh",
-    "tools/package.py", "tools/check_release.sh", "tools/check_release.py",
+    "tools/package.py", "tools/check_release.sh", "tools/check_release.py", "tools/Start Temple Office.cmd",
 }
 paths = set(required)
 patterns = (

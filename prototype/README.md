@@ -4,7 +4,7 @@
 
 ## 실행
 
-프로젝트 루트에서 Python 3.13 표준 라이브러리로 실행합니다.
+프로젝트 루트에서 Python 3.12 이상으로 실행합니다.
 
 ```sh
 python3 prototype/run.py
@@ -18,6 +18,9 @@ python3 prototype/run.py
 | --- | --- |
 | `--port 8800` | 로컬 포트를 바꿉니다. |
 | `--db prototype/data/practice.db` | 다른 실습용 파일을 엽니다. 파일이 없으면 초기 자료를 만듭니다. |
+| `--live --db PATH` | 실제 업무 자료에 사용할 별도 파일을 엽니다. 새 파일에는 가상 자료를 넣지 않습니다. |
+| `--open-browser` | 준비가 끝나면 기본 브라우저에서 로컬 화면을 엽니다. |
+| `--backup-on-exit DIR` | 서버를 `Ctrl+C`로 정상 종료하면 새 백업을 저장합니다. |
 | `--reset` | 시제품에서 만든 자료 파일을 검증한 초기 예시 자료로 교체합니다. 서버를 종료한 뒤 사용하세요. |
 | `--add-user NAME --role 종무원 --actor admin` | 기존 자료에서는 활성 관리자 인증 후 계정을 추가합니다. 관리자 비밀번호는 `KUMGANG_ACTOR_PASSWORD`, 새 비밀번호는 `KUMGANG_NEW_PASSWORD` 환경 변수 또는 화면에 표시되지 않는 터미널 입력으로 받습니다. |
 | `--backup PATH` | 현재 자료 파일에서 무결성을 검사한 SQLite 백업을 만듭니다. 새 경로를 사용합니다. |
