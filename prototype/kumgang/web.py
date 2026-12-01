@@ -1594,7 +1594,11 @@ class Page:
                            url("/intake", household=household_id, event=event_id, due=None if view_due else 1),
                            class_="text-link")
         body += panel("미수 접수" if view_due else "접수 내역", registration_table(records),
-                      ident="registrations", action=filter_link)
+                      ident="registrations", action=buttons(
+                          filter_link, link("접수·납부 명단",
+                                            url("/events/rosters", event=event_id, household=household_id),
+                                            class_="button quiet"),
+                      ))
         return self.content("행사접수", body, status=self.error_status())
 
     def registration_form(self, household, event, values):

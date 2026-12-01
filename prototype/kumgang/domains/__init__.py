@@ -89,6 +89,11 @@ ROUTES = (
     _r(rf"/messages/templates/{ID}", "messaging", "template", GET=STAFF, POST=STAFF),
     _r(rf"/messages/templates/{ID}/delete", "messaging", "remove_template", POST=ONLY_ADMIN),
     _r(r"/messages/history", "messaging", "history", GET=ALL),
+    _r(r"/events/rosters", "event_rosters", "index", GET=ALL),
+    _r(r"/events/rosters/print", "event_rosters", "printable", GET=STAFF),
+    _r(r"/events/rosters/export", "event_rosters", "export", GET=STAFF),
+    _r(r"/events/rosters/mailing/print", "event_rosters", "mailing_print", GET=ONLY_ADMIN),
+    _r(r"/events/rosters/mailing/export", "event_rosters", "mailing_export", GET=ONLY_ADMIN),
 )
 
 # Extra sidebar entries after the core menu: (path, label, Alt shortcut key).
@@ -113,7 +118,8 @@ LINKS = {
     # with a leading "&", so the K25 audience matches the list the operator saw.
     "birthday_list": (("이 달 생일자 문자 준비", "/messages?source=birthday&month={month}{filters}"),),
     "modum_group": (("이 모듬 문자 준비", "/messages?source=modum&modum={modum}"),),
-    "event": (("행사 문자 준비", "/messages?source=event&event={event}"),),
+    "event": (("행사 문자 준비", "/messages?source=event&event={event}"),
+              ("접수·납부 명단", "/events/rosters?event={event}")),
 }
 
 # Notice keys lane handlers may pass to page.redirect(path, notice).
