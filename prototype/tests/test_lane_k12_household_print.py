@@ -89,6 +89,29 @@ class HouseholdPrintHTTP(WebFixture):
         print_link = re.search(r'href="([^"]+)"[^>]*>검색 결과 인쇄</a>', second_page)
         self.get(unescape(print_link[1]), "인쇄 대상 · 101세대")
 
+    def test_saved_address_filter_and_sort_keep_identical_print_and_message_scope(self):
+        with self.connection() as conn:
+            self.person(conn, "가상편지가", road_addr="가상 거기길", mobile="010-0000-9202", sms_ok=True)
+            self.person(conn, "가상편지나", road_addr="가상 여기길", mobile="010-0000-9201", sms_ok=True)
+            self.person(conn, "가상편지다", road_addr="가상 확인길", addr_unknown=True)
+        query = {"q": "가상편지", "address_status": "known", "sort": "mobile"}
+        listing = self.get("/chukwon?" + urlencode(query), "검색 결과 · 2세대")
+        self.assertLess(listing.index("가상편지나"), listing.index("가상편지가"))
+        self.assertNotIn("가상편지다", listing)
+        print_link = re.search(r'href="([^"]+)"[^>]*>검색 결과 인쇄</a>', listing)
+        selection = self.get(unescape(print_link[1]), "인쇄 대상 · 2세대")
+        self.assertLess(selection.index("가상편지나"), selection.index("가상편지가"))
+        self.assertNotIn("가상편지다", selection)
+        self.assertIn('name="search_order" value="mobile"', selection)
+        status, _, result = self.request("/messages", {
+            "source": "search", "search": "1", "stage": "handoff", "q": "가상편지",
+            "address_status": "known", "search_order": "mobile",
+        })
+        self.assertEqual(status, 200)
+        self.assertLess(result.index("가상편지나"), result.index("가상편지가"))
+        self.assertNotIn("가상편지다", result)
+        self.get("/chukwon?" + urlencode({**query, "address_status": "unknown"}), "검색 결과 · 1세대")
+
     def test_personal_links_and_selected_living_memorial_and_lamp_scope(self):
         with self.connection() as conn:
             household, head, _ = self.person(conn, "가상개인대주")

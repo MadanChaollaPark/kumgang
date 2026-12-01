@@ -22,6 +22,11 @@ HOUSEHOLD_PROFILE_FIELDS = {
 MEMBER_PROFILE_FIELDS = {"dharma_name": ("법명", 60), "family_note": ("가족 비고", 2000)}
 JESA_CALENDARS = {"": "미지정", "양": "양력", "음": "음력"}
 SEARCH_FIELDS = ("성명", "주소", "축원번호", "전화", "영가명", "직장", "가족 비고")
+SEARCH_ADDRESS = {"": "전체 주소", "known": "우편 발송 가능", "unknown": "주소 확인 필요"}
+SEARCH_ORDER = {
+    "": "축원번호", "name": "대주 성명", "address": "주소", "phone": "전화번호",
+    "mobile": "휴대전화", "entered": "입력순", "dharma": "대주 법명",
+}
 PAYMENT_ACCOUNTS = dict(zip(CATEGORIES, db.PAYMENT_ACCOUNT_NAMES))
 CLOSED_ERROR = "결산된 내역은 수정할 수 없습니다"
 MAX_MONEY = 999_999_999_999
@@ -424,19 +429,22 @@ def digits(value):
     return re.sub(r"[^0-9]", "", value)
 
 
-def search_households(conn, query="", field="성명", partial=False, kind="", *, review_only=False):
+def search_households(conn, query="", field="성명", partial=False, kind="", *, review_only=False,
+                      address_status="", sort=""):
     choice(field, "검색 기준", SEARCH_FIELDS)
     choice(kind, "검색 대상", ("", *HOUSEHOLD_KINDS))
+    choice(address_status, "주소 조건", SEARCH_ADDRESS)
+    choice(sort, "세대 정렬", SEARCH_ORDER)
     query = clean(query, "검색어")
     condition = ""
+    if address_status or (query and field == "주소"):
+        conn.create_function("kg_strip", 1, str.strip, deterministic=True)
     if query:
         if field == "전화":
             query = digits(query)
             if not query:
                 return []
             conn.create_function("kg_digits", 1, digits, deterministic=True)
-        elif field == "주소":
-            conn.create_function("kg_strip", 1, str.strip, deterministic=True)
         operator = "> 0" if partial else "= 1"
 
         def match(column):
@@ -456,13 +464,25 @@ def search_households(conn, query="", field="성명", partial=False, kind="", *,
             "축원번호": " OR ".join((match("h.chukwon_no"), match("LTRIM(h.chukwon_no, '0')"))),
         }
         condition = f"AND ({conditions[field]})"
+    known = "(NOT h.addr_unknown AND NOT h.flags_review AND kg_strip(h.road_addr) <> '')"
+    address_filter = f"AND {known} = :known" if address_status else ""
+    ordering = {
+        "": "", "name": "m.name", "address": "h.road_addr",
+        "phone": "kg_digits(h.phone)", "mobile": "kg_digits(h.mobile)",
+        "entered": "h.id", "dharma": "m.dharma_name",
+    }
+    if sort in ("phone", "mobile"):
+        conn.create_function("kg_digits", 1, digits, deterministic=True)
+    column = ordering[sort]
+    order_by = f"({column} IS NULL OR {column} = ''), {column}, " if column else ""
     return conn.execute(f"""
         SELECT h.*, m.name AS head_name
         FROM household h LEFT JOIN member m ON m.id = h.head_member_id
         WHERE (:kind = '' OR h.kind = :kind) AND (NOT :review OR h.flags_review = 1)
-        {condition}
-        ORDER BY h.chukwon_no, h.id
-    """, {"kind": kind, "review": review_only, "query": query}).fetchall()
+        {condition} {address_filter}
+        ORDER BY {order_by}h.chukwon_no, h.id
+    """, {"kind": kind, "review": review_only, "query": query,
+          "known": address_status == "known"}).fetchall()
 
 
 def get_event(conn, event_id):

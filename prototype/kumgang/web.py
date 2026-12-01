@@ -486,9 +486,14 @@ class Page:
         query = self.query.get("q", "")
         criterion = self.query.get("field", "성명")
         kind = self.query.get("kind", "")
+        address_status = self.query.get("address_status", "")
+        sort = self.query.get("sort", "")
         partial = svc.flag(self.query.get("partial"))
         review_only = svc.flag(self.query.get("flags_review"))
-        results = svc.search_households(self.conn, query, criterion, partial, kind, review_only=review_only)
+        results = svc.search_households(self.conn, query, criterion, partial, kind, review_only=review_only,
+                                       address_status=address_status, sort=sort)
+        search = {"q": query, "field": criterion, "kind": kind, "address_status": address_status, "sort": sort,
+                  "partial": "1" if partial else "", "flags_review": "1" if review_only else ""}
         page_size = 100
         last_page = max(1, (len(results) + page_size - 1) // page_size)
         requested = svc.number(self.query.get("page", "1"), "페이지", 1, 100_000)
@@ -498,6 +503,8 @@ class Page:
             field("검색어", input_box, "q", query, autofocus=True, data_search=True, maxlength=200)
             + field("검색 기준", select_box, "field", svc.SEARCH_FIELDS, criterion)
             + field("신도 구분", select_box, "kind", (("", "전체신도"), *svc.HOUSEHOLD_KINDS), kind)
+            + field("주소 조건", select_box, "address_status", svc.SEARCH_ADDRESS.items(), address_status)
+            + field("세대 정렬", select_box, "sort", svc.SEARCH_ORDER.items(), sort)
             + check("partial", "검색어 포함으로 찾기", partial)
             + check("flags_review", "검토 필요", review_only)
             + buttons(button("검색", class_="primary"))
@@ -518,13 +525,12 @@ class Page:
         results_title = f"검색 결과 · {len(results)}세대"
         navigation = []
         if last_page > 1:
-            for title, destination in (("이전 페이지", page - 1), ("다음 페이지", page + 1)):
-                if 1 <= destination <= last_page:
-                    navigation.append(link(
-                        title, url("/chukwon", q=query, field=criterion, kind=kind,
-                                   partial="1" if partial else "", flags_review="1" if review_only else "",
-                                   page=destination), class_="button",
-                    ))
+            for title, destination, visible in (
+                ("첫 페이지", 1, page > 2), ("이전 페이지", page - 1, page > 1),
+                ("다음 페이지", page + 1, page < last_page), ("마지막 페이지", last_page, page < last_page - 1),
+            ):
+                if visible:
+                    navigation.append(link(title, url("/chukwon", page=destination, **search), class_="button"))
             navigation.append(f'<span class="hint">{page}/{last_page} 페이지</span>')
         body = panel("검색 조건", filters) + panel(results_title, table(
             ("축원번호", "구분", "성명", "관계", "생년월일", "연락처", "도로명주소"), rows, "찾는 축원이 없습니다."
@@ -535,16 +541,13 @@ class Page:
         if results:
             actions += link(
                 "검색 결과 인쇄", url("/print", scope="search", show="1", q=query, field=criterion,
-                                   member_kind=kind, partial="1" if partial else "",
-                                   flags_review="1" if review_only else ""),
+                                   member_kind=kind, partial=search["partial"], flags_review=search["flags_review"],
+                                   address_status=address_status, search_order=sort),
                 class_="button secondary",
             )
         if results and self.user["role"] in (auth.ADMIN, auth.CLERK):
-            scope = {
-                "source": "search", "search": "1", "stage": "handoff",
-                "q": query, "field": criterion, "kind": kind,
-                "partial": "1" if partial else "", "flags_review": "1" if review_only else "",
-            }
+            scope = {"source": "search", "search": "1", "stage": "handoff", **search}
+            scope["search_order"] = scope.pop("sort")
             actions += form("/messages", "".join(hidden(key, value) for key, value in scope.items())
                             + button("검색 결과 문자 준비", class_="secondary"))
         return self.content("축원검색", body, actions=actions)

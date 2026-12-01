@@ -10,16 +10,16 @@ from ..web import (
 )
 
 
-ADDRESSES = (("", "전체 주소"), ("known", "우편 발송 가능"), ("unknown", "주소 확인 필요"))
+ADDRESSES = tuple(svc.SEARCH_ADDRESS.items())
 SORTS = (("", "축원번호 기본 순서"), ("number", "축원번호"), ("name", "대주 성명"), ("address", "주소"))
 DIRECTIONS = (("asc", "오름차순"), ("desc", "내림차순"))
 PARTICIPANTS = (("all", "등록된 대상 전체"), ("selected", "선택한 가족·영가"))
 SCOPE_FIELDS = (
     "scope", "modum", "event", "numbers", "household", "household_ids", "ids",
-    "filter_scope", "q", "field", "partial", "member_kind", "flags_review", "address_status",
+    "filter_scope", "q", "field", "partial", "member_kind", "flags_review", "address_status", "search_order",
     "number_first", "number_last", "sort", "direction", "prayer_text", "participants", "member_ids", "spirit_ids",
 )
-SEARCH_FIELDS = {"q", "field", "partial", "member_kind", "flags_review", "filter_scope"}
+SEARCH_FIELDS = {"q", "field", "partial", "member_kind", "flags_review", "filter_scope", "search_order"}
 FILTER_FIELDS = {"address_status", "number_first", "number_last", "sort", "prayer_text"}
 POSTAL_PAPERS = {
     "postcard": (("standard", "148 × 100 mm"), ("alternate", "A6 · 148 × 105 mm")),
@@ -96,6 +96,7 @@ def search(conn, params):
     return svc.search_households(
         conn, params.get("q", ""), params.get("field", "성명"), svc.flag(params.get("partial")),
         params.get("member_kind", ""), review_only=svc.flag(params.get("flags_review")),
+        sort=params.get("search_order", ""),
     )
 
 
@@ -181,7 +182,8 @@ def select(conn, params):
 
 def filter_controls(params):
     return (
-        field("검색어", input_box, "q", params.get("q"), maxlength=200)
+        (hidden("search_order", params["search_order"]) if params.get("search_order") else "")
+        + field("검색어", input_box, "q", params.get("q"), maxlength=200)
         + field("검색 기준", select_box, "field", svc.SEARCH_FIELDS, params.get("field", "성명"))
         + field("신도 구분", select_box, "member_kind", (("", "전체신도"), *svc.HOUSEHOLD_KINDS),
                 params.get("member_kind", ""))

@@ -29,6 +29,7 @@ CALENDAR_FILTERS = {"start_on": "달력 시작일", "end_on": "달력 종료일"
 SEARCH_FILTERS = {
     "q": "검색어", "field": "검색 기준", "kind": "신도 구분",
     "partial": "검색어 포함", "flags_review": "검토 필요",
+    "address_status": "주소 조건", "search_order": "세대 정렬",
 }
 FILTER_LABELS = {**birthday_lists.LABELS, **CALENDAR_FILTERS, **SEARCH_FILTERS}
 SEARCH_FLAGS = {"partial", "flags_review"}
@@ -104,6 +105,7 @@ def audience_for(conn, source, value, filters=None):
         rows = svc.search_households(
             conn, filters.get("q", ""), filters.get("field", "성명"), svc.flag(filters.get("partial")),
             filters.get("kind", ""), review_only=svc.flag(filters.get("flags_review")),
+            address_status=filters.get("address_status", ""), sort=filters.get("search_order", ""),
         )
         people = [recipient(row, row["head_name"], row["mobile"], day) for row in rows]
         return Audience(source, value, f"{title} · 검색 결과", people, filters)
@@ -424,8 +426,17 @@ def preview_records(records):
 def audience_filter_summary(audience):
     if not audience.filters:
         return ""
-    summary = " · ".join(f'{FILTER_LABELS[key]} {"예" if key in SEARCH_FLAGS else birthday_lists.display_filter(key, value)}'
-                         for key, value in audience.filters.items())
+    choices = {"address_status": svc.SEARCH_ADDRESS, "search_order": svc.SEARCH_ORDER}
+    values = []
+    for key, value in audience.filters.items():
+        if key in SEARCH_FLAGS:
+            value = "예"
+        elif key in choices:
+            value = choices[key][value]
+        else:
+            value = birthday_lists.display_filter(key, value)
+        values.append(f"{FILTER_LABELS[key]} {value}")
+    summary = " · ".join(values)
     return f'<p class="hint">{h(summary)}</p>'
 
 
