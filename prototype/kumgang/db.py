@@ -352,6 +352,11 @@ SCHEMA = f"""
         updated_at TEXT NOT NULL,
         CHECK (leap_month = 0 OR calendar = '음')
     );
+    CREATE TABLE IF NOT EXISTS sinsu_submission (
+        nonce TEXT PRIMARY KEY NOT NULL,
+        request_digest TEXT NOT NULL,
+        reading_id INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS living_rite (
         id INTEGER PRIMARY KEY,
         household_id INTEGER NOT NULL REFERENCES household(id) ON DELETE CASCADE,
@@ -501,6 +506,8 @@ def init(conn):
                 if "applied_hash" not in column_names(conn, table):
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN applied_hash TEXT")
         migrate_schema7(conn)
+        migrate_schema8(conn)
+        migrate_schema9(conn)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -550,7 +557,6 @@ def migrate_schema7(conn):
             WHERE renewed_from_id IS NULL AND (term_start IS NOT NULL OR term_end IS NOT NULL)
         """)
         conn.execute("INSERT INTO app_meta (key, value) VALUES ('term_backfill_cleared', '1')")
-    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS registration_renewed_from ON registration(renewed_from_id)")
     conn.execute("""
         CREATE UNIQUE INDEX IF NOT EXISTS schedule_memorial ON schedule(memorial_plan_id, memorial_seq)
     """)
@@ -558,6 +564,44 @@ def migrate_schema7(conn):
     conn.execute("CREATE INDEX IF NOT EXISTS arrears_registration ON arrears_adjustment(registration_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS living_rite_household ON living_rite(household_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS sinsu_member ON sinsu_reading(member_id)")
+
+
+SCHEMA8_COLUMNS = {
+    "sinsu_reading": (("revision", "INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0)"),),
+}
+SCHEMA8_TABLES = frozenset(("sinsu_submission",))
+
+
+def migrate_schema8(conn):
+    for table, columns in SCHEMA8_COLUMNS.items():
+        present = column_names(conn, table)
+        for name, definition in columns:
+            if name not in present:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+
+
+def migrate_schema9(conn):
+    if "reading_identity" not in column_names(conn, "member"):
+        conn.execute("ALTER TABLE member ADD COLUMN reading_identity TEXT NOT NULL DEFAULT ''")
+    conn.execute("UPDATE member SET reading_identity = lower(hex(randomblob(16))) WHERE reading_identity = ''")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS member_reading_identity ON member(reading_identity)")
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS member_reading_identity_insert
+        AFTER INSERT ON member
+        BEGIN
+            UPDATE member SET reading_identity = lower(hex(randomblob(16))) WHERE id = NEW.id;
+        END
+    """)
+    # Canceled renewals keep their predecessor link without blocking a reviewed replacement.
+    conn.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS registration_active_successor ON registration(renewed_from_id)
+        WHERE renewed_from_id IS NOT NULL AND status = '접수'
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS registration_renewal_history ON registration(renewed_from_id)
+        WHERE renewed_from_id IS NOT NULL
+    """)
+    conn.execute("DROP INDEX IF EXISTS registration_renewed_from")
 
 
 def check_schema_version(conn):

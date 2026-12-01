@@ -225,6 +225,7 @@ class Page:
         self.session_token = ""
         self.set_cookie = None
         self.write_record = None
+        self.replayed = False
         self.attachment = None
 
     def content(self, title, body, *, actions="", back=None, status=200, print_view=False):
@@ -291,6 +292,11 @@ class Page:
 
     def redirect(self, path, notice=None, **params):
         return HTTPStatus.SEE_OTHER, url(path, notice=notice, **params)
+
+    def replay_redirect(self, path, notice=None):
+        """Return the saved result of a POST without writing another audit record."""
+        self.replayed = True
+        return self.redirect(path, notice)
 
     def attempt(self, action):
         try:
@@ -2236,7 +2242,7 @@ class Handler(BaseHTTPRequestHandler):
             error, page.error = form_error
             return page.content("요청 확인", "", status=error)
         status, body = self.route(page, name, args)
-        if self.command == "POST" and status == HTTPStatus.SEE_OTHER and name in (
+        if self.command == "POST" and status == HTTPStatus.SEE_OTHER and not page.replayed and name in (
                 *auth.CLERK_POST, *auth.ADMIN_POST, *auth.DOMAIN_POST):
             entity, entity_id, detail = page.write_record
             auth.audit(page.conn, page.user, name, entity, entity_id, {"route": name, **detail})

@@ -136,7 +136,7 @@ def local_app():
             subprocess.run([*entry, "--add-user", "viewer", "--role", "조회", "--actor", "admin"], cwd=ROOT,
                            env={**env, "KUMGANG_NEW_PASSWORD": viewer_password,
                                 "KUMGANG_ACTOR_PASSWORD": admin_password},
-                           capture_output=True, text=True, check=True, timeout=10)
+                           capture_output=True, encoding="utf-8", check=True, timeout=10)
             yield base_url, admin_password, viewer_password
         finally:
             if server.poll() is None:
@@ -503,8 +503,10 @@ def run_scenario(scenario, screenshots, base_url, admin_password, viewer_passwor
             raise
         raise EnvironmentUnavailable("이 실행 환경에 Playwright가 설치되어 있지 않습니다.") from exc
     with sync_playwright() as browser_tools:
+        executable = os.environ.get("KUMGANG_WALKTHROUGH_CHROMIUM")
+        launch_options = {"executable_path": executable} if executable else {}
         try:
-            browser = browser_tools.chromium.launch(headless=True)
+            browser = browser_tools.chromium.launch(headless=True, **launch_options)
         except BrowserError as exc:
             unavailable = ("Operation not permitted", "Permission denied", "Executable doesn't exist",
                            "Host system is missing dependencies", "No usable sandbox")
@@ -514,7 +516,8 @@ def run_scenario(scenario, screenshots, base_url, admin_password, viewer_passwor
         wall_started = time()
         monotonic_started = monotonic()
         try:
-            page = browser.new_page(base_url=base_url, viewport={"width": 1440, "height": 1000}, locale="ko-KR")
+            context = browser.new_context(base_url=base_url, viewport={"width": 1440, "height": 1000}, locale="ko-KR")
+            page = context.new_page()
             page.set_default_timeout(10000)
             if scenario is permissions_audit:
                 scenario(page, expect, screenshots, admin_password, viewer_password)
@@ -592,32 +595,35 @@ def capture_scenarios(screenshots, scenarios=None):
     return passed, failed, skipped
 
 
-def run_lane(prefix, output):
-    """Builder check: run only lane scenarios whose PNG names start with `prefix`.
-
-    Writes PNGs to `output` and leaves REPORT.md, output.log and walkthroughs/screenshots/ untouched. The driver's full run remains the evidence of record.
-    """
+def run_to(output, scenarios):
+    """Capture scenarios outside the release evidence directories."""
     global LOG_FILE
     LOG_FILE = None
-    selected = tuple(item for item in LANE_SCENARIOS if all(file.startswith(prefix) for file in item[2]))
-    if not selected:
-        print(f"실패 | {prefix}로 시작하는 브라우저 검증 시나리오가 없습니다.", file=sys.stderr)
-        return 1
     output.mkdir(parents=True, exist_ok=True)
-    passed, failed, skipped = capture_scenarios(output, selected)
+    _, failed, skipped = capture_scenarios(output, scenarios)
     if failed:
         return 1
     if skipped:
         return 77
-    missing = [file for _, _, files in selected for file in files if not (output / file).is_file()]
+    missing = [file for _, _, files in scenarios for file in files if not (output / file).is_file()]
     return 1 if missing else 0
+
+
+def run_lane(prefix, output):
+    selected = tuple(item for item in LANE_SCENARIOS if all(file.startswith(prefix) for file in item[2]))
+    if not selected:
+        print(f"실패 | {prefix}로 시작하는 브라우저 검증 시나리오가 없습니다.", file=sys.stderr)
+        return 1
+    return run_to(output, selected)
 
 
 def main():
     if len(sys.argv) == 5 and sys.argv[1] == "--only" and sys.argv[3] == "--out":
         return run_lane(sys.argv[2], Path(sys.argv[4]).resolve())
+    if len(sys.argv) == 3 and sys.argv[1] == "--out":
+        return run_to(Path(sys.argv[2]).resolve(), SCENARIOS)
     if len(sys.argv) != 1:
-        print("사용법: run_walkthroughs.py [--only 접두어 --out 폴더]", file=sys.stderr)
+        print("사용법: run_walkthroughs.py [[--only 접두어] --out 폴더]", file=sys.stderr)
         return 2
     started = datetime.now(KST)
     with TemporaryDirectory(prefix=".captures-", dir=WALKTHROUGHS) as temporary:

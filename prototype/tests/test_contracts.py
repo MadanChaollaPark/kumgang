@@ -250,7 +250,7 @@ class SchemaContractTests(unittest.TestCase):
         make_v4_db(path)
         with closing(db.connect(path)) as conn:
             db.init(conn)
-            self.assertEqual(db.check_schema_version(conn), 7)
+            self.assertEqual(db.check_schema_version(conn), db.SCHEMA_VERSION)
             tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
             self.assertTrue(db.SCHEMA7_TABLES <= tables)
             for table, columns in db.SCHEMA7_COLUMNS.items():
@@ -269,8 +269,38 @@ class SchemaContractTests(unittest.TestCase):
             for table, added in db.SCHEMA7_COLUMNS.items():
                 self.assertFalse({name for name, _ in added} & columns[table], (version, table))
         tables, columns = maintenance.snapshot_structure(7, required)
+        self.assertFalse(tables & db.SCHEMA8_TABLES)
+        self.assertNotIn("revision", columns["sinsu_reading"])
+        self.assertNotIn("reading_identity", columns["member"])
+        tables, columns = maintenance.snapshot_structure(db.SCHEMA_VERSION, required)
         self.assertEqual(tables, required.keys())
         self.assertEqual(columns, required)
+
+    def test_schema7_reading_survives_backup_validation_and_upgrade(self):
+        path = self.root / "v7-reading.db"
+        make_v4_db(path)
+        with closing(db.connect(path)) as conn:
+            db.init(conn)
+            conn.execute("DROP TABLE sinsu_submission")
+            conn.execute("ALTER TABLE sinsu_reading DROP COLUMN revision")
+            conn.execute("DROP TRIGGER member_reading_identity_insert")
+            conn.execute("DROP INDEX member_reading_identity")
+            conn.execute("ALTER TABLE member DROP COLUMN reading_identity")
+            conn.execute("DROP INDEX registration_active_successor")
+            conn.execute("DROP INDEX registration_renewal_history")
+            conn.execute("CREATE UNIQUE INDEX registration_renewed_from ON registration(renewed_from_id)")
+            conn.execute("PRAGMA user_version = 7")
+            conn.execute("""
+                INSERT INTO sinsu_reading (id, name, calendar, birth_y, reading_year, result_json, created_at, updated_at)
+                VALUES (37, '가상 신수', '양', 1990, 2027, '"가상 내용"', 'created', 'updated')
+            """)
+            original = dict(conn.execute("SELECT * FROM sinsu_reading").fetchone())
+            self.assertEqual(maintenance.validate_snapshot(conn), 7)
+            db.init(conn)
+            self.assertEqual(db.check_schema_version(conn), db.SCHEMA_VERSION)
+            updated = dict(conn.execute("SELECT * FROM sinsu_reading").fetchone())
+            self.assertEqual(updated, {**original, "revision": 1})
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM sinsu_submission").fetchone()[0], 0)
 
     def test_upgraded_registration_term_follows_event_edit_like_new_registration(self):
         """Round 8 review must-fix: schema 7 upgrades must not freeze the event dates."""
