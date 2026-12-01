@@ -125,7 +125,8 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         restored = self.cli(self.destination, "--restore", self.backup, password=self.password)
         self.assertEqual(restored.returncode, 0, restored.stderr)
-        self.assertEqual(self.destination.stat().st_mode & 0o777, 0o600)
+        if os.name != "nt":
+            self.assertEqual(self.destination.stat().st_mode & 0o777, 0o600)
         self.assert_restored(self.destination, recovery="missing_destination")
 
     def test_restore_into_missing_destination_rejects_wrong_password(self):

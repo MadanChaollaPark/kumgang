@@ -211,16 +211,16 @@ def restore_database(database, backup, actor, password):
                 migrate_snapshot(copy)
         except (ValueError, OSError, sqlite3.Error) as exc:
             raise ValueError(f"백업 파일의 복원 검사에 실패했습니다. {exc}") from exc
-        with closing(db.connect(snapshot)) as copy:
-            if exists:
-                restore_over_current(database, snapshot, copy, version, digest, actor, password)
-            else:
+        if exists:
+            restore_over_current(database, snapshot, version, digest, actor, password)
+        else:
+            with closing(db.connect(snapshot)) as copy:
                 recovery_actor = authenticated_admin(copy, actor, password)
                 record_restore(copy, recovery_actor, {
                     "recovery": "missing_destination", "backup_sha256": digest,
                     "actor_username": actor, "source_schema_version": version,
                 })
-                os.link(snapshot, database)
+            os.link(snapshot, database)
 
 
 def record_restore(conn, actor, detail):
@@ -258,7 +258,7 @@ def destination_damage(conn):
     return reasons
 
 
-def restore_over_current(database, snapshot, copy, version, digest, username, password):
+def restore_over_current(database, snapshot, version, digest, username, password):
     db.private_database_files(database)
     if any(database.with_name(database.name + suffix).exists() for suffix in db.DB_SIDECARS):
         raise ValueError("서버를 종료하고 자료 파일의 쓰기 작업이 끝난 뒤 복원해 주세요.")
@@ -273,6 +273,7 @@ def restore_over_current(database, snapshot, copy, version, digest, username, pa
             raise ValueError(DESTINATION_ADMIN_ERROR) from exc
         refuse_newer_destination(existing)
         reasons = destination_damage(existing)
+        copy = stack.enter_context(closing(db.connect(snapshot)))
         try:
             hashes = [row[0] for row in existing.execute("SELECT hash FROM audit_log ORDER BY id")]
         except sqlite3.Error:
@@ -301,5 +302,18 @@ def restore_over_current(database, snapshot, copy, version, digest, username, pa
         pre_restore.chmod(0o600)
         suffix = db.now().strftime("%Y%m%d%H%M%S")
         target = database.with_name(f"{database.name}.pre-restore-{suffix}")
-        os.link(pre_restore, target)
-        os.replace(snapshot, database)
+        if os.name == "nt":
+            from .windows_restore import install_snapshot
+
+            # Windows SQLite opens do not share deletion. The replacement guard protects the
+            # destination after those SQLite connections close and verifies its exact bytes.
+            stack.close()
+            try:
+                install_snapshot(database, snapshot, pre_restore, target)
+            except OSError as exc:
+                if getattr(exc, "winerror", None) in (32, 33):
+                    raise ValueError("현재 자료 파일을 사용하는 작업이 끝난 뒤 복원해 주세요.") from exc
+                raise
+        else:
+            os.link(pre_restore, target)
+            os.replace(snapshot, database)

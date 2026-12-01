@@ -62,7 +62,8 @@ class DamagedDestinationTests(unittest.TestCase):
         self.assertIn("schedule.title", " ".join(detail["destination_damaged"]))
         retained, = self.root.glob("current.db.pre-restore-*")
         self.assertEqual(sha256(retained.read_bytes()).digest(), damaged_hash)
-        self.assertEqual(retained.stat().st_mode & 0o777, 0o600)
+        if os.name != "nt":
+            self.assertEqual(retained.stat().st_mode & 0o777, 0o600)
         server = SimpleNamespace(server_port=8765, db_path=self.destination)
         with closing(BufferedHTTPConnection(server)) as client:
             client.request("POST", "/login", urlencode({"username": "admin", "password": self.password}),
@@ -91,6 +92,35 @@ class DamagedDestinationTests(unittest.TestCase):
         detail = self.restored_detail()
         self.assertIsNone(detail["pre_restore_audit_count"])
         self.assertIn("audit_log", " ".join(detail["destination_damaged"]))
+
+    @unittest.skipUnless(os.name == "nt", "Windows file sharing")
+    def test_windows_restore_refuses_an_open_destination(self):
+        before = self.destination.read_bytes()
+        with closing(db.connect(self.destination)) as other:
+            self.assertEqual(other.execute("SELECT COUNT(*) FROM app_user").fetchone()[0], 1)
+            with self.assertRaisesRegex(ValueError, "사용하는 작업이 끝난 뒤"):
+                maintenance.restore_database(self.destination, self.backup, "admin", self.password)
+        self.assertEqual(self.destination.read_bytes(), before)
+        self.assertEqual(list(self.root.glob("current.db.pre-restore-*")), [])
+
+    @unittest.skipUnless(os.name == "nt", "Windows file sharing")
+    def test_windows_restore_keeps_a_change_before_the_replacement_guard(self):
+        from kumgang import windows_restore
+
+        install_snapshot = windows_restore.install_snapshot
+
+        def write_before_install(database, snapshot, previous, target):
+            with closing(db.connect(database)) as conn:
+                conn.execute("INSERT INTO setting VALUES ('concurrent-write', 'retained')")
+            return install_snapshot(database, snapshot, previous, target)
+
+        with patch.object(windows_restore, "install_snapshot", side_effect=write_before_install):
+            with self.assertRaisesRegex(ValueError, "확인 중 자료가 변경"):
+                maintenance.restore_database(self.destination, self.backup, "admin", self.password)
+        with closing(db.connect(self.destination)) as conn:
+            self.assertEqual(conn.execute("SELECT value FROM setting WHERE key = 'concurrent-write'").fetchone()[0],
+                             "retained")
+        self.assertEqual(list(self.root.glob("current.db.pre-restore-*")), [])
 
     def test_restore_refuses_when_destination_admin_unreadable(self):
         with closing(db.connect(self.destination)) as conn:

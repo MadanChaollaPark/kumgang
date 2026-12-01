@@ -122,7 +122,8 @@ class RoundFiveHTTP(WebFixture):
         with patch.dict(os.environ, {"KUMGANG_ADMIN_PASSWORD": configured}):
             run.prepare_database(self.db_path, reset=True)
         self.assertNotEqual(previous_inode, self.db_path.stat().st_ino)
-        self.assertEqual(self.db_path.stat().st_mode & 0o777, 0o600)
+        if os.name != "nt":
+            self.assertEqual(self.db_path.stat().st_mode & 0o777, 0o600)
         with self.connection() as conn:
             users = conn.execute("SELECT * FROM app_user").fetchall()
             self.assertEqual([row["username"] for row in users], ["admin"])
@@ -192,7 +193,8 @@ class RoundFiveHTTP(WebFixture):
             self.assertFalse(svc.sms_outbox(conn))
 
     def test_existing_0644_database_hardened_to_0600_before_credentials(self):
-        self.db_path.chmod(0o644)
+        if os.name != "nt":
+            self.db_path.chmod(0o644)
         with self.connection() as conn:
             conn.execute("DELETE FROM session")
             conn.execute("DROP TRIGGER audit_log_no_delete")
@@ -201,7 +203,8 @@ class RoundFiveHTTP(WebFixture):
         original_init = db.init
 
         def assert_private(conn):
-            self.assertEqual(self.db_path.stat().st_mode & 0o777, 0o600)
+            if os.name != "nt":
+                self.assertEqual(self.db_path.stat().st_mode & 0o777, 0o600)
             original_init(conn)
 
         with patch.dict(os.environ, {"KUMGANG_ADMIN_PASSWORD": secrets.token_urlsafe(16)}):
@@ -243,7 +246,8 @@ class RoundFiveHTTP(WebFixture):
             self.assertFalse(conn.execute("SELECT 1 FROM app_user WHERE username = 'later'").fetchone())
             self.assertIsNone(auth.verify_audit_chain(conn))
         retained, = self.db_path.parent.glob("*.pre-restore-*")
-        self.assertEqual(retained.stat().st_mode & 0o777, 0o600)
+        if os.name != "nt":
+            self.assertEqual(retained.stat().st_mode & 0o777, 0o600)
         with maintenance.open_readonly(retained) as conn:
             self.assertEqual(auth.get_user(conn, later)["username"], "later")
             self.assertEqual(conn.execute("SELECT hash FROM audit_log WHERE id = ?", (head["id"],)).fetchone()[0],

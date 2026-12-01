@@ -502,7 +502,8 @@ class RoundFourHTTP(WebFixture):
         result = self.maintenance("--backup", backup)
         self.assertEqual(result.returncode, 0, result.stderr)
         original_bytes = backup.read_bytes()
-        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+        if os.name != "nt":
+            self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.maintenance("--backup", backup).returncode, 1)
         self.assertEqual(backup.read_bytes(), original_bytes)
         _, later_id, _ = self.household("가상 이후대주")
