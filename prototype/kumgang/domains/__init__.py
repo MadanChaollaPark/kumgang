@@ -155,6 +155,7 @@ NOTICES = {
     "term-extended": "기간을 연장하고 새 동참금을 등록했습니다.",
     "arrears-adjusted": "미수 금액을 정정했습니다.",
     "jae49-saved": "49재 일정을 저장했습니다.",
+    "jae49-details-saved": "49재 상주와 준비물을 저장했습니다.",
     "jae49-deleted": "49재 일정을 삭제했습니다.",
     "sinsu-saved": "신수 자료를 저장했습니다.",
     "sinsu-deleted": "신수 자료를 삭제했습니다.",

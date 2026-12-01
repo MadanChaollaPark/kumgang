@@ -14,6 +14,10 @@ LABELS = (
     (PLAN_PATH + "#preview", "일곱 날짜 미리보기", "button"),
     (PLAN_PATH + "#preview", "확정 저장", "button"),
     (PLAN_PATH, "49재 일정표", "link"),
+    (PLAN_PATH, "상주", None),
+    (PLAN_PATH, "초재 준비물", None),
+    (PLAN_PATH, "칠칠재(49재) 준비물", None),
+    (PLAN_PATH, "상주와 준비물 저장", "button"),
     (PLAN_PATH, "49재 일정 삭제", "button"),
     (PLAN_PATH + "?death_date=2028-02-23", "정정 저장", "button"),
     (PLAN_PATH + "/print", "인쇄", "button"),
@@ -74,6 +78,14 @@ def memorial_plan_lifecycle(page, expect, screenshots, ctx):
     confirm.click()
     expect(page.get_by_role("status")).to_have_text("49재 일정을 저장했습니다.")
     expect(page.get_by_role("heading", name="저장된 일정", exact=True)).to_be_visible()
+    mourner = "가상 상주 <확인>"
+    preparation = "가상 첫 줄 <표시>\n  가상 둘째 줄"
+    final_preparation = "가상 막재 준비물"
+    page.get_by_label("상주", exact=True).fill(mourner)
+    page.get_by_label("초재 준비물", exact=True).fill(preparation)
+    page.get_by_label("칠칠재(49재) 준비물", exact=True).fill(final_preparation)
+    page.get_by_role("button", name="상주와 준비물 저장", exact=True).click()
+    expect(page.get_by_role("status")).to_have_text("49재 상주와 준비물을 저장했습니다.")
     initial_links = calendar_links(page, expect, spirit, FIRST_DATES)
 
     page.goto(path)
@@ -129,6 +141,9 @@ def memorial_plan_lifecycle(page, expect, screenshots, ctx):
     expect(return_to_plan).to_have_attribute("href", path)
     return_to_plan.click()
     check_dates(page, expect, CORRECTED_DATES)
+    expect(page.get_by_label("상주", exact=True)).to_have_value(mourner)
+    expect(page.get_by_label("초재 준비물", exact=True)).to_have_value(preparation)
+    expect(page.get_by_label("칠칠재(49재) 준비물", exact=True)).to_have_value(final_preparation)
 
     page.goto(spirit_path)
     page.once("dialog", lambda dialog: dialog.accept())
@@ -144,6 +159,10 @@ def memorial_plan_lifecycle(page, expect, screenshots, ctx):
     sheet = page.locator("article.print-paper")
     expect(sheet).to_contain_text(spirit)
     expect(sheet).to_contain_text("2028-02-23")
+    expect(sheet).to_contain_text(mourner)
+    expect(sheet).to_contain_text(final_preparation)
+    assert sheet.locator(".memorial-preparation").first.text_content() == preparation
+    expect(sheet).not_to_contain_text(memo)
     check_dates(page, expect, CORRECTED_DATES)
     page.screenshot(path=screenshots / "k26_plan_print.png", full_page=True)
     page.evaluate("window.print = () => { window.printInvoked = true; }")

@@ -287,7 +287,7 @@ td .button { white-space: nowrap; }
 .envelope-sheet { min-height: 52mm; display: grid; align-content: center; padding-inline: 12mm; }
 .envelope-sheet h2 { font-size: 1rem; }
 .envelope-sheet p { margin-block: 3px; }
-.prayer-text, .memorial-rite-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.prayer-text, .memorial-rite-text, .memorial-preparation { white-space: pre-wrap; overflow-wrap: anywhere; }
 .postal-postcard { width: min(100%, 132mm); min-height: 84mm; padding: 6mm; }
 .postal-postcard.postal-alternate { min-height: 89mm; }
 .postal-address-face { display: grid; grid-template-columns: 2fr 3fr; gap: 6mm; }
@@ -322,7 +322,8 @@ td .button { white-space: nowrap; }
   .event-roster-print :is(th, td) { padding: 1.3mm 1.5mm; font-size: 9pt; overflow-wrap: anywhere; }
   .print-preview .print-paper { margin: 0 auto; }
   .print-preview .print-stack > article, .print-preview .label-grid { break-after: page; break-inside: avoid; }
-  .print-preview .print-stack > :is(.roster-sheet, .dues-card, .memorial-rite, .postal-letter, .schedule-sheet) { break-inside: auto; }
+  .print-preview .print-stack > :is(.roster-sheet, .dues-card, .memorial-rite, .postal-letter, .schedule-sheet,
+                                 .memorial-plan-sheet) { break-inside: auto; }
   .print-preview .print-stack > :last-child { break-after: auto; }
   .print-preview :is(.receipt-total, .receipt-sign, tr) { break-inside: avoid; }
 }

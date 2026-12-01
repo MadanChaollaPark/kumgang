@@ -11,6 +11,7 @@ from unittest.mock import patch
 from test_round3 import FormHTML
 from test_web import PROTOTYPE, WebFixture, auth, db, svc
 
+from kumgang import maintenance
 from kumgang.domains import jae49
 
 
@@ -71,6 +72,94 @@ class MemorialPlanHTTPTests(WebFixture):
 
     def save(self, day="2027-12-25"):
         return self.submit(self.path, self.reviewed_fields(day), "jae49-saved")
+
+    def detail_fields(self, user="admin"):
+        status, _, body = self.request(self.path, headers=self.as_user(user))
+        self.assertEqual(status, 200, body)
+        token = re.search(r'name="intent" value="details" type="hidden">'
+                          r'<input name="review_token" value="([0-9a-f]{64})"', body)[1]
+        return {"intent": "details", "review_token": token}
+
+    def test_mourner_and_preparations_are_reviewed_escaped_and_keep_sequence_after_date_change(self):
+        self.save()
+        stored, schedules = self.state()
+        first_id, last_id = schedules[0]["id"], schedules[-1]["id"]
+        with self.connection() as conn:
+            conn.execute("UPDATE schedule SET content = '가상 독립 메모', start_time = '09:30' WHERE id = ?", (first_id,))
+        chief = "가상 상주 <확인>"
+        preparation = "\n첫 줄 <표시> 🌿\n  둘째 줄"
+        raw = {"chief_mourner": chief, "preparation_1": preparation.replace("\n", "\r\n"),
+               "preparation_7": "가상 막재 준비"}
+        viewer = self.as_user("viewer")
+        self.assertNotIn("상주와 준비물 저장", self.request(self.path, headers=viewer)[2])
+        self.assertEqual(self.request(self.path, {**self.detail_fields(), **raw}, viewer)[0], 403)
+        clerk = self.as_user("clerk")
+        review = self.detail_fields("clerk")
+        self.assertEqual(self.request(self.path, {**review, **raw})[0], 409)
+        bad = self.request(self.path, {**review, **raw, "preparation_1": "가" * 1001}, clerk)
+        self.assertEqual(bad[0], 422)
+        self.assertIn("각 재차의 준비물은 1,000자", bad[2])
+        self.assertEqual(self.state()[0], stored)
+        status, headers, _ = self.request(self.path, {**review, **raw}, clerk)
+        self.assertEqual(status, 303)
+        self.assertIn("notice=jae49-details-saved", headers["Location"])
+        self.assertEqual(self.request(self.path, {**review, **raw}, clerk)[0], 409)
+        plan, rows = self.state()
+        self.assertEqual(plan["chief_mourner"], chief)
+        self.assertEqual([row["memorial_preparation"] for row in rows], [preparation, "", "", "", "", "", "가상 막재 준비"])
+        self.assertEqual((rows[0]["content"], rows[0]["start_time"]), ("가상 독립 메모", "09:30"))
+        print_path = self.path + "/print"
+        status, _, preview = self.request(print_path, headers=viewer)
+        self.assertEqual(status, 200)
+        self.assertIn("가상 상주 &lt;확인&gt;", preview)
+        self.assertIn("\n첫 줄 &lt;표시&gt; 🌿\n  둘째 줄", preview)
+        self.assertNotIn("가상 독립 메모", preview)
+        self.assertNotIn("<표시>", preview)
+        calendar = self.get("/schedule?month=2027-12", "가상 독립 메모")
+        self.assertNotIn("첫 줄", calendar)
+        self.assertNotIn("가상 상주", calendar)
+
+        self.save("2028-02-23")
+        moved, moved_rows = self.state()
+        self.assertEqual(moved["chief_mourner"], chief)
+        self.assertEqual((moved_rows[0]["id"], moved_rows[-1]["id"]), (first_id, last_id))
+        self.assertEqual((moved_rows[0]["date"], moved_rows[-1]["date"]), ("2028-02-29", "2028-04-11"))
+        self.assertEqual([row["memorial_preparation"] for row in moved_rows],
+                         [row["memorial_preparation"] for row in rows])
+        self.assertEqual(moved_rows[0]["content"], "가상 독립 메모")
+        with self.connection() as conn:
+            audit, = conn.execute("SELECT detail_json FROM audit_log WHERE detail_json LIKE '%chief_mourner%'").fetchall()
+            self.assertNotIn(chief, audit[0])
+            self.assertNotIn("첫 줄", audit[0])
+            self.assertIn("schedule.memorial_preparation", json.loads(audit[0])["fields"])
+
+    def test_restore_schema_24_preserves_existing_plan_calendar_memo_and_backup(self):
+        self.save()
+        plan, schedule = self.state()
+        original = self.db_path.parent / "schema-24.db"
+        restored = self.db_path.parent / "restored-plan.db"
+        with self.connection() as source, closing(db.connect(original)) as snapshot:
+            source.backup(snapshot)
+            snapshot.execute("UPDATE schedule SET content = '가상 기존 메모', start_time = '11:30' WHERE id = ?",
+                             (schedule[0]["id"],))
+            snapshot.execute("ALTER TABLE schedule DROP COLUMN memorial_preparation")
+            snapshot.execute("ALTER TABLE memorial_plan DROP COLUMN chief_mourner")
+            snapshot.execute("PRAGMA user_version = 24")
+            self.assertEqual(maintenance.validate_snapshot(snapshot), 24)
+        original_bytes = original.read_bytes()
+        maintenance.restore_database(restored, original, "admin", self.passwords["admin"])
+        self.assertEqual(original.read_bytes(), original_bytes)
+        with maintenance.open_readonly(restored) as conn:
+            self.assertEqual(db.check_schema_version(conn), 25)
+            restored_plan = jae49.saved_plan(conn, self.spirit_id)
+            self.assertEqual((restored_plan["id"], restored_plan["death_date"], restored_plan["chief_mourner"]),
+                             (plan["id"], plan["death_date"], ""))
+            rows = jae49.linked_schedules(conn, plan["id"])
+            self.assertEqual([(row["id"], row["date"]) for row in rows],
+                             [(row["id"], row["date"]) for row in schedule])
+            self.assertEqual([row["memorial_preparation"] for row in rows], [""] * 7)
+            self.assertEqual((rows[0]["content"], rows[0]["start_time"]), ("가상 기존 메모", "11:30"))
+            self.assertFalse(conn.execute("PRAGMA foreign_key_check").fetchall())
 
     def test_49jae_preview_requires_confirmation_then_saves_seven_linked_schedules(self):
         with self.connection() as conn:
@@ -295,7 +384,7 @@ class MemorialPlanHTTPTests(WebFixture):
 
         printed = FormHTML(self.get(self.path + "/print", "49재 일정표"))
         self.assertIn("인쇄", printed.elements["button"])
-        self.assertEqual(printed.elements["cell"][1::3],
+        self.assertEqual(printed.elements["cell"][1::4],
                          ["2027-12-31", "2028-01-07", "2028-01-14", "2028-01-21", "2028-01-28",
                           "2028-02-04", "2028-02-11"])
 

@@ -10,7 +10,7 @@ import secrets
 import sqlite3
 
 KST = timezone(timedelta(hours=9), "KST")
-SCHEMA_VERSION = 24
+SCHEMA_VERSION = 25
 DB_SIDECARS = ("-wal", "-shm", "-journal")
 RECURRING_EVENT = "정기행사"
 RECURRING_PAYMENT_ACCOUNT = "정기행사 회비"
@@ -25,6 +25,10 @@ JESA_COLUMNS = {
     "jesa_calendar": "TEXT NOT NULL DEFAULT '' CHECK (jesa_calendar IN ('', '양', '음'))",
     "jesa_leap_month": "INTEGER NOT NULL DEFAULT 0 "
                        "CHECK (jesa_leap_month IN (0, 1) AND (jesa_leap_month = 0 OR jesa_calendar = '음'))",
+}
+MEMORIAL_PREPARATION_COLUMNS = {
+    "memorial_plan": {"chief_mourner": "TEXT NOT NULL DEFAULT '' CHECK (length(chief_mourner) <= 60)"},
+    "schedule": {"memorial_preparation": "TEXT NOT NULL DEFAULT '' CHECK (length(memorial_preparation) <= 1000)"},
 }
 
 RECEIPT_ITEM = """
@@ -619,6 +623,11 @@ def init(conn):
         for name, definition in JESA_COLUMNS.items():
             if name not in existing_spirit:
                 conn.execute(f"ALTER TABLE spirit ADD COLUMN {name} {definition}")
+        for table, columns in MEMORIAL_PREPARATION_COLUMNS.items():
+            existing = column_names(conn, table)
+            for name, definition in columns.items():
+                if name not in existing:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
