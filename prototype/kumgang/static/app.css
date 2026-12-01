@@ -248,6 +248,7 @@ td .button { white-space: nowrap; }
 .seal { display: inline-grid; width: 18mm; height: 18mm; place-items: center; margin-inline-start: 6px; border: 1px dashed #626d64; }
 .receipt-cancel { margin-top: 12px; color: #782821; }
 .void-watermark { position: absolute; inset: 35% 0 auto; text-align: center; color: #8f3735; opacity: .33; font-size: 55pt; transform: rotate(-23deg); pointer-events: none; }
+/* EV-126: 기본 세로 등표는 기존 74 × 210 mm 치수를 사용한다. */
 .lamp-card { width: var(--lamp-width, 74mm); min-height: var(--lamp-height, 210mm); padding: 8mm; text-align: center; }
 .lamp-card h2 { margin-top: 14mm; }
 .lamp-location { margin-block: 15mm 12mm; padding-block: 5mm; border-block: 1px solid #617365; font-size: 1.25rem; font-weight: 700; }

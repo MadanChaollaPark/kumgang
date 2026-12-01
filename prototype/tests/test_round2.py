@@ -138,7 +138,7 @@ class RoundTwoHTTP(WebFixture):
         self.assertIn(participant, body)
         self.assertNotIn("연꽃마당 연등", body)
         css = self.get("/static/app.css", "EV-126")
-        self.assertRegex(css, r"\.lamp-card \{ width: 74mm; min-height: 210mm;")
+        self.assertRegex(css, r"\.lamp-card \{ width: var\(--lamp-width, 74mm\); min-height: var\(--lamp-height, 210mm\);")
 
     def test_wipae_filters_registered_spirits_by_event(self):
         body = self.get("/print/wipae?household=1", "故 김해송 영가")

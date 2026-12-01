@@ -121,6 +121,7 @@ class RoundThreeHTTP(WebFixture):
                 q="검색어", field="검색 기준", member_kind="신도 구분", address_status="주소 조건",
                 number_first="시작 축원번호", number_last="끝 축원번호", sort="정렬 기준",
                 direction="정렬 순서", prayer_text="축원 문구",
+                lamp_layout="등표 형태", lamp_faces="등표 인쇄 면", lamp_paper="등표 용지",
                 **{"choice-partial-1": "검색어 포함으로 찾기", "choice-flags_review-1": "검토 필요"}),
         }
         for path, expected in fixtures.items():
