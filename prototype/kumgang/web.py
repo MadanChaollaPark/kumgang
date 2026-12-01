@@ -707,6 +707,9 @@ class Page:
         )
         body = form(path, controls, class_="form-grid")
         if spirit_id:
+            code = values["public_code"]
+            body = f'<p>영가코드 {h(code)}</p>' + body
+            body += buttons(link("이 영가 위패 미리보기", url("/spirits/print", code=code), class_="button"))
             body += form(f"{path}/delete", button("삭제", class_="danger"), class_="footer-actions",
                          data_confirm="이 영가를 삭제하시겠습니까?")
         return self.content("영가수정" if spirit_id else "영가입력",

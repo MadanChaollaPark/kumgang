@@ -48,6 +48,8 @@ def _r(pattern, module, handler, **roles):
 
 # Lane ownership: module file kumgang/domains/<module>.py
 ROUTES = (
+    _r(r"/spirits", "memorial_directory", "index", GET=ALL),
+    _r(r"/spirits/print", "memorial_directory", "preview", GET=ALL),
     # K17 · lane k17-term · term.py
     _r(rf"/intake/{ID}/extend", "term", "extend", GET=STAFF, POST=STAFF),
     _r(rf"/intake/{ID}/adjust", "term", "adjust", GET=STAFF, POST=STAFF),
@@ -91,6 +93,7 @@ ROUTES = (
 
 # Extra sidebar entries after the core menu: (path, label, Alt shortcut key).
 NAV = (
+    ("/spirits", "영가관리", "G"),
     ("/sinsu", "신수보기", "N"),
     ("/rites", "생전예수재·위패", "Y"),
     ("/accounting", "회계관리", "K"),

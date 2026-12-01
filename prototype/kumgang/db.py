@@ -10,7 +10,7 @@ import secrets
 import sqlite3
 
 KST = timezone(timedelta(hours=9), "KST")
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 13
 DB_SIDECARS = ("-wal", "-shm", "-journal")
 
 RECEIPT_ITEM = """
@@ -508,6 +508,7 @@ def init(conn):
         migrate_schema7(conn)
         migrate_schema8(conn)
         migrate_schema9(conn)
+        migrate_spirit_codes(conn)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -602,6 +603,20 @@ def migrate_schema9(conn):
         WHERE renewed_from_id IS NOT NULL
     """)
     conn.execute("DROP INDEX IF EXISTS registration_renewed_from")
+
+
+def migrate_spirit_codes(conn):
+    if "public_code" not in column_names(conn, "spirit"):
+        conn.execute("ALTER TABLE spirit ADD COLUMN public_code TEXT")
+    conn.execute("UPDATE spirit SET public_code = 'YG' || HEX(RANDOMBLOB(8)) WHERE public_code IS NULL")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS spirit_public_code ON spirit(public_code)")
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS spirit_assign_public_code AFTER INSERT ON spirit
+        WHEN NEW.public_code IS NULL
+        BEGIN
+            UPDATE spirit SET public_code = 'YG' || HEX(RANDOMBLOB(8)) WHERE id = NEW.id;
+        END
+    """)
 
 
 def check_schema_version(conn):

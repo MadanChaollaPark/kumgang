@@ -503,7 +503,7 @@ def run_scenario(scenario, screenshots, base_url, admin_password, viewer_passwor
             raise
         raise EnvironmentUnavailable("이 실행 환경에 Playwright가 설치되어 있지 않습니다.") from exc
     with sync_playwright() as browser_tools:
-        executable = os.environ.get("KUMGANG_WALKTHROUGH_CHROMIUM")
+        executable = os.environ.get("KUMGANG_WALKTHROUGH_CHROMIUM") or os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE")
         launch_options = {"executable_path": executable} if executable else {}
         try:
             browser = browser_tools.chromium.launch(headless=True, **launch_options)

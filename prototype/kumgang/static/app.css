@@ -248,6 +248,12 @@ td .button { white-space: nowrap; }
 .lamp-location { margin-block: 15mm 12mm; padding-block: 5mm; border-block: 1px solid #617365; font-size: 1.25rem; font-weight: 700; }
 .tablet-card { width: 54mm; height: 177mm; padding: 7mm 5mm; writing-mode: vertical-rl; }
 .tablet-card h2 { margin: 0 0 0 4mm; font-family: "Noto Serif CJK KR", serif; font-weight: 700; }
+.tablet-card.memorial-small { width: 44mm; height: 145mm; }
+.tablet-card.memorial-large { width: 65mm; height: 195mm; }
+.memorial-lantern { padding: 6mm; width: 100mm; min-height: 52mm; text-align: center; }
+.memorial-lantern.memorial-small { width: 80mm; min-height: 45mm; }
+.memorial-lantern.memorial-large { width: 124mm; min-height: 60mm; }
+.memorial-lantern.memorial-vertical { writing-mode: vertical-rl; min-height: 120mm; }
 .label-grid { width: min(100%, 186mm); display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(8, 34mm); border: 0; }
 .address-label { min-width: 0; padding: 3.5mm; border: 1px dotted #8c988b; font-size: .88rem; line-height: 1.35; overflow-wrap: anywhere; }
 

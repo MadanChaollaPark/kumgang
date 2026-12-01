@@ -48,6 +48,8 @@ def snapshot_structure(version, required):
         for table, names in columns.items():
             added.setdefault(table, set()).update(names)
 
+    if version < 13:
+        add({"spirit": {"public_code"}})
     if version < 10:
         added_tables |= db.SCHEMA10_TABLES
     if version < 9:
