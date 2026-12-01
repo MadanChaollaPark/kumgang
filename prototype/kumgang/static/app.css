@@ -270,6 +270,8 @@ td .button { white-space: nowrap; }
 @page postal-card-a6 { size: 148mm 105mm; margin: 8mm; }
 @page postal-letter-a4 { size: 210mm 297mm; margin: 12mm; }
 @page postal-letter-a5 { size: 148mm 210mm; margin: 12mm; }
+@page memorial-tablet-landscape { size: 297mm 210mm; margin: 23mm 10mm 10mm; }
+@page memorial-lantern-landscape { size: 297mm 210mm; margin: 1mm 4mm 8mm; }
 
 .envelope-sheet { min-height: 52mm; display: grid; align-content: center; padding-inline: 12mm; }
 .envelope-sheet h2 { font-size: 1rem; }
@@ -298,6 +300,8 @@ td .button { white-space: nowrap; }
   .postal-postcard.postal-alternate { page: postal-card-a6; }
   .postal-letter { page: postal-letter-a4; }
   .postal-letter.postal-alternate { page: postal-letter-a5; }
+  .memorial-paper-tablet { page: memorial-tablet-landscape; }
+  .memorial-paper-lantern { page: memorial-lantern-landscape; }
   .print-preview .print-paper:is(.postal-postcard, .postal-letter) {
     width: 100%; min-height: 0; padding: 0; border: 0;
   }

@@ -1,5 +1,6 @@
 from contextlib import closing
 from http import HTTPStatus
+import json
 from urllib.parse import urlencode
 
 from test_web import WebFixture, auth, db, svc
@@ -206,3 +207,50 @@ class MemorialDirectoryTests(WebFixture):
         self.assertIn('<p class="postal-text">가상 주소 문구 &lt;검증&gt;\n가상 둘째 줄</p>', staff_result)
         self.assertNotIn(spirit["name"], staff_result)
         self.assertIn('<form action="/spirits/mail/content" method="post"', staff_result)
+
+    def test_landscape_paper_is_opt_in_and_separate_from_card_geometry(self):
+        with closing(db.connect(self.db_path)) as conn:
+            code = svc.spirits(conn, 1)[0]["public_code"]
+        for kind, print_class, size, card_class in (
+            ("tablet", "tablet", "standard", "tablet-card memorial-standard"),
+            ("sponsor", "tablet", "small", "tablet-card memorial-small"),
+            ("lantern", "lantern", "large", "memorial-lantern memorial-large memorial-vertical"),
+        ):
+            with self.subTest(kind=kind):
+                fields = {"code": code, "format": kind, "size": size, "layout": "vertical"}
+                normal = self.get("/spirits/print?" + urlencode(fields), card_class)
+                screen = self.get("/spirits/print?" + urlencode(fields | {"paper": "a4-landscape"}), card_class)
+                self.assertNotIn(f"memorial-paper-{print_class}", normal)
+                self.assertIn(f'class="print-stack memorial-paper-{print_class}"', screen)
+                self.assertIn('aria-current="true"', screen)
+        prayer = self.get(f"/spirits/print?code={code}&format=prayer&paper=a4-landscape", "영가축원문 미리보기")
+        self.assertNotIn("memorial-paper-", prayer)
+
+    def test_large_tablet_cannot_be_clipped_in_landscape_print(self):
+        with closing(db.connect(self.db_path)) as conn:
+            code = svc.spirits(conn, 1)[0]["public_code"]
+        fields = {"code": code, "format": "tablet", "size": "large", "paper": "a4-landscape"}
+        preview = self.get("/spirits/print?" + urlencode(fields), "대형 위패는 기본 용지를 사용해 주세요.")
+        self.assertIn('class="print-stack memorial-paper-tablet no-print"', preview)
+        self.assertIn("tablet-card memorial-large", preview)
+        self.assertIn("data-print-button autofocus disabled", preview)
+        normal = self.get("/spirits/print?" + urlencode(fields | {"paper": "default"}), "tablet-card memorial-large")
+        self.assertNotIn("data-print-button autofocus disabled", normal)
+        self.assertEqual(self.request("/spirits/presets", fields | {"name": "가상 잘리는 설정"})[0], 422)
+
+    def test_saved_paper_values_and_legacy_preset_without_paper(self):
+        with closing(db.connect(self.db_path)) as conn:
+            code = svc.spirits(conn, 1)[0]["public_code"]
+            legacy = conn.execute(
+                "INSERT INTO memorial_print_preset (name, settings_json) VALUES (?, ?)",
+                ("가상 기존 설정", json.dumps({"format": "tablet", "code": code, "size": "large"})),
+            ).lastrowid
+        self.get(f"/spirits/presets/{legacy}", '<option value="default" selected>')
+        fields = {"name": "가상 보관 용지", "code": code, "format": "lantern", "paper": "a4-landscape"}
+        location = self.submit("/spirits/presets", fields, "memorial-print-preset-saved")
+        self.get(location, '<option value="a4-landscape" selected>')
+        preset_id = location.split("?")[0].rsplit("/", 1)[-1]
+        status, _, preview = self.request("/spirits/print", fields | {"preset_id": preset_id})
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertIn("memorial-paper-lantern", preview)
+        self.assertIn("paper=a4-landscape", preview)

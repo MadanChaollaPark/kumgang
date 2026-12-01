@@ -22,6 +22,9 @@ PRINTS = {
 }
 SIZES = (("small", "소"), ("standard", "중"), ("large", "대"))
 LAYOUTS = (("horizontal", "가로"), ("vertical", "세로"))
+PAPERS = (("default", "기본 용지"), ("a4-landscape", "A4 가로 (보관 양식 여백)"))
+LANDSCAPE_KINDS = ("tablet", "sponsor", "lantern")
+TABLET_PAPER_LIMIT = "A4 가로 위패의 인쇄 가능 높이는 177 mm입니다. 대형 위패는 기본 용지를 사용해 주세요."
 PAGE_SIZE = 50
 MAX_PRINT = 1000
 PRESETS = "/spirits/presets"
@@ -99,11 +102,19 @@ def list_rows(rows, *, actions):
 
 
 def print_options(params):
+    kind = svc.choice(params.get("format", "tablet"), "양식", tuple(PRINTS))
+    paper = svc.choice(params.get("paper", "default"), "용지", tuple(key for key, _ in PAPERS))
     return {
-        "format": svc.choice(params.get("format", "tablet"), "양식", tuple(PRINTS)),
+        "format": kind,
         "size": svc.choice(params.get("size", "standard"), "크기", tuple(key for key, _ in SIZES)),
         "layout": svc.choice(params.get("layout", "horizontal"), "방향", tuple(key for key, _ in LAYOUTS)),
+        "paper": paper if kind in LANDSCAPE_KINDS else "default",
     }
+
+
+def paper_fits(options):
+    return not (options["paper"] == "a4-landscape" and options["format"] in ("tablet", "sponsor")
+                and options["size"] == "large")
 
 
 def settings_form(query, options, text="", preset_id=None):
@@ -114,6 +125,8 @@ def settings_form(query, options, text="", preset_id=None):
         field("양식", select_box, "format", PRINTS.items(), options["format"])
         + field("위패·등표 크기", select_box, "size", SIZES, options["size"])
         + field("등표 방향", select_box, "layout", LAYOUTS, options["layout"])
+        + field("용지", select_box, "paper", PAPERS, options["paper"],
+                hint="A4 가로는 위패·복위별 위패·양면등표에 적용됩니다.")
         + field("천혼문 본문", textarea, "rite_text", text, rows=6, maxlength=RITE_TEXT_LIMIT, wide=True,
                 hint="천혼문에 사용할 본문을 입력해 주세요.")
         + field("새 설정 이름", input_box, "name", "", maxlength=100)
@@ -279,6 +292,8 @@ def preview(page):
     selection = filters(params)
     settings = print_options(params)
     kind, size, layout = (settings[key] for key in ("format", "size", "layout"))
+    landscape = settings["paper"] == "a4-landscape"
+    fits = paper_fits(settings)
     rite_text = ""
     if kind == "cheonhonmun":
         if page.fields is None:
@@ -288,32 +303,46 @@ def preview(page):
     if len(rows) > MAX_PRINT:
         raise svc.RuleError("한 번에 1,000명까지 인쇄할 수 있습니다. 검색 조건을 더 좁혀 주세요.")
     query = {key: value for key, value in selection.items() if value not in (None, "")}
-    base = query | settings
+    base = query | {key: value for key, value in settings.items() if key != "paper" or "paper" in params}
     preset_id = (svc.record_id(params["preset_id"], "저장한 인쇄 설정")
                  if params.get("preset_id") else None)
     choices = base | ({"preset_id": preset_id} if preset_id else {})
     options = []
-    if kind in ("tablet", "sponsor", "lantern"):
+    if kind in LANDSCAPE_KINDS:
         options.extend(link(label, url("/spirits/print", **(choices | {"size": option})), class_="button")
                        for option, label in SIZES)
     if kind == "lantern":
         options.extend(link(label, url("/spirits/print", **(choices | {"layout": option})), class_="button")
                        for option, label in LAYOUTS)
     cards = print_cards(rows, kind, size, layout, rite_text)
-    content = (f'<div class="screen-only"><p>{len(rows):,}명</p>{buttons(*options)}</div>'
-               + ('<div class="print-stack">' + "".join(cards) + "</div>" if cards
-                  else '<p class="empty">인쇄할 영가가 없습니다.</p>'))
+    control_class = "screen-only no-print" if landscape else "screen-only"
+    content = f'<div class="{control_class}"><p>{len(rows):,}명</p>{buttons(*options)}</div>'
+    if kind in LANDSCAPE_KINDS:
+        papers = buttons(*(link(label, url("/spirits/print", **(choices | {"paper": option})), class_="button",
+                                aria_current="true" if option == settings["paper"] else None)
+                           for option, label in PAPERS))
+        content += f'<div class="no-print">{papers}</div>'
+    stack_class = "print-stack"
+    if landscape:
+        stack_class += " memorial-paper-lantern" if kind == "lantern" else " memorial-paper-tablet"
+    if not fits:
+        content += f'<p class="alert no-print" role="status">{h(TABLET_PAPER_LIMIT)}</p>'
+        stack_class += " no-print"
+    content += (f'<div class="{stack_class}">' + "".join(cards) + "</div>" if cards
+                else '<p class="empty">인쇄할 영가가 없습니다.</p>')
     if kind == "cheonhonmun":
         controls = settings_form(query, settings, rite_text, preset_id)
         content += '<div class="no-print">' + panel("본문 수정", controls) + "</div>"
     back = f"{PRESETS}/{preset_id}" if preset_id else "/spirits"
-    return page.print_document(f"{PRINTS[kind]} 미리보기", content, url(back, **base), printable=bool(cards))
+    return page.print_document(f"{PRINTS[kind]} 미리보기", content, url(back, **base), printable=bool(cards) and fits)
 
 
 def presets(page):
     if page.fields is not None:
         name = svc.clean(page.fields.get("name"), "설정 이름", required=True, limit=100)
         settings = filters(page.fields) | print_options(page.fields)
+        if not paper_fits(settings):
+            raise svc.RuleError(TABLET_PAPER_LIMIT)
         if settings["event"] is not None:
             svc.get_event(page.conn, settings["event"])
         if settings["format"] == "cheonhonmun":
