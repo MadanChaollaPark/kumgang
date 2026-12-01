@@ -59,8 +59,10 @@ COUNT_NOTICES = {"modum-changed": "{count}세대의 모듬 소속을 변경했�
 MODUM_ACTIONS = {"add": "선택 축원을 모듬에 추가", "add-matching": "검색 결과 전체를 모듬에 추가",
                  "remove": "선택 축원의 모듬 소속 해제", "clear": "모듬 소속 전체 해제"}
 PRINT_KINDS = {"chukwon": "축원문", "spirit-chukwon": "영가축원문", "lamp": "등표",
-               "wipae": "위패", "labels": "봉투·라벨"}
-PRINT_SCOPES = (("all", "전체신도"), ("modum", "모듬"), ("event", "행사"), ("selected", "선택한 축원번호"))
+               "wipae": "위패", "labels": "봉투·라벨", "combined": "가족·영가 축원문",
+               "envelope": "봉투", "roster": "전체신도 명단", "dues-card": "회비수납카드"}
+PRINT_SCOPES = (("all", "전체신도"), ("search", "검색 결과"), ("modum", "모듬"), ("event", "행사"),
+                ("selected", "선택한 축원번호"))
 SMS_BANNER = "이 시제품은 문자를 실제로 보내지 않습니다. 보관함에만 기록합니다."
 BOOLEAN_ATTRIBUTES = {"checked", "selected", "required", "disabled", "autofocus", "readonly", "hidden", "multiple"}
 # Only structured, non-identifying values go into business before/after snapshots.
@@ -514,6 +516,13 @@ class Page:
         actions = link("축원입력", "/chukwon/new", class_="button primary")
         if self.user["role"] in auth.ROLE_POLICY[("member_export", "GET")]:
             actions += link("연락처 제외 Excel 내보내기", "/export/members.xlsx?contacts=0", class_="button secondary")
+        if results:
+            actions += link(
+                "검색 결과 인쇄", url("/print", scope="search", show="1", q=query, field=criterion,
+                                   member_kind=kind, partial="1" if partial else "",
+                                   flags_review="1" if review_only else ""),
+                class_="button secondary",
+            )
         if results and self.user["role"] in (auth.ADMIN, auth.CLERK):
             scope = {
                 "source": "search", "search": "1", "stage": "handoff",
@@ -667,6 +676,12 @@ class Page:
         body += panel("영가", table(("순서", "영가명", "본관", "성별", "복위", "복위와의 관계", "제사", "관리"),
                                   spirit_rows, "등록된 영가가 없습니다."), ident="spirits",
                       action=link("영가입력", f"{path}/spirit/new", class_="button secondary"))
+        body += panel("이 축원 인쇄", buttons(
+            link("영가축원문", url("/print/spirit-chukwon", household=household_id), class_="button secondary"),
+            link("등표", url("/print/lamp", household=household_id), class_="button secondary"),
+            link("인쇄 양식과 동참자 선택", url("/print", household=household_id, scope="selected", show="1"),
+                 class_="button secondary"),
+        ))
         body += form(f"{path}/delete", button("축원삭제", class_="danger"),
                      class_="footer-actions", data_confirm="축원과 가족·영가 자료를 삭제하시겠습니까?")
         actions = (
@@ -1065,26 +1080,41 @@ class Page:
         return self.redirect(f"/receipts/{receipt_id}/print", "receipt-voided")
 
     def print_hub(self):
-        if self.query.get("kind"):
+        from .domains import household_print
+
+        show = self.query.get("show") == "1"
+        if self.query.get("kind") and not show:
             kind = svc.choice(self.query["kind"], "인쇄 양식", PRINT_KINDS)
-            params = bulk_fields(self.query, "scope modum event numbers")
-            return self.redirect(f"/print/{kind}", **params)
+            return self.redirect(f"/print/{kind}", **household_print.scope_params(self.query))
         groups = [(row["id"], row["name"]) for row in svc.modum_groups(self.conn)]
         events = [(row["id"], f'{row["year"]} · {row["name"]}') for row in svc.events(self.conn)]
-        scope = self.query.get("scope", "all")
+        scope = household_print.source_scope(self.query)
+        selected_format = self.query.get("kind") or self.query.get("format", "chukwon")
         controls = (
             field("대상", select_box, "scope", PRINT_SCOPES, scope, autofocus=True, data_print_scope=True)
-            + field("양식", select_box, "kind", PRINT_KINDS.items(), self.query.get("format", "chukwon"))
+            + field("양식", select_box, "kind", PRINT_KINDS.items(), selected_format)
             + field("모듬", select_box, "modum", (("", "모듬 선택"), *groups), self.query.get("modum"),
                                      data_print_target="modum")
             + field("행사", select_box, "event", (("", "행사 선택"), *events), self.query.get("event"),
                                      data_print_target="event")
             + field("축원번호", input_box, "numbers", self.query.get("numbers"), placeholder="예: 000001, 000002",
                                         data_print_target="selected")
-            + buttons(button("미리보기", class_="primary"))
         )
+        params = household_print.scope_params(self.query)
+        controls += "".join(hidden(key, params[key]) for key in ("household", "household_ids", "ids") if key in params)
+        controls += household_print.filter_controls(self.query)
+        if params.get("household"):
+            household_id = svc.record_id(params["household"], "축원")
+            svc.get_household(self.conn, household_id)
+            controls += household_print.personal_controls(self.conn, household_id, self.query)
+        controls += buttons(button("대상 확인", name="show", value=1, class_="secondary"),
+                            button("미리보기", class_="primary"))
         body = panel("인쇄 대상과 양식", form("/print", controls, method="get", class_="form-grid"))
-        return self.content("전체신도 인쇄", body)
+        if show:
+            selected = self.attempt(lambda: household_print.select(self.conn, self.query))
+            if selected is not None:
+                body += household_print.matched_panel(selected)
+        return self.content("전체신도 인쇄", body, status=self.error_status())
 
     def print_document(self, title, body, back, *, status=200, printable=True):
         return self.content(title, body, back=back, status=status, print_view=True, actions=button(
@@ -1092,25 +1122,24 @@ class Page:
         ))
 
     def print_preview(self, kind):
-        event_id = None
-        household_id = self.query.get("household", "")
-        ids = self.query.get("household_ids", ()) or self.query.get("ids", "") or household_id
-        default_scope = "event" if self.query.get("event") else ("selected" if ids or self.query.get("numbers") else "all")
-        scope = self.query.get("scope", default_scope)
-        if scope == "event":
-            event_id = svc.record_id(self.query.get("event"), "행사")
-            svc.get_event(self.conn, event_id)
-        households = svc.print_households(
-            self.conn, scope, modum_id=self.query.get("modum", ""), event_id=event_id,
-            household_ids=ids, numbers=self.query.get("numbers", "")
-        )
+        from .domains import household_print
+
+        selection = household_print.select(self.conn, self.query)
+        households, event_id, scope = selection.households, selection.event_id, selection.scope
         if kind == "lamp":
             allowed = {row["id"] for row in households}
             registrations = [row for row in svc.active_registrations(self.conn, event_id)
                              if row["location_label"] and row["household_id"] in allowed]
             cards = []
-            for row in sorted(registrations, key=lambda item: (item["event_id"], item["slot_no"])):
-                names = ", ".join(person["name"] for person in svc.participants(self.conn, row["id"]))
+            order = {row["id"]: rank for rank, row in enumerate(households)}
+            use_requested_order = bool(self.query.get("sort")) or self.query.get("direction") == "desc"
+            for row in sorted(registrations, key=lambda item: (
+                order[item["household_id"]] if use_requested_order else 0, item["event_id"], item["slot_no"],
+            )):
+                people = [person for person in svc.participants(self.conn, row["id"]) if selection.includes(person)]
+                if selection.limited and not people:
+                    continue
+                names = ", ".join(person["name"] for person in people)
                 cards.append(
                     f'<article class="print-paper lamp-card"><p>{h(row["event_year"])}년 · {h(self.office["office_name"])}</p>'
                     f'<h2>{h(row["event_name"])}</h2><p class="lamp-location">{h(row["location_label"])}</p>'
@@ -1120,41 +1149,71 @@ class Page:
             cards = [
                 f'<article class="address-label"><strong>{h(row["head_name"])} 님</strong>'
                 f'<p>{h(address(row))}</p><p>{h(row["zipcode"])}</p></article>'
-                for row in households if row["road_addr"].strip() and not row["addr_unknown"] and not row["flags_review"]
+                for row in households if household_print.postal_address(row)
             ]
             cards = ['<section class="print-paper label-grid">' + "".join(cards[offset:offset + 24]) + "</section>"
                      for offset in range(0, len(cards), 24)]
+        elif kind == "envelope":
+            cards = household_print.envelope_cards(selection)
+        elif kind == "roster":
+            cards = household_print.roster_card(self.conn, selection)
+        elif kind == "dues-card":
+            cards = household_print.dues_cards(self.conn, selection)
         else:
-            cards = self.print_household_cards(kind, households, event_id)
+            cards = self.print_household_cards(kind, selection)
         body = '<div class="print-stack">' + "".join(cards) + "</div>" if cards else panel(
             "인쇄 대상", '<p class="empty">선택한 조건에 인쇄할 자료가 없습니다.</p>'
         )
-        if household_id and scope == "selected" and len(households) == 1 and ids == household_id:
-            back = f'/chukwon/{households[0]["id"]}'
+        if household_print.expanded_scope(self.query, selection):
+            params = household_print.scope_params(self.query)
+            params.update(scope=scope, format=kind, show="1")
+            back = url("/print", **params)
+        elif selection.household_id is not None and len(households) == 1 and scope == "selected":
+            back = f"/chukwon/{selection.household_id}"
         else:
             numbers = ", ".join(row["chukwon_no"] for row in households) if scope == "selected" else ""
             back = url("/print", scope=scope, format=kind, modum=self.query.get("modum"),
                        event=event_id, numbers=numbers)
         return self.print_document(f"{PRINT_KINDS[kind]} 미리보기", body, back, printable=bool(cards))
 
-    def print_household_cards(self, kind, households, event_id):
+    def print_household_cards(self, kind, selection):
+        from .domains import household_print
+
+        households, event_id = selection.households, selection.event_id
+        prayer = household_print.prayer_line(selection)
         spirit_ids = None
         if kind != "chukwon" and event_id is not None:
             spirit_ids = {person["spirit_id"] for row in svc.active_registrations(self.conn, event_id)
                           for person in svc.participants(self.conn, row["id"]) if person["spirit_id"] is not None}
         cards = []
         for row in households:
-            if kind == "chukwon":
-                people = svc.members(self.conn, row["id"])
-                names = "".join(f"<li>{h(print_name(person))}</li>" for person in people)
+            if kind in ("chukwon", "combined"):
+                people = [person for person in svc.members(self.conn, row["id"])
+                          if not selection.limited or person["id"] in selection.member_ids]
+                if kind == "chukwon" and selection.limited and not people:
+                    continue
+                family_list = "".join(f"<li>{h(print_name(person))}</li>" for person in people)
+                memorial_list = ""
+                if kind == "combined":
+                    spirits = [person for person in svc.spirits(self.conn, row["id"])
+                               if (spirit_ids is None or person["id"] in spirit_ids)
+                               and (not selection.limited or person["id"] in selection.spirit_ids)]
+                    if selection.limited and not people and not spirits:
+                        continue
+                    if spirits:
+                        names = "".join(f'<li>{h(person["name"])} · 복위 {h(person["bokwi_name"] or row["head_name"])}</li>'
+                                        for person in spirits)
+                        memorial_list = f"<h3>영가</h3><ul>{names}</ul>"
+                family = f"<h3>가족</h3><ul>{family_list}</ul>" if family_list else ""
                 cards.append(
-                    '<article class="print-paper chukwon-sheet"><h2>축원문</h2>'
+                    f'<article class="print-paper chukwon-sheet"><h2>{h(PRINT_KINDS[kind])}</h2>'
                     f'<p>축원번호 {h(row["chukwon_no"])}</p><p>주소 {h(address(row) or "주소불명")}</p>'
-                    f'<p>대주 {h(row["head_name"])}</p><h3>가족</h3><ul>{names}</ul></article>'
+                    f'<p>대주 {h(row["head_name"])}</p>{prayer}{family}{memorial_list}</article>'
                 )
                 continue
             spirits = [spirit for spirit in svc.spirits(self.conn, row["id"])
-                       if spirit_ids is None or spirit["id"] in spirit_ids]
+                       if (spirit_ids is None or spirit["id"] in spirit_ids)
+                       and (not selection.limited or spirit["id"] in selection.spirit_ids)]
             if kind == "wipae":
                 cards.extend(
                     f'<article class="print-paper tablet-card"><h2>故 {h(spirit["name"])} 영가</h2>'
@@ -1169,7 +1228,7 @@ class Page:
                 cards.append(
                     '<article class="print-paper chukwon-sheet"><h2>영가축원문</h2>'
                     f'<p>축원번호 {h(row["chukwon_no"])}</p>'
-                    f'<h3>영가</h3><ul>{names}</ul></article>'
+                    f'{prayer}<h3>영가</h3><ul>{names}</ul></article>'
                 )
         return cards
 
@@ -1544,7 +1603,35 @@ class Page:
                       action=expiry_action)
         actions = link("일정추가", url("/schedule/new", month=month, day=selected),
                        class_="button primary") if can_write else ""
+        actions += link("일정 인쇄", url("/schedule/print", month=month, day=selected), class_="button secondary")
         return self.content("일정관리", body, actions=actions)
+
+    def schedule_print(self):
+        month = self.query.get("month") or db.today().isoformat()[:7]
+        start, end = svc.period_bounds("월", svc.schedule_month(month))
+        day = svc.date_value(self.query.get("day"), "인쇄 날짜", optional=True)
+        if day:
+            if not start <= day <= end:
+                raise svc.RuleError("인쇄 날짜를 표시한 달 안에서 골라 주세요.")
+            start = end = day
+        ritual_only = self.query.get("ritual") == "1"
+        rows = [
+            (h(row["date"]), h(row["start_time"]), h(row["category"]), h(row["title"]), h(row["content"]))
+            for row in svc.schedules(self.conn, start, end)
+            if not ritual_only or row["category"] in ("예불", "법회", "49재") or row["memorial_plan_id"] is not None
+        ]
+        filters = buttons(link("전체 일정" if ritual_only else "의식 일정만",
+                               url("/schedule/print", month=month, day=day, ritual=0 if ritual_only else 1),
+                               class_="button"))
+        label = "의식 일정표" if ritual_only else "전체 일정표"
+        interval = start if day else f"{start} ~ {end}"
+        body = ('<div class="screen-only">' + filters + "</div>"
+                + '<div class="print-stack"><article class="print-paper chukwon-sheet">'
+                + f'<h2>{h(self.office["office_name"])} {label}</h2><p>{h(interval)}</p>'
+                + table(("날짜", "시간", "구분", "제목", "메모"), rows, "인쇄할 일정이 없습니다.")
+                + "</article></div>")
+        return self.print_document(label + " 미리보기", body, url("/schedule", month=month, day=day),
+                                   printable=bool(rows))
 
     def schedule_editor(self, schedule_id=None):
         today = db.today()
@@ -1725,6 +1812,121 @@ class Page:
         return self.content(label, panel("행사 기본 정보", content), back=back,
                             actions=actions, status=self.error_status())
 
+    def intake_fields(self):
+        fields = self.fields
+        member_ids = [svc.record_id(value, "가족") for value in fields.get("member_ids", ())]
+        spirit_ids = [svc.record_id(value, "영가") for value in fields.get("spirit_ids", ())]
+        if fields.get("person"):
+            group, _, value = fields["person"].partition(":")
+            person_id = svc.record_id(value, "동참자")
+            svc.choice(group, "동참자", ("가족", "영가"))
+            (member_ids if group == "가족" else spirit_ids).append(person_id)
+        return {
+            "member_ids": member_ids, "spirit_ids": spirit_ids,
+            **bulk_fields(fields, "applicant slot_id pledged initial_amount created_on paid_on memo"),
+            "method": fields.get("method", "현금"), "worker": fields.get("worker") or "종무실",
+        }
+
+    def intake_review_details(self, household, event, fields):
+        registration_keys = "member_ids spirit_ids applicant slot_id pledged initial_amount created_on".split()
+        draft = svc.registration_inputs(self.conn, event, household, **{key: fields[key] for key in registration_keys})
+        family, departed = draft.pop("family"), draft.pop("departed")
+        fields.update(draft)
+        fields["member_ids"] = [person["id"] for person in family]
+        fields["spirit_ids"] = [person["id"] for person in departed]
+        people = [("가족", row["id"], row["name"], None, "") for row in family]
+        for row in departed:
+            sponsor_id = row["bokwi_member_id"]
+            sponsor = svc.get_member(self.conn, household["id"], sponsor_id)["name"] if sponsor_id else "미지정"
+            people.append(("영가", row["id"], row["name"], sponsor_id, sponsor))
+        slot = ""
+        if fields["slot_id"]:
+            slot = self.conn.execute("SELECT location_label FROM lamp_slot WHERE id = ?", (fields["slot_id"],)).fetchone()[0]
+
+        payment_account = None
+        if fields["initial_amount"]:
+            fields["paid_on"] = svc.date_value(fields["paid_on"] or fields["created_on"], "입금일")
+            fields["memo"] = svc.clean(fields["memo"], "입금 내역", limit=2000)
+            account_id = svc.account_for_payment(self.conn, event["category"])
+            svc.ledger_values(self.conn, {
+                "tx_date": fields["paid_on"], "direction": "수입", "account_id": account_id,
+                "amount": fields["initial_amount"], "memo": fields["memo"] or f'{event["name"]} 회비',
+                "payer_name": fields["applicant"], "household_id": household["id"],
+                "worker": fields["worker"], "method": fields["method"],
+            })
+            account = self.conn.execute("SELECT name FROM account WHERE id = ?", (account_id,)).fetchone()
+            payment_account = (account_id, account["name"])
+        return people, slot, payment_account
+
+    def render_intake_review(self, household, event, fields, people, slot, payment_account, nonce, token):
+        controls = (hidden("household", household["id"]) + hidden("event", event["id"])
+                    + hidden("intake_nonce", nonce) + hidden("intake_review", token))
+        controls += "".join(hidden(key, value) for key, value in fields.items() if key not in ("member_ids", "spirit_ids"))
+        if event["intake_type"] == "등접수":
+            controls += hidden("person", f"{people[0][0]}:{people[0][1]}")
+        else:
+            controls += "".join(hidden(key, value) for key in ("member_ids", "spirit_ids") for value in fields[key])
+        controls += buttons(button("검토한 접수 확정", name="intake_stage", value="confirm", class_="primary"),
+                            button("입력 수정", name="intake_stage", value="edit", class_="secondary"))
+        facts = [("축원", h(household_label(household))), ("행사", h(event["name"])),
+                 ("행사 기간", h(f'{event["start_on"]} ~ {event["end_on"]}')),
+                 ("신청자", h(fields["applicant"])), ("접수일", h(fields["created_on"])),
+                 ("동참금", money(fields["pledged"])), ("입금액", money(fields["initial_amount"])),
+                 ("미납금", money(fields["pledged"] - fields["initial_amount"]))]
+        if slot:
+            facts.append(("등 위치", h(slot)))
+        if payment_account:
+            facts.extend([("입금일", h(fields["paid_on"])), ("입금 구분", h(fields["method"])),
+                          ("원장 계정", h(payment_account[1])), ("작업자", h(fields["worker"])),
+                          ("입금 내역", h(fields["memo"] or f'{event["name"]} 회비'))])
+        people_rows = [(h(kind), h(name), h(sponsor or "—")) for kind, _, name, _, sponsor in people]
+        body = panel("접수와 입금", metrics(facts)) + panel("동참 대상", table(("구분", "동참자", "복위"), people_rows))
+        return self.content("동참·입금 검토", body + form("/intake", controls, class_="footer-actions"))
+
+    def submit_intake(self, household, event):
+        if not household or not event:
+            raise svc.RuleError("축원과 행사를 먼저 선택해 주세요.")
+        # Browser forms send a stage. Existing callers submit explicit participants directly.
+        stage = svc.choice(self.fields.get("intake_stage", ""), "접수 작업", ("", "review", "confirm", "edit"))
+        if stage == "edit":
+            return None
+        fields = self.intake_fields()
+        event_id, household_id = event["id"], household["id"]
+        related = {"household": household_id, "event": event_id}
+        if stage:
+            nonce = secrets.token_hex(16) if stage == "review" else self.fields.get("intake_nonce", "")
+            if not re.fullmatch(r"[0-9a-f]{32}", nonce):
+                raise svc.RuleError("동참·입금 내역을 다시 검토해 주세요.")
+            if stage == "confirm" and self.conn.execute("""
+                SELECT 1 FROM audit_log WHERE actor_id = ? AND action = 'intake'
+                AND json_extract(CASE WHEN json_valid(detail_json) THEN detail_json ELSE '{}' END,
+                                 '$.related.intake_nonce') = ? LIMIT 1
+            """, (self.user["id"], nonce)).fetchone():
+                raise svc.RuleError("이 검토에서 접수를 이미 저장했습니다.")
+            people, slot, account = self.intake_review_details(household, event, fields)
+            event_values = [event[key] for key in ("id", "name", "start_on", "end_on", "intake_type", "category", "amount", "fee_type")]
+            token = db.signed_review(self.conn, "intake.confirm", [
+                self.user["id"], nonce, household_label(household), event_values, people, slot, account, fields,
+            ])
+            if stage == "review":
+                return self.render_intake_review(household, event, fields, people, slot, account, nonce, token)
+            supplied = self.fields.get("intake_review", "")
+            if not re.fullmatch(r"[0-9a-f]{64}", supplied) or not hmac.compare_digest(supplied, token):
+                raise svc.RuleError("동참 대상이나 접수 정보가 바뀌었습니다. 다시 검토해 주세요.")
+            related["intake_nonce"] = nonce
+
+        registration_id = svc.create_registration(self.conn, event_id, household_id, **fields)
+        people = svc.participants(self.conn, registration_id)
+        payments = svc.payments(self.conn, registration_id)
+        self.record_write("registration", registration_id, "applicant", "pledged", "reg_no", "slot_id",
+                          "participants", "payment", related={**related,
+                              "member": [row["member_id"] for row in people if row["member_id"] is not None],
+                              "spirit": [row["spirit_id"] for row in people if row["spirit_id"] is not None],
+                              "payment": [row["id"] for row in payments],
+                              "ledger": [row["ledger_id"] for row in payments],
+                          })
+        return self.redirect(f"/intake/{registration_id}", "registered")
+
     def intake(self):
         data = self.query if self.fields is None else self.fields
         household_id = svc.record_id(data["household"], "축원") if data.get("household") else None
@@ -1732,40 +1934,9 @@ class Page:
         household = svc.get_household(self.conn, household_id) if household_id else None
         event = svc.get_event(self.conn, event_id) if event_id else None
         if self.fields is not None:
-            def register():
-                if not household or not event:
-                    raise svc.RuleError("축원과 행사를 먼저 선택해 주세요.")
-                member_ids = [svc.record_id(value, "가족") for value in self.fields.get("member_ids", [])]
-                spirit_ids = [svc.record_id(value, "영가") for value in self.fields.get("spirit_ids", [])]
-                if self.fields.get("person"):
-                    group, _, value = self.fields["person"].partition(":")
-                    person_id = svc.record_id(value, "동참자")
-                    svc.choice(group, "동참자", ("가족", "영가"))
-                    if group == "가족":
-                        member_ids.append(person_id)
-                    else:
-                        spirit_ids.append(person_id)
-                return svc.create_registration(
-                    self.conn, event_id, household_id, member_ids=member_ids, spirit_ids=spirit_ids,
-                    applicant=self.fields.get("applicant"), slot_id=self.fields.get("slot_id"),
-                    pledged=self.fields.get("pledged"), initial_amount=self.fields.get("initial_amount", 0),
-                    method=self.fields.get("method", "현금"), memo=self.fields.get("memo", ""),
-                    worker=self.fields.get("worker") or "종무실",
-                )
-
-            registration_id = self.attempt(register)
-            if registration_id is not None:
-                people = svc.participants(self.conn, registration_id)
-                payments = svc.payments(self.conn, registration_id)
-                self.record_write("registration", registration_id, "applicant", "pledged", "reg_no", "slot_id",
-                                  "participants", "payment", related={
-                                      "household": household_id, "event": event_id,
-                                      "member": [row["member_id"] for row in people if row["member_id"] is not None],
-                                      "spirit": [row["spirit_id"] for row in people if row["spirit_id"] is not None],
-                                      "payment": [row["id"] for row in payments],
-                                      "ledger": [row["ledger_id"] for row in payments],
-                                  })
-                return self.redirect(f"/intake/{registration_id}", "registered")
+            submitted = self.attempt(lambda: self.submit_intake(household, event))
+            if submitted is not None:
+                return submitted
         query = data.get("q", "")
         term = field("성명", input_box, "q", query, autofocus=not household, data_search=True,
                                      maxlength=200, placeholder="가족 또는 대주 이름")
@@ -1818,7 +1989,7 @@ class Page:
         lamp = event["intake_type"] == "등접수"
         groups = (("가족", "member_ids", svc.members(self.conn, household_id)),
                   ("영가", "spirit_ids", svc.spirits(self.conn, household_id)))
-        controls = hidden("household", household_id) + hidden("event", event["id"])
+        controls = hidden("household", household_id) + hidden("event", event["id"]) + hidden("intake_stage", "review")
         controls += '<div class="participant-grid wide">'
         first = True
         for label, parameter, people in groups:
@@ -1833,6 +2004,8 @@ class Page:
                                              checked=values.get("person") == value, **opts)
                 else:
                     controls += check(parameter, person["name"], person_id in values.get(parameter, []), person_id, **opts)
+                if label == "영가":
+                    controls += f'<small class="hint">복위 {h(person["bokwi_name"] or "미지정")}</small>'
             if not people:
                 controls += '<p class="empty">등록된 대상이 없습니다.</p>'
             controls += "</fieldset>"
@@ -1843,16 +2016,19 @@ class Page:
         controls += (
             field("신청자", input_box, "applicant", values.get("applicant", household["head_name"]),
                                       required=True, maxlength=60)
+            + field("접수일", input_box, "created_on", values.get("created_on", db.today().isoformat()), type="date", required=True)
             + field("동참금 (원)", input_box, "pledged", values.get("pledged", event["amount"]), type="number",
                                            min=0, max=svc.MAX_MONEY, required=True)
             + field("입금액 (원)", input_box, "initial_amount", values.get("initial_amount", 0), type="number",
                                            min=0, max=svc.MAX_MONEY)
+            + field("입금일", input_box, "paid_on", values.get("paid_on"), type="date", hint="입금액이 있을 때 비워 두면 접수일을 적용합니다.")
             + field("입금 구분", select_box, "method", svc.METHODS, values.get("method", "현금"))
             + field("작업자", input_box, "worker", values.get("worker", "종무실"), maxlength=60)
             + field("입금 내역", input_box, "memo", values.get("memo"), maxlength=2000)
-            + buttons(button("접수 저장", class_="primary"))
+            + buttons(button("동참·입금 검토", class_="primary"))
         )
-        return form("/intake", controls, class_="form-grid")
+        period = metrics([("행사 기간", h(f'{event["start_on"]} ~ {event["end_on"]}'))])
+        return period + form("/intake", controls, class_="form-grid")
 
     def registration(self, registration_id, action=None):
         record = svc.get_registration(self.conn, registration_id)
@@ -2231,8 +2407,9 @@ class Page:
                 raise svc.RuleError("등 접수 대장 행에서는 원본 내용을 조회할 수 있습니다.")
             heading = h(source["source_name"]) + " · " + h(row["source_sheet"]) + f' · {row["source_line"]}행'
             values = [(h(cell["column"]), h(cell["label"]), h(cell["value"])) for cell in row["source_cells"]]
+            actions = link("축원 초안", path + "/household", class_="button primary") if row["applicant"].strip() else ""
             return self.content("등 접수 대장 행", f"<p>{heading}</p>" + table(("열", "구분", "원본 값"), values),
-                                back=back)
+                                actions=actions, back=back)
         if self.fields is not None:
             stage = svc.choice(self.fields.get("stage"), "연결 단계", ("confirm", "remove"))
             if stage == "remove":
@@ -2287,6 +2464,64 @@ class Page:
                                     + buttons(button("연결 확정", class_="primary")))
                 body += panel("연결할 기록 확인", comparison + confirmation)
         return self.content("위패 대장 행", body, back=back)
+
+    def archive_household(self, digest, row_value):
+        row_number = svc.record_id(row_value, "원본 행")
+        source = memorial_archive.source_row(self.conn, digest, row_number)
+        row = source["row"]
+        if "source_cells" not in row or not row["applicant"].strip():
+            raise svc.RuleError("원본에 신도명이 있는 등 접수 행을 선택해 주세요.")
+        back = f"/admin/temple-archive/{digest}/{row_number}"
+        path = back + "/household"
+        recorded = self.conn.execute("""
+            SELECT 1 FROM audit_log WHERE action = 'archive_household'
+            AND json_extract(CASE WHEN json_valid(detail_json) THEN detail_json ELSE '{}' END,
+                             '$.related.digest') = ?
+            AND json_extract(CASE WHEN json_valid(detail_json) THEN detail_json ELSE '{}' END,
+                             '$.related.row') = ? LIMIT 1
+        """, (digest, row_number)).fetchone()
+        if recorded:
+            raise svc.RuleError("이 대장 행에서 새 축원을 이미 저장했습니다.")
+        review = db.signed_review(self.conn, "archive_household", [self.user["id"], digest, row_number])
+        values = self.fields or {"head_name": row["applicant"], "head_dharma_name": row["dharma_name"]}
+        if self.fields is not None:
+            supplied = self.fields.get("archive_review", "")
+            if not hmac.compare_digest(review.encode("ascii"), supplied.encode("utf-8")):
+                raise svc.RuleError("원본 행과 새 축원 초안을 다시 확인해 주세요.")
+
+            def save():
+                with db.atomic(self.conn):
+                    fields = self.household_changes()
+                    fields["kind"] = self.fields.get("kind", "신도")
+                    household_id = svc.create_household(self.conn, self.fields.get("head_name"),
+                                                        **fields)
+                    saved = svc.get_household(self.conn, household_id)
+                    svc.save_member(self.conn, household_id, saved["head_member_id"],
+                                    dharma_name=self.fields.get("head_dharma_name"))
+                    return saved
+
+            saved = self.attempt(save)
+            if saved is not None:
+                self.record_update("household", saved["id"], {}, saved,
+                                   related={"digest": digest, "row": row_number,
+                                            "member": saved["head_member_id"]})
+                return self.redirect(f'/chukwon/{saved["id"]}', "household-saved")
+        heading = f'{h(source["source_name"])} · {h(row["source_sheet"])} · {row["source_line"]}행'
+        candidates = [
+            link(household_label(match), f'/chukwon/{match["id"]}')
+            for match in svc.search_households(self.conn, query=row["applicant"][:60])
+            if match["head_name"] == row["applicant"].strip()
+        ]
+        intro = panel("원본 기록", f'<p>{heading}</p><p>신도명 {h(row["applicant"])} · 불명 {h(row["dharma_name"])}</p>')
+        if candidates:
+            intro += panel("동일한 이름의 기존 축원", buttons(*candidates))
+        review_fields = (
+            hidden("archive_review", review)
+            + field("대주 법명(불명)", input_box, "head_dharma_name", values.get("head_dharma_name"), maxlength=60)
+        )
+        editor = self.household_form(values, path, new=True, review_fields=review_fields, save_label="축원 초안 저장")
+        return self.content("등 접수 대장 축원 초안", intro + panel("새 축원", editor), back=back,
+                            status=self.error_status())
 
     def admin_import(self):
         exports = buttons(link("신도 CSV 내보내기", "/export/members.csv", class_="button secondary"),
@@ -2400,8 +2635,18 @@ class Page:
         )
         records = svc.ledger_rows(self.conn, start, end, direction=direction, status=status,
                                   account_id=account_id, worker=worker)
-        back = url("/ledger/report", period=period, date=start_field, end=end_field, direction=direction,
-                   status=status, account_id=account_id, worker=worker)
+        page_size = 100
+        last_page = max(1, (len(records) + page_size - 1) // page_size)
+        requested = svc.number(self.query.get("page", "1"), "페이지", 1, 100_000)
+        page_number = min(requested, last_page)
+        offset = (page_number - 1) * page_size
+        report_scope = {"period": period, "date": start_field, "end": end_field, "direction": direction,
+                        "status": status, "account_id": account_id, "worker": worker}
+        back = url("/ledger/report", **report_scope, page=page_number if page_number > 1 else None)
+        nearby = []
+        for label, number in (("이전 페이지", page_number - 1), ("다음 페이지", page_number + 1)):
+            if 1 <= number <= last_page:
+                nearby.append(link(label, url("/ledger/report", **report_scope, page=number), class_="button"))
         body = panel("조회 조건", form("/ledger/report", controls, method="get", class_="form-grid report-filters"))
         legend = str(start) if start == end else f"{start} ~ {end}"
         actions = ""
@@ -2413,7 +2658,9 @@ class Page:
             days = (date.fromisoformat(end) - date.fromisoformat(start)).days
             closing = url("/ledger/closing", **{"from": start if days <= 365 else end, "to": end})
             actions += buttons(link("여러 날 결산 검토", closing, class_="button secondary"))
-        body += panel(legend, actions + ledger_metrics(svc.totals(records)) + ledger_table(records, back))
+        summary = f'<p>전체 {len(records):,}건 · {page_number}/{last_page} 페이지</p>'
+        listing = ledger_table(records[offset:offset + page_size], back)
+        body += panel(legend, actions + ledger_metrics(svc.totals(records)) + summary + listing + buttons(*nearby))
         return self.content("수입지출현황", body, back="/ledger")
 
 
@@ -2548,6 +2795,7 @@ ROUTES = (
     (r"/admin/temple-archive/import", "memorial_archive_import", "GET POST"),
     (r"/admin/temple-archive/([0-9a-f]{64})", "memorial_archive_detail", "GET"),
     (r"/admin/temple-archive/([0-9a-f]{64})/([0-9]{1,18})", "memorial_archive_row", "GET POST"),
+    (r"/admin/temple-archive/([0-9a-f]{64})/([0-9]{1,18})/household", "archive_household", "GET POST"),
     (r"/export/members\.(csv|xlsx)", "member_export", "GET"),
     (r"/export/ledger\.(csv|xlsx)", "ledger_export", "GET"),
     (r"/", "home", "GET"),
@@ -2581,7 +2829,7 @@ ROUTES = (
     (r"/receipts/([0-9]{1,18})/print", "receipt_preview", "GET"),
     (r"/receipts/([0-9]{1,18})/void", "receipt_void", "POST"),
     (r"/print", "print_hub", "GET"),
-    (r"/print/(chukwon|spirit-chukwon|lamp|wipae|labels)", "print_preview", "GET"),
+    (r"/print/(chukwon|spirit-chukwon|lamp|wipae|labels|combined|envelope|roster|dues-card)", "print_preview", "GET"),
     (r"/birthdays", "birthdays", "GET"),
     (r"/birthdays/letter", "birthday_letters", "GET"),
     (r"/modum", "modum", "GET POST"),
@@ -2590,6 +2838,7 @@ ROUTES = (
     (r"/modum/([0-9]{1,18})/export\.xlsx", "modum_export", "GET"),
     (r"/sms", "sms", "GET POST"),
     (r"/schedule", "schedule", "GET"),
+    (r"/schedule/print", "schedule_print", "GET"),
     (r"/schedule/new", "schedule_editor", "GET POST"),
     (r"/schedule/([0-9]{1,18})", "schedule_editor", "GET POST"),
     (r"/schedule/([0-9]{1,18})/delete", "schedule_delete", "POST"),

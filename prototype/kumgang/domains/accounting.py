@@ -15,6 +15,8 @@ REPORTS = {"계표": ROOT + "/schedule", "결의서": ROOT + "/resolution",
            "총계정원장": ROOT + "/general-ledger"}
 SIGNERS = ROOT + "/signers"
 ACCOUNTS = ROOT + "/accounts"
+BUDGET = ROOT + "/budget"
+CASH_FLOW = ROOT + "/cash-flow"
 SIGNER_ROLES = (("proposer", "발의자"), ("organizer", "정리자"), ("author", "작성자"))
 PERIOD_WIDTHS = {"일": 10, "월": 7, "년": 4}
 PERIOD_PATTERNS = {"일": r"[0-9]{4}-[0-9]{2}-[0-9]{2}", "월": r"[0-9]{4}-[0-9]{2}", "년": r"[0-9]{4}"}
@@ -125,6 +127,8 @@ def index(page):
         close_link(period, "일일 결산" if period.kind == "일" else "기간 결산")
         + link("결재란 설정", SIGNERS, class_="button secondary")
         + link("계정과목관리", ACCOUNTS, class_="button secondary")
+        + link("연간 예산", url(BUDGET, year=period.key[:4]), class_="button secondary")
+        + link("월별 자금 흐름", url(CASH_FLOW, year=period.key[:4]), class_="button secondary")
     ))
 
 

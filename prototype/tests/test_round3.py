@@ -100,8 +100,9 @@ class RoundThreeHTTP(WebFixture):
                                           **{"choice-jesa_leap_month-1": "제사 윤달"}),
             "/intake": dict(q="성명", event="행사"),
             f'/intake?household=1&event={event["id"]}': dict(
-                q="성명", event="행사", applicant="신청자", pledged="동참금 (원)", initial_amount="입금액 (원)",
-                method="입금 구분", worker="작업자", memo="입금 내역", **people, **slots,
+                q="성명", event="행사", applicant="신청자", created_on="접수일", pledged="동참금 (원)",
+                initial_amount="입금액 (원)", paid_on="입금일", method="입금 구분", worker="작업자",
+                memo="입금 내역", **people, **slots,
                 **{"choice-free_only-1": "빈번호보기"}),
             f'/intake/{registration["id"]}/pay': dict(
                 amount="금액 (원)", paid_on="입금일", method="구분", worker="작업자", memo="내역"),
@@ -113,8 +114,14 @@ class RoundThreeHTTP(WebFixture):
             "/receipts/new?household=1&year=2026": dict(
                 household="축원", year="기부 연도", donor_name="기부자 성명", donor_addr="기부자 주소",
                 donor_birth="기부자 식별번호 (뒷자리 가림)",
+                selection_mode="기부내용 표시 방식",
                 **{f'choice-ledger_ids-{donation["id"]}': f'{day} 시주금 선택'}),
-            "/print": dict(scope="대상", kind="양식", modum="모듬", event="행사", numbers="축원번호"),
+            "/print": dict(
+                scope="대상", kind="양식", modum="모듬", event="행사", numbers="축원번호",
+                q="검색어", field="검색 기준", member_kind="신도 구분", address_status="주소 조건",
+                number_first="시작 축원번호", number_last="끝 축원번호", sort="정렬 기준",
+                direction="정렬 순서", prayer_text="축원 문구",
+                **{"choice-partial-1": "검색어 포함으로 찾기", "choice-flags_review-1": "검토 필요"}),
         }
         for path, expected in fixtures.items():
             with self.subTest(path=path):

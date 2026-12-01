@@ -86,6 +86,10 @@ ROUTES = (
     # K24 · 계정과목 이름 정정
     _r(r"/accounting/accounts", "accounting", "accounts", GET=ALL),
     _r(rf"/accounting/accounts/{ID}", "accounting", "account", GET=ALL, POST=ONLY_ADMIN),
+    _r(r"/accounting/budget", "budget", "index", GET=ALL),
+    _r(rf"/accounting/budget/{ID}", "budget", "edit", GET=ONLY_ADMIN, POST=ONLY_ADMIN),
+    _r(rf"/accounting/budget/{ID}/remove", "budget", "remove", POST=ONLY_ADMIN),
+    _r(r"/accounting/cash-flow", "budget", "cash_flow", GET=ALL),
     # K25 · lane k25-messaging · messaging.py
     _r(r"/messages", "messaging", "compose", GET=STAFF, POST=STAFF),
     _r(r"/messages/templates", "messaging", "templates", GET=STAFF, POST=STAFF),
@@ -145,6 +149,8 @@ NOTICES = {
     "period-reopened": "기간 결산을 다시 열었습니다.",
     "signers-saved": "결재란 설정을 저장했습니다.",
     "account-renamed": "계정과목 이름을 바꿨습니다.",
+    "budget-saved": "연간 예산을 저장했습니다.",
+    "budget-removed": "연간 예산 항목을 제외했습니다.",
     "message-archived": "문자 보관함에 기록했습니다. 실제로 보내지 않았습니다.",
     "birthday-preset-saved": "반복 인사 조건을 저장했습니다.",
     "template-saved": "문구를 저장했습니다.",

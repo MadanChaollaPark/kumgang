@@ -19,6 +19,10 @@ def unpack(candidate, destination):
     with ZipFile(candidate) as archive:
         manifest_data = archive.read(MANIFEST)
         manifest = json.loads(manifest_data)
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("files"), list) or not isinstance(
+            manifest.get("sha256"), dict
+        ):
+            raise ValueError("배포 목록과 압축을 푼 파일 목록이 일치하지 않습니다.")
         hashes = manifest["sha256"]
         names = archive.namelist()
         files = set(names) - {MANIFEST}
@@ -28,7 +32,9 @@ def unpack(candidate, destination):
         for name in sorted(files):
             path = PurePosixPath(name)
             if (path.is_absolute() or not path.parts or ".." in path.parts
-                    or "\\" in name or PureWindowsPath(name).drive or path.as_posix() != name):
+                    or any(character in name for character in "\\:")
+                    or any(PureWindowsPath(part).is_reserved() for part in path.parts)
+                    or path.as_posix() != name):
                 raise ValueError(f"배포 경로를 확인해 주세요. {name}")
             target = destination.joinpath(*path.parts)
             contents = archive.read(name)

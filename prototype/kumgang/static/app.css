@@ -237,6 +237,7 @@ td .button { white-space: nowrap; }
 .calendar-date.selected > a { background: #e3eee6; color: #204731; }
 .calendar-date small { display: block; }
 .receipt-sheet { position: relative; }
+.accounting-report .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .print-details { margin-top: 15px; border-top: 1px solid #c2cbbf; }
 .print-details > div { display: grid; grid-template-columns: minmax(100px, 35%) minmax(0, 1fr); border-bottom: 1px solid #c2cbbf; }
 .print-details dt, .print-details dd { margin: 0; padding: 5px 8px; }
@@ -264,6 +265,12 @@ td .button { white-space: nowrap; }
 
 @page { size: A4; margin: 12mm; }
 @page event-roster { size: A4 landscape; margin: 12mm; }
+@page household-envelope { size: 220mm 110mm; margin: 12mm; }
+
+.envelope-sheet { min-height: 52mm; display: grid; align-content: center; padding-inline: 12mm; }
+.envelope-sheet h2 { font-size: 1rem; }
+.envelope-sheet p { margin-block: 3px; }
+.prayer-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 @media print {
   body.print-preview { background: white; font-size: 11pt; }
@@ -272,9 +279,11 @@ td .button { white-space: nowrap; }
   .print-preview main { max-width: none; margin: 0; padding: 0; }
   .print-preview .table-wrap { overflow: visible; }
   .event-roster-wide { page: event-roster; }
+  .envelope-sheet { page: household-envelope; }
   .event-roster-print :is(th, td) { padding: 1.3mm 1.5mm; font-size: 9pt; overflow-wrap: anywhere; }
   .print-preview .print-paper { margin: 0 auto; }
   .print-preview .print-stack > article, .print-preview .label-grid { break-after: page; break-inside: avoid; }
+  .print-preview .print-stack > :is(.roster-sheet, .dues-card) { break-inside: auto; }
   .print-preview .print-stack > :last-child { break-after: auto; }
   .print-preview :is(.receipt-total, .receipt-sign, tr) { break-inside: avoid; }
 }

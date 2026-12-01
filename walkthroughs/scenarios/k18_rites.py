@@ -85,7 +85,8 @@ def living_rites_journey(page, expect, screenshots, ctx):
     label("행사").select_option(label="2026 · 일반행사 · 정기 관음기도")
     role("button", "행사 선택").click()
     role("checkbox", patron).check()
-    role("button", "접수 저장").click()
+    role("button", "동참·입금 검토").click()
+    role("button", "검토한 접수 확정").click()
     expect(page.get_by_role("status")).to_have_text("행사 접수를 저장했습니다.")
     registration_id = urlsplit(page.url).path.rsplit("/", 1)[1]
 

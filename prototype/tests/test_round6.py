@@ -25,13 +25,22 @@ def make_v4_db(path):
     password = secrets.token_urlsafe(16)
     schema = Path(__file__).with_name("fixtures") / "schema_v4.sql"
     with closing(db.connect(path)) as conn:
-        conn.executescript(schema.read_text())
+        conn.executescript(schema.read_text(encoding="utf-8"))
         conn.execute("INSERT INTO app_meta VALUES ('demo_seed', '1')")
         admin_id = auth.create_user(conn, "admin", "가상 관리자", auth.ADMIN, password)
-        first = svc.create_household(conn, "가상하나")
-        svc.create_household(conn, "가상두리")
+        households = []
+        for serial, name in enumerate(("가상하나", "가상두리"), 1):
+            household_id = conn.execute("""
+                INSERT INTO household (chukwon_no, kind, created_on) VALUES (?, '신도', ?)
+            """, (f"{serial:06d}", db.today().isoformat())).lastrowid
+            head = conn.execute("""
+                INSERT INTO member (household_id, name, relation, calendar, ord)
+                VALUES (?, ?, '본인', '양', 1)
+            """, (household_id, name)).lastrowid
+            conn.execute("UPDATE household SET head_member_id = ? WHERE id = ?", (head, household_id))
+            households.append(household_id)
         conn.execute("INSERT INTO member (household_id, name, relation, calendar, ord) "
-                     "VALUES (?, '가상가족', '외손녀', '양', 2)", (first,))
+                     "VALUES (?, '가상가족', '외손녀', '양', 2)", (households[0],))
         auth.audit(conn, auth.get_user(conn, admin_id), "fixture.created", "database", None, {})
     return password
 

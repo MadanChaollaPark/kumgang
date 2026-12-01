@@ -34,7 +34,7 @@ BUSINESS_GET = (
     "member_editor", "spirit_editor", "events", "event_editor", "intake", "registration",
     "ledger", "ledger_editor", "ledger_close", "ledger_report", "receipts", "receipt_new",
     "receipt_preview", "print_hub", "print_preview", "birthdays", "birthday_letters",
-    "modum", "sms", "schedule", "schedule_editor",
+    "modum", "sms", "schedule", "schedule_editor", "schedule_print",
 )
 CLERK_POST = (
     "household_new", "household", "confirm_household_flags", "member_editor", "spirit_editor",
@@ -42,7 +42,8 @@ CLERK_POST = (
     "schedule_editor", "schedule_delete",
 )
 ADMIN_POST = ("remove_household", "member_action", "remove_spirit", "ledger_action",
-              "ledger_close", "receipt_void", "event_editor", "modum_settings", "admin_office")
+              "ledger_close", "receipt_void", "event_editor", "modum_settings", "admin_office",
+              "archive_household")
 ROLE_POLICY = {
     **{(name, "GET"): ROLES for name in BUSINESS_GET},
     **{(name, "POST"): (ADMIN, CLERK) for name in CLERK_POST},
@@ -55,6 +56,7 @@ ROLE_POLICY = {
     ("memorial_archives", "GET"): (ADMIN,), ("memorial_archive_detail", "GET"): (ADMIN,),
     ("memorial_archive_import", "GET"): (ADMIN,), ("memorial_archive_import", "POST"): (ADMIN,),
     ("memorial_archive_row", "GET"): (ADMIN,), ("memorial_archive_row", "POST"): (ADMIN,),
+    ("archive_household", "GET"): (ADMIN,),
     ("member_export", "GET"): (ADMIN, CLERK), ("ledger_export", "GET"): (ADMIN, CLERK),
     ("modum_settings", "GET"): (ADMIN,), ("modum_export", "GET"): (ADMIN, CLERK),
     ("receipt_statement", "GET"): (ADMIN, CLERK),

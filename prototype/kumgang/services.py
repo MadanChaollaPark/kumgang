@@ -408,46 +408,41 @@ def search_households(conn, query="", field="성명", partial=False, kind="", *,
     choice(field, "검색 기준", SEARCH_FIELDS)
     choice(kind, "검색 대상", ("", *HOUSEHOLD_KINDS))
     query = clean(query, "검색어")
-    if field == "전화" and query:
-        query = digits(query)
-        if not query:
-            return []
-    rows = conn.execute("""
+    condition = ""
+    if query:
+        if field == "전화":
+            query = digits(query)
+            if not query:
+                return []
+            conn.create_function("kg_digits", 1, digits, deterministic=True)
+        elif field == "주소":
+            conn.create_function("kg_strip", 1, str.strip, deterministic=True)
+        operator = "> 0" if partial else "= 1"
+
+        def match(column):
+            return f"INSTR({column}, :query) {operator}"
+
+        def related(table, column):
+            return f"EXISTS (SELECT 1 FROM {table} x WHERE x.household_id = h.id AND {match(column)})"
+
+        conditions = {
+            "성명": related("member", "x.name"),
+            "영가명": related("spirit", "x.name"),
+            "가족 비고": related("member", "x.family_note"),
+            "전화": " OR ".join((match("kg_digits(h.phone)"), match("kg_digits(h.mobile)"),
+                                 related("member", "kg_digits(x.mobile)"))),
+            "주소": match("kg_strip(h.road_addr || ' ' || h.addr_detail)"),
+            "직장": " OR ".join((match("h.workplace"), match("h.workplace_address"))),
+            "축원번호": " OR ".join((match("h.chukwon_no"), match("LTRIM(h.chukwon_no, '0')"))),
+        }
+        condition = f"AND ({conditions[field]})"
+    return conn.execute(f"""
         SELECT h.*, m.name AS head_name
         FROM household h LEFT JOIN member m ON m.id = h.head_member_id
-        WHERE (? = '' OR h.kind = ?) AND (NOT ? OR h.flags_review = 1)
+        WHERE (:kind = '' OR h.kind = :kind) AND (NOT :review OR h.flags_review = 1)
+        {condition}
         ORDER BY h.chukwon_no, h.id
-    """, (kind, kind, review_only)).fetchall()
-    if not query:
-        return rows
-
-    def matches(value):
-        value = value or ""
-        return query in value if partial else value.startswith(query)
-
-    if field == "가족 비고":
-        notes = conn.execute("SELECT household_id, family_note FROM member WHERE family_note != ''")
-        matching = {note["household_id"] for note in notes if matches(note["family_note"])}
-        return [row for row in rows if row["id"] in matching]
-
-    def values(household):
-        household_id = household["id"]
-        if field == "성명":
-            return [row["name"] for row in members(conn, household_id)]
-        if field == "영가명":
-            return [row["name"] for row in spirits(conn, household_id)]
-        if field == "전화":
-            phones = [household["phone"], household["mobile"]]
-            phones.extend(row["mobile"] for row in members(conn, household_id))
-            return [digits(phone) for phone in phones]
-        if field == "주소":
-            return [f'{household["road_addr"]} {household["addr_detail"]}'.strip()]
-        if field == "직장":
-            return (household["workplace"], household["workplace_address"])
-        display_no = household["chukwon_no"]
-        return [display_no, display_no.lstrip("0")]
-
-    return [row for row in rows if any(matches(value) for value in values(row))]
+    """, {"kind": kind, "review": review_only, "query": query}).fetchall()
 
 
 def get_event(conn, event_id):
@@ -623,13 +618,9 @@ def validate_slot(conn, event, slot_id, registration_id=None):
     return slot_id
 
 
-@writes
-def create_registration(conn, event_id, household_id, *, member_ids=(), spirit_ids=(),
-                        applicant=None, slot_id=None, pledged=None, initial_amount=0,
-                        paid_on=None, method="현금", memo="", worker="종무실",
-                        created_on=None):
-    event = get_event(conn, event_id)
-    household = get_household(conn, household_id)
+def registration_inputs(conn, event, household, *, member_ids=(), spirit_ids=(), applicant=None, slot_id=None,
+                        pledged=None, initial_amount=0, created_on=None):
+    household_id = household["id"]
     family = [get_member(conn, household_id, i) for i in dict.fromkeys(member_ids)]
     departed = [get_spirit(conn, household_id, i) for i in dict.fromkeys(spirit_ids)]
     participant_count = len(family) + len(departed)
@@ -646,6 +637,22 @@ def create_registration(conn, event_id, household_id, *, member_ids=(), spirit_i
     if initial_amount > pledged:
         raise RuleError("입금액이 동참금을 초과합니다.")
     created_on = date_value(created_on or db.today(), "접수일")
+    return {"family": family, "departed": departed, "slot_id": slot_id, "applicant": applicant,
+            "pledged": pledged, "initial_amount": initial_amount, "created_on": created_on}
+
+
+@writes
+def create_registration(conn, event_id, household_id, *, member_ids=(), spirit_ids=(),
+                        applicant=None, slot_id=None, pledged=None, initial_amount=0,
+                        paid_on=None, method="현금", memo="", worker="종무실",
+                        created_on=None):
+    event = get_event(conn, event_id)
+    household = get_household(conn, household_id)
+    inputs = registration_inputs(conn, event, household, member_ids=member_ids, spirit_ids=spirit_ids,
+                                 applicant=applicant, slot_id=slot_id, pledged=pledged,
+                                 initial_amount=initial_amount, created_on=created_on)
+    family, departed = inputs["family"], inputs["departed"]
+    participant_count = len(family) + len(departed)
     reg_no = conn.execute("""
         SELECT COALESCE(MAX(reg_no), 0) + 1 FROM registration WHERE event_id = ?
     """, (event_id,)).fetchone()[0]
@@ -655,14 +662,14 @@ def create_registration(conn, event_id, household_id, *, member_ids=(), spirit_i
         INSERT INTO registration (event_id, household_id, member_id, spirit_id, reg_no,
             slot_id, applicant, pledged, created_on)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, (event_id, household_id, member_id, spirit_id, reg_no, slot_id, applicant,
-          pledged, created_on)).lastrowid
+    """, (event_id, household_id, member_id, spirit_id, reg_no, inputs["slot_id"], inputs["applicant"],
+          inputs["pledged"], inputs["created_on"])).lastrowid
     conn.executemany("""
         INSERT INTO registration_participant (registration_id, member_id, spirit_id) VALUES (?, ?, ?)
     """, [(registration_id, person["id"], None) for person in family] +
           [(registration_id, None, person["id"]) for person in departed])
-    if initial_amount:
-        add_payment(conn, registration_id, initial_amount, paid_on=paid_on or created_on,
+    if inputs["initial_amount"]:
+        add_payment(conn, registration_id, inputs["initial_amount"], paid_on=paid_on or inputs["created_on"],
                     method=method, memo=memo, worker=worker)
     return registration_id
 

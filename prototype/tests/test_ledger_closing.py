@@ -1,4 +1,5 @@
 from contextlib import closing
+import csv
 from http import HTTPStatus
 import json
 
@@ -59,3 +60,21 @@ class BatchCloseHTTP(WebFixture):
         with closing(db.connect(self.db_path)) as conn:
             self.assertIsNone(svc.get_close(conn, first))
             self.assertIsNone(svc.get_close(conn, second))
+
+    def test_monthly_report_pages_keep_full_totals_and_export(self):
+        with closing(db.connect(self.db_path)) as conn, db.atomic(conn):
+            account = conn.execute("SELECT id FROM account WHERE name = '시주금' AND level = '목'").fetchone()[0]
+            for number in range(101):
+                svc.add_ledger(conn, tx_date="2024-02-03", direction="수입", amount=1000,
+                               account_id=account, memo=f"가상 월계 {number:03d}")
+        report = "/ledger/report?period=%EC%9B%94&date=2024-02-03"
+        first = self.get(report, "수입지출현황")
+        self.assertIn("101,000원", first)
+        self.assertIn("가상 월계 100", first)
+        self.assertNotIn("가상 월계 000", first)
+        second = self.get(report + "&page=2", "수입지출현황")
+        self.assertIn("가상 월계 000", second)
+        self.assertNotIn("가상 월계 100", second)
+        status, _, payload = self.request_bytes("/export/ledger.csv?from=2024-02-01&to=2024-02-29")
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertEqual(len(list(csv.reader(payload.decode("utf-8-sig").splitlines()))), 102)

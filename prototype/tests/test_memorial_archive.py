@@ -2,6 +2,7 @@ from contextlib import closing
 from html.parser import HTMLParser
 from http import HTTPStatus
 import os
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -171,3 +172,31 @@ class MemorialArchiveWebTests(WebFixture):
         self.assertIn("가상 신청자", self.get(response["Location"], "위패 대장 확인"))
         self.assertEqual(self.request(response["Location"], headers=viewer)[0], HTTPStatus.FORBIDDEN)
         self.assertIn("이미 이관한 위패 대장", self.upload("sample.xlsx", raw, path=path)[2])
+
+    def test_lantern_archive_can_prepare_one_reviewed_household_with_original_context(self):
+        digest = "d" * 64
+        row = {
+            "applicant": "가상 연등 신청", "dharma_name": "가상 청련", "source_sheet": "가상 초파일",
+            "source_line": 5, "source_cells": [{"column": "B", "label": "신도명", "value": "가상 연등 신청"}],
+        }
+        with closing(db.connect(self.db_path)) as conn:
+            conn.execute("INSERT INTO memorial_archive VALUES (?, ?, ?, ?, ?, ?)",
+                         (digest, "가상 대장.xlt", "lantern-register", "가상 초파일", "2024-01-01", 1))
+            conn.execute("INSERT INTO memorial_archive_row VALUES (?, ?, ?)",
+                         (digest, 5, json.dumps(row, ensure_ascii=False)))
+            initial_ledger_count = conn.execute("SELECT COUNT(*) FROM ledger").fetchone()[0]
+        path = f"/admin/temple-archive/{digest}/5/household"
+        self.assertEqual(self.request(path, headers={"Cookie": self.login_as("clerk")})[0], 403)
+        page = self.get(path, "등 접수 대장 축원 초안")
+        self.assertIn("가상 청련", page)
+        parsed = HiddenFields()
+        parsed.feed(page)
+        fields = parsed.fields | {"head_name": "가상 연등 신청 확인", "head_dharma_name": "가상 청련", "kind": "신도"}
+        self.assertEqual(self.request(path, fields | {"archive_review": "변경"})[0], 422)
+        self.assertEqual(self.request(path, fields)[0], 303)
+        self.assertEqual(self.request(path, fields)[0], 422)
+        with closing(db.connect(self.db_path)) as conn:
+            saved = conn.execute("SELECT dharma_name FROM member WHERE name = '가상 연등 신청 확인'").fetchall()
+            self.assertEqual([item[0] for item in saved], ["가상 청련"])
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM ledger").fetchone()[0], initial_ledger_count)
+            self.assertEqual(memorial_archive.source_row(conn, digest, 5)["row"], row)

@@ -1,0 +1,263 @@
+"""K12/K13 print scopes and original household forms."""
+
+from collections import defaultdict
+from dataclasses import dataclass
+
+from .. import services as svc
+from ..web import address, check, field, h, input_box, money, panel, select_box, table, textarea
+
+
+ADDRESSES = (("", "전체 주소"), ("known", "우편 발송 가능"), ("unknown", "주소 확인 필요"))
+SORTS = (("", "축원번호 기본 순서"), ("number", "축원번호"), ("name", "대주 성명"), ("address", "주소"))
+DIRECTIONS = (("asc", "오름차순"), ("desc", "내림차순"))
+PARTICIPANTS = (("all", "등록된 대상 전체"), ("selected", "선택한 가족·영가"))
+SCOPE_FIELDS = (
+    "scope", "modum", "event", "numbers", "household", "household_ids", "ids",
+    "filter_scope", "q", "field", "partial", "member_kind", "flags_review", "address_status",
+    "number_first", "number_last", "sort", "direction", "prayer_text", "participants", "member_ids", "spirit_ids",
+)
+SEARCH_FIELDS = {"q", "field", "partial", "member_kind", "flags_review", "filter_scope"}
+FILTER_FIELDS = {"address_status", "number_first", "number_last", "sort", "prayer_text"}
+
+
+@dataclass(frozen=True)
+class Selection:
+    households: list
+    scope: str
+    household_id: int | None
+    event_id: int | None
+    member_ids: set | None
+    spirit_ids: set | None
+    prayer: str
+
+    @property
+    def limited(self):
+        return self.member_ids is not None
+
+    def includes(self, participant):
+        if not self.limited:
+            return True
+        return (participant["member_id"] in self.member_ids or participant["spirit_id"] in self.spirit_ids)
+
+
+def scope_params(params):
+    scope = {key: params[key] for key in SCOPE_FIELDS if params.get(key) not in (None, "", (), [])}
+    if not scoped_search(params, source_scope(params)):
+        scope = {key: value for key, value in scope.items() if key not in SEARCH_FIELDS}
+    if not scope.get("sort") and scope.get("direction") == "asc":
+        scope.pop("direction")
+    if scope.get("participants") == "all":
+        scope.pop("participants")
+    for key in ("household_ids", "member_ids", "spirit_ids"):
+        if key in scope:
+            scope[key] = ",".join(svc.selection_tokens(scope[key]))
+    return scope
+
+
+def expanded_scope(params, selection):
+    return (scoped_search(params, selection.scope) or selection.limited or params.get("direction") == "desc"
+            or any(params.get(key) for key in FILTER_FIELDS))
+
+
+def postal_address(row):
+    return bool(row["road_addr"].strip() and not row["addr_unknown"] and not row["flags_review"])
+
+
+def natural_number(value):
+    return (0, int(value)) if value.isascii() and value.isdigit() else (1, value)
+
+
+def source_scope(params):
+    if params.get("scope"):
+        return params["scope"]
+    if params.get("household"):
+        return "selected"
+    if params.get("event"):
+        return "event"
+    if any(params.get(key) for key in ("household_ids", "ids", "numbers")):
+        return "selected"
+    return "all"
+
+
+def scoped_search(params, scope):
+    return bool(scope == "search" or svc.flag(params.get("filter_scope")) or params.get("member_kind")
+                or (params.get("field") and (params.get("q") or svc.flag(params.get("flags_review")))))
+
+
+def search(conn, params):
+    return svc.search_households(
+        conn, params.get("q", ""), params.get("field", "성명"), svc.flag(params.get("partial")),
+        params.get("member_kind", ""), review_only=svc.flag(params.get("flags_review")),
+    )
+
+
+def refine(households, params):
+    postal = svc.choice(params.get("address_status", ""), "주소 조건", tuple(value for value, _ in ADDRESSES))
+    first = svc.number(params.get("number_first"), "시작 축원번호", 1, 999_999_999_999_999_999, optional=True)
+    last = svc.number(params.get("number_last"), "끝 축원번호", 1, 999_999_999_999_999_999, optional=True)
+    if first is not None and last is not None and first > last:
+        raise svc.RuleError("끝 축원번호는 시작 축원번호 이상이어야 합니다.")
+    if postal:
+        households = [row for row in households if postal_address(row) == (postal == "known")]
+    if first is not None or last is not None:
+        earliest = (0, first or 1)
+        latest = (0, last or 999_999_999_999_999_999)
+        households = [row for row in households if earliest <= natural_number(row["chukwon_no"]) <= latest]
+    sort = svc.choice(params.get("sort", ""), "정렬 기준", tuple(value for value, _ in SORTS))
+    direction = svc.choice(params.get("direction", "asc"), "정렬 순서", ("asc", "desc"))
+    if not sort and direction == "desc":
+        sort = "number"
+    keys = {
+        "number": lambda row: natural_number(row["chukwon_no"]),
+        "name": lambda row: (row["head_name"] or "").casefold(),
+        "address": lambda row: address(row),
+    }
+    if sort:
+        return sorted(households, key=keys[sort], reverse=direction == "desc")
+    return households
+
+
+def participant_ids(conn, household_id, params):
+    mode = svc.choice(params.get("participants", "all"), "동참자 범위", ("all", "selected"))
+    if mode == "all":
+        return None, None
+    if household_id is None:
+        raise svc.RuleError("가족과 영가의 개별 선택은 한 축원의 인쇄 설정에서 해 주세요.")
+    members = set(svc.selected_ids(params.get("member_ids", ()), "가족"))
+    spirits = set(svc.selected_ids(params.get("spirit_ids", ()), "영가"))
+    allowed_members = {row["id"] for row in svc.members(conn, household_id)}
+    allowed_spirits = {row["id"] for row in svc.spirits(conn, household_id)}
+    if not members <= allowed_members or not spirits <= allowed_spirits:
+        raise svc.RuleError("선택한 축원에 없는 가족 또는 영가가 포함되어 있습니다.")
+    return members, spirits
+
+
+def select(conn, params):
+    scope = svc.choice(source_scope(params), "인쇄 대상", ("all", "search", "selected", "modum", "event"))
+    household_id = svc.record_id(params["household"], "축원") if params.get("household") else None
+    if household_id is not None:
+        svc.get_household(conn, household_id)
+    event_id = None
+    if scope == "event" or (scope in ("search", "selected") and params.get("event")):
+        event_id = svc.record_id(params.get("event"), "행사")
+        svc.get_event(conn, event_id)
+    ids = params.get("household_ids") or params.get("ids") or ([household_id] if household_id else ())
+    numbers = params.get("numbers", "")
+    range_only = (scope == "selected" and not ids and not numbers
+                  and (params.get("number_first") or params.get("number_last")))
+    base_scope = "all" if range_only else scope
+    apply_search = scoped_search(params, scope)
+    if apply_search and base_scope in ("all", "search"):
+        households = search(conn, params)
+    else:
+        households = svc.print_households(
+            conn, base_scope, modum_id=params.get("modum", ""), event_id=event_id,
+            household_ids=ids, numbers=numbers,
+        )
+        if apply_search:
+            matching = {row["id"] for row in search(conn, params)}
+            households = [row for row in households if row["id"] in matching]
+    if household_id is not None:
+        households = [row for row in households if row["id"] == household_id]
+    elif ids and scope != "selected":
+        limited = {row["id"] for row in svc.selected_households(conn, ids)}
+        households = [row for row in households if row["id"] in limited]
+    if event_id is not None and scope != "event":
+        in_event = {row["household_id"] for row in svc.active_registrations(conn, event_id)}
+        households = [row for row in households if row["id"] in in_event]
+    households = refine(households, params)
+    members, spirits = participant_ids(conn, household_id, params)
+    prayer = svc.clean(params.get("prayer_text"), "축원 문구", limit=500)
+    return Selection(households, scope, household_id, event_id, members, spirits, prayer)
+
+
+def filter_controls(params):
+    return (
+        field("검색어", input_box, "q", params.get("q"), maxlength=200)
+        + field("검색 기준", select_box, "field", svc.SEARCH_FIELDS, params.get("field", "성명"))
+        + field("신도 구분", select_box, "member_kind", (("", "전체신도"), *svc.HOUSEHOLD_KINDS),
+                params.get("member_kind", ""))
+        + check("partial", "검색어 포함으로 찾기", svc.flag(params.get("partial")))
+        + check("flags_review", "검토 필요", svc.flag(params.get("flags_review")))
+        + field("주소 조건", select_box, "address_status", ADDRESSES, params.get("address_status", ""))
+        + field("시작 축원번호", input_box, "number_first", params.get("number_first"), inputmode="numeric")
+        + field("끝 축원번호", input_box, "number_last", params.get("number_last"), inputmode="numeric")
+        + field("정렬 기준", select_box, "sort", SORTS, params.get("sort", ""))
+        + field("정렬 순서", select_box, "direction", DIRECTIONS, params.get("direction", "asc"))
+        + field("축원 문구", textarea, "prayer_text", params.get("prayer_text", ""), rows=2, maxlength=500, wide=True)
+    )
+
+
+def personal_controls(conn, household_id, params):
+    chosen_family = set(svc.selected_ids(params.get("member_ids", ()), "가족"))
+    chosen_spirits = set(svc.selected_ids(params.get("spirit_ids", ()), "영가"))
+    controls = field("동참자 범위", select_box, "participants", PARTICIPANTS, params.get("participants", "all"),
+                     hint="일부만 인쇄할 때는 선택한 가족·영가를 고르세요.")
+    for key, label, rows, chosen in (
+        ("member_ids", "가족", svc.members(conn, household_id), chosen_family),
+        ("spirit_ids", "영가", svc.spirits(conn, household_id), chosen_spirits),
+    ):
+        if rows:
+            options = "".join(check(key, row["name"], row["id"] in chosen, value=row["id"]) for row in rows)
+            controls += f'<fieldset class="wide"><legend>{label}</legend>{options}</fieldset>'
+    return controls
+
+
+def matched_panel(selection):
+    households = selection.households
+    rows = [(h(row["chukwon_no"]), h(row["head_name"]), h(row["kind"])) for row in households]
+    return panel(f"인쇄 대상 · {len(rows)}세대", table(("축원번호", "대주", "구분"), rows, "해당하는 축원이 없습니다."))
+
+
+def prayer_line(selection):
+    return f'<p class="prayer-text">{h(selection.prayer)}</p>' if selection.prayer else ""
+
+
+def envelope_cards(selection):
+    return [
+        '<article class="print-paper envelope-sheet"><h2>받는 분</h2>'
+        f'<p>{h(row["head_name"])} 님</p><p>{h(address(row))}</p><p>{h(row["zipcode"])}</p></article>'
+        for row in selection.households if postal_address(row)
+    ]
+
+
+def roster_card(conn, selection):
+    rows = []
+    for household in selection.households:
+        family = svc.members(conn, household["id"])
+        if selection.limited:
+            family = [row for row in family if row["id"] in selection.member_ids]
+            if not family:
+                continue
+        rows.append((h(household["chukwon_no"]), h(household["head_name"]), h(household["kind"]),
+                     h(", ".join(row["name"] for row in family))))
+    return ['<article class="print-paper roster-sheet"><h2>전체신도 명단</h2>'
+            + table(("축원번호", "대주", "구분", "가족"), rows) + "</article>"] if rows else []
+
+
+def dues_cards(conn, selection):
+    cards = []
+    registrations = defaultdict(list)
+    allowed = {row["id"] for row in selection.households}
+    for record in svc.active_registrations(conn, selection.event_id):
+        if record["household_id"] in allowed:
+            registrations[record["household_id"]].append(record)
+    for household in selection.households:
+        rows = []
+        for record in registrations[household["id"]]:
+            if selection.limited and not any(selection.includes(person) for person in svc.participants(conn, record["id"])):
+                continue
+            payments = svc.payments(conn, record["id"])
+            paid_dates = [row["paid_on"] for row in payments if row["ledger_status"] != "삭제"]
+            rows.append((
+                h(f'{record["event_year"]} {record["event_name"]}'), h(record["reg_no"]),
+                h(money(record["pledged"])), h(money(record["paid"])), h(money(record["outstanding"])),
+                h(", ".join(paid_dates) or "—"),
+            ))
+        if rows:
+            cards.append(
+                '<article class="print-paper dues-card"><h2>회비수납카드</h2>'
+                f'<p>{h(household["chukwon_no"])} · {h(household["head_name"])}</p>'
+                + table(("행사", "접수번호", "동참금", "입금액", "미수금", "입금일"), rows) + "</article>"
+            )
+    return cards

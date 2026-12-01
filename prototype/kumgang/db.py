@@ -10,7 +10,7 @@ import secrets
 import sqlite3
 
 KST = timezone(timedelta(hours=9), "KST")
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 21
 DB_SIDECARS = ("-wal", "-shm", "-journal")
 PAYMENT_ACCOUNT_NAMES = ("기도", "인등", "연등", "영가", "불사")
 PROFILE_COLUMNS = {
@@ -422,6 +422,16 @@ SCHEMA = f"""
         name TEXT NOT NULL,
         ord INTEGER NOT NULL,
         UNIQUE (report, role_label)
+    );
+    CREATE TABLE IF NOT EXISTS annual_budget (
+        id INTEGER PRIMARY KEY,
+        year INTEGER NOT NULL CHECK (year BETWEEN 1 AND 9999),
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE RESTRICT,
+        amount INTEGER NOT NULL CHECK (amount BETWEEN 0 AND 999999999999),
+        revision INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
+        updated_at TEXT NOT NULL,
+        removed_at TEXT,
+        UNIQUE (year, account_id)
     );
     CREATE TABLE IF NOT EXISTS sms_template (
         id INTEGER PRIMARY KEY,

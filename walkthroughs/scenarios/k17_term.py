@@ -171,7 +171,8 @@ def renew_and_adjust(page, expect, screenshots, ctx):
     page.get_by_role("button", name="행사 선택", exact=True).click()
     page.get_by_role("radio", name=name, exact=True).check()
     page.get_by_role("radio", name="2번 A열 02", exact=True).check()
-    page.get_by_role("button", name="접수 저장", exact=True).click()
+    page.get_by_role("button", name="동참·입금 검토", exact=True).click()
+    page.get_by_role("button", name="검토한 접수 확정", exact=True).click()
     expect(page.get_by_role("status")).to_have_text("행사 접수를 저장했습니다.")
     prior = page.url.removeprefix(ctx.base_url).split("?")[0]
     page.get_by_role("link", name="기간 연장", exact=True).click()

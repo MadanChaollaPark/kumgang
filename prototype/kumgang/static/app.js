@@ -117,15 +117,20 @@ if (printButton) printButton.addEventListener("click", () => window.print());
 const printScope = document.querySelector("[data-print-scope]");
 if (printScope) {
   const targets = printScope.form.querySelectorAll("[data-print-target]");
+  const alternateNumbers = ["household", "household_ids", "ids", "number_first", "number_last"]
+    .map((name) => printScope.form.elements.namedItem(name))
+    .filter(Boolean);
   const update = () => {
+    const hasNumbers = alternateNumbers.some((control) => control.value.trim());
     for (const control of targets) {
       const active = control.dataset.printTarget === printScope.value;
       control.closest(".field").hidden = !active;
       control.disabled = !active;
-      control.required = active;
+      control.required = active && (control.dataset.printTarget !== "selected" || !hasNumbers);
     }
   };
   printScope.addEventListener("change", update);
+  for (const control of alternateNumbers) control.addEventListener("input", update);
   update();
 }
 
