@@ -937,6 +937,8 @@ class Page:
         ), back=f"/chukwon/{household_id}" if household_id else None)
 
     def receipt_statement(self):
+        from .domains import receipt_selection
+
         ids = svc.selection_tokens(self.query.get("ids", ()))
         filters = bulk_fields(self.query, "household year donor")
         try:
@@ -977,7 +979,7 @@ class Page:
         if voided:
             body += '<h3>취소된 발급</h3>' + table(headings, voided)
         body += '<div class="receipt-sign"><p>연화사 <span class="seal">(직인)</span></p></div></article>'
-        return self.print_document("기부자별 발급명세서 미리보기", body,
+        return self.print_document("기부자별 발급명세서 미리보기", receipt_selection.office_review(self) + body,
                                    url("/receipts", household=first["household_id"]))
 
     def receipt_new(self):

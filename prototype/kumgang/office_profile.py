@@ -11,13 +11,16 @@ LABELS = {
 }
 
 
+def recorded(conn):
+    return dict(conn.execute("SELECT key, value FROM app_meta WHERE key IN (?, ?, ?)", tuple(LABELS)))
+
+
 def read(conn):
-    keys = tuple(LABELS)
-    saved = dict(conn.execute("SELECT key, value FROM app_meta WHERE key IN (?, ?, ?)", keys))
+    saved = recorded(conn)
     if "office_name" not in saved:
         live = conn.execute("SELECT 1 FROM app_meta WHERE key = 'live_workspace'").fetchone()
         saved["office_name"] = "사찰" if live else "연화사"
-    return dict.fromkeys(keys, "") | saved
+    return dict.fromkeys(LABELS, "") | saved
 
 
 def save(conn, fields):

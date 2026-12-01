@@ -289,6 +289,7 @@ td .button { white-space: nowrap; }
 .postal-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 @media print {
+  .receipt-office-review { display: none !important; }
   body.print-preview { background: white; font-size: 11pt; }
   .print-preview :is(.sidebar, .topline, .skip, .page-head, .alert, .no-print) { display: none !important; }
   .print-preview :is(.shell, .workspace, main, .print-stack) { display: block; min-height: 0; }

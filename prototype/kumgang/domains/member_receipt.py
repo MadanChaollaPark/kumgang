@@ -7,6 +7,7 @@ from ..web import (
     RECEIPT_AUDIT_VALUES, address, badge, button, buttons, check, field, form, h, hidden,
     household_label, input_box, link, money, panel, table, url,
 )
+from . import receipt_selection
 
 
 DEFAULT_CLASS = "종교단체 기부금"
@@ -92,6 +93,7 @@ def issue(page, household_id, member_id):
     body = panel("발급 대상",
                  f'<p class="record-line">{h(household_name)} · {h(donor_name)}</p>'
                  + form(path, filters, method="get", class_="filters"))
+    body += receipt_selection.office_review(page)
     body += _issue_form(path, year, donations, ledger_ids, donor_name, donor_addr, donor_id, donation_class,
                         issue_revision, member_review, mismatches)
     body += _member_history(page, household_id, member_id)

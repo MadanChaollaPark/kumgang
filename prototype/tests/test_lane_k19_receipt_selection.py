@@ -66,6 +66,47 @@ class ReceiptSelectionHTTP(WebFixture):
             self.assertEqual(json.loads(audit["detail_json"])["related"]["selection_mode"], mode)
             self.assertIsNone(auth.verify_audit_chain(conn))
 
+    def test_current_office_review_stays_separate_from_issued_receipt_and_statement(self):
+        household = self.person()
+        donation = self.donation(household, 37000, "2026-04-01")
+        _, empty = self.review(household, "per_item", [donation])
+        office_panel = '<div class="receipt-office-review no-print">'
+        empty_review = empty.split(office_panel, 1)[1].split("</section>", 1)[0]
+        self.assertEqual(empty_review.count("미등록"), 2)
+        self.assertNotIn("연화사", empty_review)
+
+        status, _, _ = self.request("/admin/office", {
+            "office_name": "가상 사찰 <설정>", "office_address": "가상 처음 사찰길",
+            "office_phone": "02-000-9911",
+        })
+        self.assertEqual(status, 303)
+        fields, reviewed = self.review(household, "per_item", [donation])
+        context = reviewed.split(office_panel, 1)[1].split("</section>", 1)[0]
+        self.assertIn("가상 사찰 &lt;설정&gt;", context)
+        self.assertIn("가상 처음 사찰길", context)
+        self.assertNotIn("02-000-9911", context)
+        self.assertEqual(self.request(NEW, fields, headers=self.as_user("viewer"))[0], 403)
+        receipt, location = self.issue(fields)
+        statement_path = f"/receipts/statement?ids={receipt}"
+        before = self.get(location, "연화사 시제품 · 견본").split("<article", 1)[1].split("</article>", 1)[0]
+        self.assertNotIn("가상 처음 사찰길", before)
+        statement = self.get(statement_path, "가상 처음 사찰길")
+        self.assertIn(office_panel, statement)
+        self.assertNotIn("가상 처음 사찰길", statement.split("<article", 1)[1])
+        self.assertEqual(self.request(statement_path, headers=self.as_user("viewer"))[0], 403)
+
+        status, _, _ = self.request("/admin/office", {"office_address": "가상 수정 사찰길"})
+        self.assertEqual(status, 303)
+        after = self.get(location, "연화사 시제품 · 견본").split("<article", 1)[1].split("</article>", 1)[0]
+        self.assertEqual(before, after)
+        amended_statement = self.get(statement_path, "가상 수정 사찰길")
+        self.assertEqual(statement.split("<article", 1)[1], amended_statement.split("<article", 1)[1])
+        with self.connection() as conn:
+            member = svc.get_household(conn, household)["head_member_id"]
+        member_form = self.get(f"/chukwon/{household}/member/{member}/receipt?year=2026", "가상 수정 사찰길")
+        self.assertIn(office_panel, member_form)
+        self.assertNotIn("02-000-9911", member_form)
+
     def test_per_item_review_is_internal_and_issues_actual_lines(self):
         household = self.person()
         early = self.donation(household, 12000, "2026-04-01", memo="가상 첫 거래")

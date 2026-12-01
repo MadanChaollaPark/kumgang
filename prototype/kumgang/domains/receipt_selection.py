@@ -5,7 +5,7 @@ from hmac import compare_digest
 from http import HTTPStatus
 import re
 
-from .. import db, services as svc
+from .. import db, office_profile, services as svc
 from ..web import RECEIPT_AUDIT_VALUES, button, buttons, check, form, h, hidden, metrics, money, panel, table, url
 
 
@@ -73,6 +73,15 @@ def display_table(rows, mode):
     ])
 
 
+def office_review(page):
+    saved = office_profile.recorded(page.conn)
+    details = metrics((
+        ("사찰명", saved.get("office_name") or "미등록"),
+        ("사찰 주소", saved.get("office_address") or "미등록"),
+    ))
+    return '<div class="receipt-office-review no-print">' + panel("현재 사찰 설정 · 내부 검토용", details) + "</div>"
+
+
 def review(page, household, year, selection, *, status=HTTPStatus.OK):
     details = (
         ("기부자 성명", selection.donor_name), ("기부자 주소", selection.donor_addr or "주소불명"),
@@ -103,6 +112,7 @@ def review(page, household, year, selection, *, status=HTTPStatus.OK):
                 + button("선택과 기부자 수정", class_="secondary"))
     preview = display_table(selection.rows, selection.mode) if selection.mode != PER_ITEM else ""
     body = panel("내부 검토용", metrics(details) + preview)
+    body += office_review(page)
     body += panel("포함된 기부 내역", chosen) + buttons(edit, confirm)
     return page.content("기부 내용 검토", body, status=status,
                         back=url("/receipts/new", household=household["id"], year=year))
