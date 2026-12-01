@@ -257,7 +257,7 @@ def renew_and_adjust(page, expect, screenshots, ctx):
         expect(stale_tab.get_by_role("definition")).to_have_text(["30,000원", "30,000원", "0원"])
     finally:
         stale_tab.close()
-    page.reload()
+    page.reload(wait_until="domcontentloaded", timeout=30_000)
     expect(page.get_by_role("status")).to_have_text("미수 금액을 정정했습니다.")
     expect(page.get_by_role("definition")).to_have_text(["30,000원", "30,000원", "0원"])
     row = page.get_by_role("row").filter(has=page.get_by_role("cell", name=REASON, exact=True))
