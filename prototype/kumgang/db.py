@@ -10,9 +10,13 @@ import secrets
 import sqlite3
 
 KST = timezone(timedelta(hours=9), "KST")
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 23
 DB_SIDECARS = ("-wal", "-shm", "-journal")
-PAYMENT_ACCOUNT_NAMES = ("기도", "인등", "연등", "영가", "불사")
+RECURRING_EVENT = "정기행사"
+RECURRING_PAYMENT_ACCOUNT = "정기행사 회비"
+LEGACY_PAYMENT_ACCOUNT_NAMES = ("기도", "인등", "연등", "영가", "불사")
+PAYMENT_ACCOUNT_NAMES = (*LEGACY_PAYMENT_ACCOUNT_NAMES, RECURRING_PAYMENT_ACCOUNT)
+EVENT_CATEGORIES = ("일반행사", "인등행사", "연등행사", "영가행사", "불사행사", RECURRING_EVENT)
 PROFILE_COLUMNS = {
     "household": ("area_code", "workplace", "workplace_address"),
     "member": ("dharma_name", "family_note"),
@@ -56,6 +60,27 @@ SMS_ARCHIVE_CONTEXT = """
                 AND length(image_name) BETWEEN 1 AND 150 AND image_mime IN ('image/png', 'image/jpeg'))
         )
     )
+"""
+RECURRING_FEE_CHECK = "CHECK (category <> '정기행사' OR fee_type = '월회비')"
+EVENT_COLUMNS = ("id", "year", "category", "name", "start_on", "end_on", "intake_type",
+                 "fee_type", "amount", "lamp_count", "location_prefix", "memo")
+EVENT_SCHEMA = f"""
+    CREATE TABLE IF NOT EXISTS event (
+        id INTEGER PRIMARY KEY,
+        year INTEGER NOT NULL,
+        category TEXT NOT NULL CHECK (category IN {EVENT_CATEGORIES!r}),
+        name TEXT NOT NULL,
+        start_on TEXT NOT NULL,
+        end_on TEXT NOT NULL CHECK (end_on >= start_on),
+        intake_type TEXT NOT NULL CHECK (intake_type IN ('일반접수', '등접수')),
+        fee_type TEXT NOT NULL CHECK (fee_type IN ('동참금', '월회비')),
+        amount INTEGER NOT NULL CHECK (amount >= 0),
+        lamp_count INTEGER NOT NULL CHECK (lamp_count >= 0),
+        location_prefix TEXT NOT NULL DEFAULT '',
+        memo TEXT NOT NULL DEFAULT '',
+        {RECURRING_FEE_CHECK},
+        UNIQUE (year, category, name)
+    );
 """
 
 
@@ -137,23 +162,7 @@ SCHEMA = f"""
         jesa_day INTEGER CHECK (jesa_day BETWEEN 1 AND 31),
         ord INTEGER NOT NULL
     );
-    CREATE TABLE IF NOT EXISTS event (
-        id INTEGER PRIMARY KEY,
-        year INTEGER NOT NULL,
-        category TEXT NOT NULL CHECK (category IN (
-            '일반행사', '인등행사', '연등행사', '영가행사', '불사행사'
-        )),
-        name TEXT NOT NULL,
-        start_on TEXT NOT NULL,
-        end_on TEXT NOT NULL CHECK (end_on >= start_on),
-        intake_type TEXT NOT NULL CHECK (intake_type IN ('일반접수', '등접수')),
-        fee_type TEXT NOT NULL CHECK (fee_type IN ('동참금', '월회비')),
-        amount INTEGER NOT NULL CHECK (amount >= 0),
-        lamp_count INTEGER NOT NULL CHECK (lamp_count >= 0),
-        location_prefix TEXT NOT NULL DEFAULT '',
-        memo TEXT NOT NULL DEFAULT '',
-        UNIQUE (year, category, name)
-    );
+    {EVENT_SCHEMA}
     CREATE TABLE IF NOT EXISTS lamp_slot (
         id INTEGER PRIMARY KEY,
         event_id INTEGER NOT NULL REFERENCES event(id) ON DELETE CASCADE,
@@ -510,6 +519,7 @@ REQUIRED_TABLES = frozenset(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", SCHE
 def init(conn):
     version = check_schema_version(conn)
     conn.executescript(SCHEMA)
+    migrate_event_categories(conn)
     with atomic(conn):
         if "flags_review" not in column_names(conn, "household"):
             conn.execute("""
@@ -581,6 +591,7 @@ def init(conn):
         migrate_schema8(conn)
         migrate_schema9(conn)
         migrate_schema11(conn)
+        ensure_recurring_payment_account(conn)
         conn.execute(SMS_ARCHIVE_CONTEXT)
         migrate_spirit_codes(conn)
         if "filter_json" not in column_names(conn, "modum"):
@@ -701,7 +712,7 @@ def migrate_schema11(conn):
 
 
 def set_default_payment_accounts(conn):
-    for code in PAYMENT_ACCOUNT_NAMES:
+    for code in LEGACY_PAYMENT_ACCOUNT_NAMES:
         conn.execute("""
             UPDATE account SET payment_code = ? WHERE id = (
                 SELECT leaf.id FROM account leaf JOIN account parent ON parent.id = leaf.parent_id
@@ -711,6 +722,65 @@ def set_default_payment_accounts(conn):
                 ORDER BY leaf.id LIMIT 1
             ) AND NOT EXISTS (SELECT 1 FROM account WHERE payment_code = ?)
         """, (code, code, code))
+
+
+def ensure_recurring_payment_account(conn):
+    code = RECURRING_PAYMENT_ACCOUNT
+    account = conn.execute("SELECT id FROM account WHERE payment_code = ?", (code,)).fetchone()
+    if account is not None:
+        return account["id"]
+    placeholders = ", ".join("?" for _ in LEGACY_PAYMENT_ACCOUNT_NAMES)
+    parent = conn.execute(f"""
+        SELECT middle.id FROM account leaf
+        JOIN account middle ON middle.id = leaf.parent_id
+        JOIN account root ON root.id = middle.parent_id
+        WHERE leaf.payment_code IN ({placeholders})
+          AND middle.level = '항' AND middle.direction = '수입'
+          AND root.level = '관' AND root.direction = '수입'
+        ORDER BY CASE WHEN leaf.payment_code = '기도' THEN 0 ELSE 1 END, leaf.id
+        LIMIT 1
+    """, LEGACY_PAYMENT_ACCOUNT_NAMES).fetchone()
+    if parent is None:
+        return None
+    saved = conn.execute("""
+        INSERT INTO account (parent_id, level, name, direction, payment_code)
+        VALUES (?, '목', ?, '수입', ?)
+        ON CONFLICT (parent_id, level, name, direction) DO UPDATE SET payment_code = excluded.payment_code
+        WHERE account.payment_code IS NULL
+        RETURNING id
+    """, (parent["id"], code, code)).fetchone()
+    return saved["id"] if saved else None
+
+
+def migrate_event_categories(conn):
+    schema = conn.execute("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'event'").fetchone()["sql"]
+    if RECURRING_FEE_CHECK in schema:
+        return
+    if column_names(conn, "event") != set(EVENT_COLUMNS):
+        raise ValueError("행사 자료의 열을 확인한 뒤 스키마를 변경해 주세요.")
+
+    foreign_keys = conn.execute("PRAGMA foreign_keys").fetchone()[0]
+    legacy_alter = conn.execute("PRAGMA legacy_alter_table").fetchone()[0]
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute("PRAGMA legacy_alter_table = ON")
+    try:
+        with atomic(conn):
+            existing = conn.execute("""
+                SELECT sql FROM sqlite_schema WHERE tbl_name = 'event' AND sql IS NOT NULL
+                  AND type IN ('index', 'trigger') ORDER BY type, name
+            """).fetchall()
+            conn.execute(EVENT_SCHEMA.replace("IF NOT EXISTS event", "event_recurring_new", 1))
+            columns = ", ".join(EVENT_COLUMNS)
+            conn.execute(f"INSERT INTO event_recurring_new ({columns}) SELECT {columns} FROM event")
+            conn.execute("DROP TABLE event")
+            conn.execute("ALTER TABLE event_recurring_new RENAME TO event")
+            for row in existing:
+                conn.execute(row["sql"])
+            if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                raise ValueError("행사 스키마 변경 중 자료 연결을 확인하지 못했습니다.")
+    finally:
+        conn.execute(f"PRAGMA legacy_alter_table = {legacy_alter}")
+        conn.execute(f"PRAGMA foreign_keys = {foreign_keys}")
 
 
 def migrate_spirit_codes(conn):

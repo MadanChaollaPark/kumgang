@@ -1785,6 +1785,7 @@ class Page:
              h(f'{row["start_on"]} ~ {row["end_on"]}'), h(row["intake_type"]), h(row["fee_type"]),
              h(money(row["amount"])), h(f'{row["lamp_count"]}칸' if row["lamp_count"] else "—"),
              h(f'{row["member_count"]}명'),
+             h(f'{row["mailing_count"]}건'),
              link("접수", url("/intake", event=row["id"]), class_="button quiet")
              + domain_links("event", subject=row["name"], event=row["id"]))
             for row in rows
@@ -1794,7 +1795,7 @@ class Page:
         else:
             remember_year = db.today().year
         body = panel("행사 분류", filters) + panel(f"행사 목록 · {len(rows)}건", table(
-            ("연도", "분류", "행사명", "기간", "접수", "회비", "금액", "등 위치", "회원수", ""), entries
+            ("연도", "분류", "행사명", "기간", "접수", "회비", "금액", "등 위치", "회원수", "우편물수", ""), entries
         ))
         return self.content("행사설정", body, actions=link(
             "행사등록", url("/events/new", year=remember_year, category=category), class_="button primary"
@@ -1814,6 +1815,7 @@ class Page:
         year = self.query.get("year", str(db.today().year))
         category = self.query.get("category") or svc.CATEGORIES[0]
         defaults = {"year": year, "category": category, "amount": 0,
+                    "fee_type": "월회비" if category == db.RECURRING_EVENT else "동참금",
                     "intake_type": "등접수" if category in svc.CATEGORIES[1:4] else "일반접수",
                     "location_prefix": "대웅전", "lamp_count": 108 if category == "인등행사" else 100}
         values = {**defaults, **existing}
@@ -1842,7 +1844,8 @@ class Page:
             + field("시작일", input_box, "start_on", values.get("start_on"), type="date", required=source is not None)
             + field("만료일", input_box, "end_on", values.get("end_on"), type="date", required=source is not None)
             + field("접수종류", select_box, "intake_type", svc.INTAKE_TYPES, values["intake_type"], data_intake_type=True)
-            + field("회비구분", select_box, "fee_type", svc.FEE_TYPES, values.get("fee_type", "동참금"))
+            + field("회비구분", select_box, "fee_type", svc.FEE_TYPES, values["fee_type"],
+                    hint="정기행사의 회비구분은 월회비입니다.")
             + field("금액 (원)", input_box, "amount", values["amount"], type="number", min=0,
                                            max=svc.MAX_MONEY, required=True)
             + '<div class="lamp-fields wide" data-lamp-fields>'

@@ -10,7 +10,7 @@ import re
 from . import db
 
 
-CATEGORIES = ("일반행사", "인등행사", "연등행사", "영가행사", "불사행사")
+CATEGORIES = db.EVENT_CATEGORIES
 INTAKE_TYPES = ("일반접수", "등접수")
 FEE_TYPES = ("동참금", "월회비")
 DIRECTIONS = ("수입", "지출")
@@ -481,7 +481,11 @@ def events(conn, year=None, category=""):
     return conn.execute("""
         SELECT e.*, (SELECT count(DISTINCT p.member_id) + count(DISTINCT p.spirit_id)
             FROM registration r JOIN registration_participant p ON p.registration_id = r.id
-            WHERE r.event_id = e.id AND r.status = '접수') AS member_count
+            WHERE r.event_id = e.id AND r.status = '접수') AS member_count,
+            (SELECT count(DISTINCT h.id)
+             FROM registration r JOIN household h ON h.id = r.household_id
+             WHERE r.event_id = e.id AND r.status = '접수'
+               AND h.addr_unknown = 0 AND h.flags_review = 0 AND trim(h.road_addr) <> '') AS mailing_count
         FROM event e
         WHERE (? IS NULL OR e.year = ?) AND (? = '' OR e.category = ?)
         ORDER BY e.year DESC, e.start_on, e.id
@@ -517,7 +521,10 @@ def save_event(conn, event_id=None, *, source_event_id=None, **fields):
     if end < start:
         raise RuleError("만료일은 시작일과 같거나 이후여야 합니다.")
     intake_type = choice(fields.get("intake_type", "일반접수"), "접수종류", INTAKE_TYPES)
-    fee_type = choice(fields.get("fee_type", "동참금"), "회비구분", FEE_TYPES)
+    default_fee = "월회비" if category == db.RECURRING_EVENT else "동참금"
+    fee_type = choice(fields.get("fee_type", default_fee), "회비구분", FEE_TYPES)
+    if category == db.RECURRING_EVENT and fee_type != "월회비":
+        raise RuleError("정기행사는 회비구분이 월회비만 가능합니다.")
     amount = number(fields.get("amount", 0), "금액", 0, MAX_MONEY)
     count = 0
     prefix = ""
