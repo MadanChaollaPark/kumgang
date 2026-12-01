@@ -1,9 +1,12 @@
 """영가 검색과 선택 범위 인쇄."""
 
+import json
 from itertools import groupby
 
-from .. import services as svc
-from ..web import button, buttons, field, form, format_jesa, h, input_box, link, panel, select_box, table, url
+from .. import auth, services as svc
+from ..web import (
+    button, buttons, field, form, format_jesa, h, hidden, input_box, link, panel, select_box, table, textarea, url,
+)
 
 
 VIEWS = (("spirit", "영가명·복위·코드"), ("household", "축원번호·대주"))
@@ -14,12 +17,14 @@ SORTS = {
 }
 PRINTS = {
     "tablet": "위패", "sponsor": "복위별 위패", "prayer": "영가축원문",
-    "roster": "영가 명부", "lantern": "양면등표",
+    "roster": "영가 명부", "lantern": "양면등표", "cheonhonmun": "천혼문",
 }
 SIZES = (("small", "소"), ("standard", "중"), ("large", "대"))
 LAYOUTS = (("horizontal", "가로"), ("vertical", "세로"))
 PAGE_SIZE = 50
 MAX_PRINT = 1000
+PRESETS = "/spirits/presets"
+RITE_TEXT_LIMIT = 8000
 
 
 def filters(query):
@@ -85,14 +90,45 @@ def list_rows(rows, *, actions):
     return result
 
 
-def index(page):
-    selection = filters(page.query)
+def print_options(params):
+    return {
+        "format": svc.choice(params.get("format", "tablet"), "양식", tuple(PRINTS)),
+        "size": svc.choice(params.get("size", "standard"), "크기", tuple(key for key, _ in SIZES)),
+        "layout": svc.choice(params.get("layout", "horizontal"), "방향", tuple(key for key, _ in LAYOUTS)),
+    }
+
+
+def settings_form(query, options, text="", preset_id=None):
+    controls = "".join(hidden(key, value) for key, value in query.items())
+    if preset_id:
+        controls += hidden("preset_id", preset_id)
+    controls += (
+        field("양식", select_box, "format", PRINTS.items(), options["format"])
+        + field("위패·등표 크기", select_box, "size", SIZES, options["size"])
+        + field("등표 방향", select_box, "layout", LAYOUTS, options["layout"])
+        + field("천혼문 본문", textarea, "rite_text", text, rows=6, maxlength=RITE_TEXT_LIMIT, wide=True,
+                hint="천혼문에 사용할 본문을 입력해 주세요.")
+        + field("새 설정 이름", input_box, "name", "", maxlength=100)
+        + buttons(
+            button("미리보기", class_="primary"),
+            button("새 설정 저장", formaction=PRESETS, class_="secondary"),
+            link("저장한 인쇄 설정", PRESETS, class_="button quiet"),
+        )
+    )
+    return form("/spirits/print", controls, class_="form-grid")
+
+
+def index(page, saved=None):
+    current = json.loads(saved["settings_json"]) if saved else {}
+    params = current | page.query
+    selection = filters(params)
     page_no = svc.number(page.query.get("page", "1"), "페이지", 1, 100_000)
     rows = matches(page.conn, selection, PAGE_SIZE, (page_no - 1) * PAGE_SIZE)
     total = rows[0]["total"] if rows else 0
     events = ((row["id"], f'{row["year"]}년 · {row["name"]}') for row in svc.events(page.conn))
     controls = (
-        field("검색 기준", select_box, "view", VIEWS, selection["view"])
+        (hidden("code", selection["code"]) if selection["code"] else "")
+        + field("검색 기준", select_box, "view", VIEWS, selection["view"])
         + field("검색어", input_box, "q", selection["q"], maxlength=100, autofocus=True)
         + field("신도 구분", select_box, "kind", (("", "전체"), *svc.HOUSEHOLD_KINDS), selection["kind"])
         + field("행사", select_box, "event", (("", "전체"), *events), selection["event"])
@@ -102,17 +138,22 @@ def index(page):
         + buttons(button("검색", class_="primary"), link("조건 초기화", "/spirits", class_="button quiet"))
     )
     query = {key: value for key, value in selection.items() if value not in (None, "")}
+    directory = f'{PRESETS}/{saved["id"]}' if saved else "/spirits"
     paging = []
     if page_no > 1:
-        paging.append(link("이전 페이지", url("/spirits", **query, page=page_no - 1)))
+        paging.append(link("이전 페이지", url(directory, **query, page=page_no - 1)))
     if page_no * PAGE_SIZE < total:
-        paging.append(link("다음 페이지", url("/spirits", **query, page=page_no + 1)))
+        paging.append(link("다음 페이지", url(directory, **query, page=page_no + 1)))
     output = buttons(*(link(label, url("/spirits/print", **query, format=kind), class_="button")
-                       for kind, label in PRINTS.items())) if rows else ""
+                       for kind, label in PRINTS.items() if kind != "cheonhonmun")) if rows else ""
     results = table(("영가코드", "영가명", "복위", "축원번호", "사망일", "제사", "출력"),
                     list_rows(rows, actions=True), "조건에 맞는 영가가 없습니다.")
-    content = panel("검색 조건", form("/spirits", controls, method="get", class_="filters"))
+    content = panel("검색 조건", form(directory, controls, method="get", class_="filters"))
     content += panel("검색 결과", f"<p>{total:,}명</p>" + output + results + buttons(*paging))
+    if page.user["role"] in (auth.ADMIN, auth.CLERK):
+        name = saved["name"] if saved else "인쇄 설정"
+        content += panel(name, settings_form(query, print_options(params), current.get("rite_text", ""),
+                                             saved["id"] if saved else None))
     return page.content("영가관리", content)
 
 
@@ -121,8 +162,14 @@ def grouping(rows):
     return groupby(ordered, key=lambda row: (row["chukwon_no"], row["sponsor_id"]))
 
 
-def print_cards(rows, kind, size, layout):
+def print_cards(rows, kind, size, layout, rite_text=""):
     size_class = " memorial-" + size
+    if kind == "cheonhonmun":
+        return [
+            '<article class="print-paper chukwon-sheet memorial-rite"><h2>천혼문</h2>'
+            f'<p>{h(row["name"])} 영가 · 복위 {h(row["sponsor_name"])}</p>'
+            f'<p class="memorial-rite-text">{h(rite_text)}</p></article>' for row in rows
+        ]
     if kind == "tablet":
         return [
             f'<article class="print-paper tablet-card{size_class}"><h2>故 {h(row["name"])} 영가</h2>'
@@ -154,24 +201,70 @@ def print_cards(rows, kind, size, layout):
 
 
 def preview(page):
-    selection = filters(page.query)
-    kind = svc.choice(page.query.get("format", "tablet"), "양식", tuple(PRINTS))
-    size = svc.choice(page.query.get("size", "standard"), "크기", tuple(key for key, _ in SIZES))
-    layout = svc.choice(page.query.get("layout", "horizontal"), "방향", tuple(key for key, _ in LAYOUTS))
+    params = page.fields if page.fields is not None else page.query
+    selection = filters(params)
+    settings = print_options(params)
+    kind, size, layout = (settings[key] for key in ("format", "size", "layout"))
+    rite_text = ""
+    if kind == "cheonhonmun":
+        if page.fields is None:
+            raise svc.RuleError("영가관리의 인쇄 설정에서 천혼문 본문을 입력해 주세요.")
+        rite_text = svc.clean(params.get("rite_text"), "천혼문 본문", required=True, limit=RITE_TEXT_LIMIT)
     rows = matches(page.conn, selection, MAX_PRINT + 1)
     if len(rows) > MAX_PRINT:
         raise svc.RuleError("한 번에 1,000명까지 인쇄할 수 있습니다. 검색 조건을 더 좁혀 주세요.")
     query = {key: value for key, value in selection.items() if value not in (None, "")}
-    base = query | {"format": kind, "size": size, "layout": layout}
+    base = query | settings
+    preset_id = (svc.record_id(params["preset_id"], "저장한 인쇄 설정")
+                 if params.get("preset_id") else None)
+    choices = base | ({"preset_id": preset_id} if preset_id else {})
     options = []
     if kind in ("tablet", "sponsor", "lantern"):
-        options.extend(link(label, url("/spirits/print", **(base | {"size": option})), class_="button")
+        options.extend(link(label, url("/spirits/print", **(choices | {"size": option})), class_="button")
                        for option, label in SIZES)
     if kind == "lantern":
-        options.extend(link(label, url("/spirits/print", **(base | {"layout": option})), class_="button")
+        options.extend(link(label, url("/spirits/print", **(choices | {"layout": option})), class_="button")
                        for option, label in LAYOUTS)
-    cards = print_cards(rows, kind, size, layout)
+    cards = print_cards(rows, kind, size, layout, rite_text)
     content = (f'<div class="screen-only"><p>{len(rows):,}명</p>{buttons(*options)}</div>'
                + ('<div class="print-stack">' + "".join(cards) + "</div>" if cards
                   else '<p class="empty">인쇄할 영가가 없습니다.</p>'))
-    return page.print_document(f"{PRINTS[kind]} 미리보기", content, url("/spirits", **query), printable=bool(cards))
+    if kind == "cheonhonmun":
+        controls = settings_form(query, settings, rite_text, preset_id)
+        content += '<div class="no-print">' + panel("본문 수정", controls) + "</div>"
+    back = f"{PRESETS}/{preset_id}" if preset_id else "/spirits"
+    return page.print_document(f"{PRINTS[kind]} 미리보기", content, url(back, **base), printable=bool(cards))
+
+
+def presets(page):
+    if page.fields is not None:
+        name = svc.clean(page.fields.get("name"), "설정 이름", required=True, limit=100)
+        settings = filters(page.fields) | print_options(page.fields)
+        if settings["event"] is not None:
+            svc.get_event(page.conn, settings["event"])
+        if settings["format"] == "cheonhonmun":
+            settings["rite_text"] = svc.clean(
+                page.fields.get("rite_text"), "천혼문 본문", required=True, limit=RITE_TEXT_LIMIT,
+            )
+        if page.conn.execute("SELECT 1 FROM memorial_print_preset WHERE name = ? COLLATE NOCASE", (name,)).fetchone():
+            raise svc.RuleError("같은 이름의 인쇄 설정이 있습니다.")
+        preset_id = page.conn.execute(
+            "INSERT INTO memorial_print_preset (name, settings_json) VALUES (?, ?)",
+            (name, json.dumps(settings, ensure_ascii=False)),
+        ).lastrowid
+        page.record_write("memorial_print_preset", preset_id, "name", "settings")
+        return page.redirect(f"{PRESETS}/{preset_id}", "memorial-print-preset-saved")
+    rows = [(link(row["name"], f'{PRESETS}/{row["id"]}'),) for row in page.conn.execute(
+        "SELECT id, name FROM memorial_print_preset ORDER BY name COLLATE NOCASE, id"
+    )]
+    return page.content("저장한 인쇄 설정", panel("설정 목록", table(("설정 이름",), rows, "저장된 인쇄 설정이 없습니다.")),
+                        back="/spirits")
+
+
+def saved_preset(page, preset_id):
+    saved = page.conn.execute(
+        "SELECT * FROM memorial_print_preset WHERE id = ?", (preset_id,),
+    ).fetchone()
+    if saved is None:
+        raise svc.NotFound("저장한 인쇄 설정을 찾을 수 없습니다.")
+    return index(page, saved)

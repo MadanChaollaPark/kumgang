@@ -10,7 +10,7 @@ import secrets
 import sqlite3
 
 KST = timezone(timedelta(hours=9), "KST")
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 22
 DB_SIDECARS = ("-wal", "-shm", "-journal")
 PAYMENT_ACCOUNT_NAMES = ("기도", "인등", "연등", "영가", "불사")
 PROFILE_COLUMNS = {
@@ -469,6 +469,11 @@ SCHEMA += """
         template_id INTEGER REFERENCES sms_template(id) ON DELETE SET NULL,
         callback TEXT NOT NULL DEFAULT '',
         updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS memorial_print_preset (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+        settings_json TEXT NOT NULL CHECK (json_valid(settings_json))
     );
     CREATE TABLE IF NOT EXISTS memorial_archive (
         digest TEXT PRIMARY KEY,

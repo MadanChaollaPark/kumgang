@@ -52,7 +52,9 @@ ROUTES = (
     _r(rf"/ledger/bank-evidence/{ID}", "bank_evidence", "detail", GET=STAFF, POST=STAFF),
     _r(r"/ledger/closing", "ledger_closing", "batch", GET=STAFF, POST=ONLY_ADMIN),
     _r(r"/spirits", "memorial_directory", "index", GET=ALL),
-    _r(r"/spirits/print", "memorial_directory", "preview", GET=ALL),
+    _r(r"/spirits/print", "memorial_directory", "preview", GET=ALL, POST=STAFF),
+    _r(r"/spirits/presets", "memorial_directory", "presets", GET=STAFF, POST=STAFF),
+    _r(rf"/spirits/presets/{ID}", "memorial_directory", "saved_preset", GET=STAFF),
     # K17 · lane k17-term · term.py
     _r(rf"/intake/{ID}/extend", "term", "extend", GET=STAFF, POST=STAFF),
     _r(rf"/intake/{ID}/adjust", "term", "adjust", GET=STAFF, POST=STAFF),
@@ -153,6 +155,7 @@ NOTICES = {
     "budget-removed": "연간 예산 항목을 제외했습니다.",
     "message-archived": "문자 보관함에 기록했습니다. 실제로 보내지 않았습니다.",
     "birthday-preset-saved": "반복 인사 조건을 저장했습니다.",
+    "memorial-print-preset-saved": "영가 인쇄 설정을 저장했습니다.",
     "template-saved": "문구를 저장했습니다.",
     "template-deleted": "문구를 삭제했습니다.",
 }

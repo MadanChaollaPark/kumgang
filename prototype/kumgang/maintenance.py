@@ -48,6 +48,8 @@ def snapshot_structure(version, required):
         for table, names in columns.items():
             added.setdefault(table, set()).update(names)
 
+    if version < 22:
+        added_tables.add("memorial_print_preset")
     if version < 21:
         added_tables.add("annual_budget")
     if version < 19:

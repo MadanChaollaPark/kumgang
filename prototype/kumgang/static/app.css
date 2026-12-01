@@ -270,7 +270,7 @@ td .button { white-space: nowrap; }
 .envelope-sheet { min-height: 52mm; display: grid; align-content: center; padding-inline: 12mm; }
 .envelope-sheet h2 { font-size: 1rem; }
 .envelope-sheet p { margin-block: 3px; }
-.prayer-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.prayer-text, .memorial-rite-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 @media print {
   body.print-preview { background: white; font-size: 11pt; }
@@ -283,7 +283,7 @@ td .button { white-space: nowrap; }
   .event-roster-print :is(th, td) { padding: 1.3mm 1.5mm; font-size: 9pt; overflow-wrap: anywhere; }
   .print-preview .print-paper { margin: 0 auto; }
   .print-preview .print-stack > article, .print-preview .label-grid { break-after: page; break-inside: avoid; }
-  .print-preview .print-stack > :is(.roster-sheet, .dues-card) { break-inside: auto; }
+  .print-preview .print-stack > :is(.roster-sheet, .dues-card, .memorial-rite) { break-inside: auto; }
   .print-preview .print-stack > :last-child { break-after: auto; }
   .print-preview :is(.receipt-total, .receipt-sign, tr) { break-inside: avoid; }
 }
