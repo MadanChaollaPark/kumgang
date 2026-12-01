@@ -259,7 +259,7 @@ def member_export_rows(conn, *, contacts):
             yield (*[cells.get(header, "") for header in MEMBER_HEADERS], data)
 
 
-def household_export_rows(conn, *, contacts):
+def household_export_rows(conn, *, contacts, modum_id=None):
     indices = [index for index, label in enumerate(MEMBER_HEADERS) if contacts or label not in MEMBER_CONTACT_HEADERS]
     yield tuple(MEMBER_HEADERS[index] for index in indices)
     rows = conn.execute("""
@@ -269,8 +269,11 @@ def household_export_rows(conn, *, contacts):
                m.calendar, m.mobile AS member_mobile, m.ord, m.id = h.head_member_id AS is_head
         FROM household h LEFT JOIN member head ON head.id = h.head_member_id
         LEFT JOIN member m ON m.household_id = h.id
+        WHERE (? IS NULL OR EXISTS (
+            SELECT 1 FROM household_modum hm WHERE hm.household_id = h.id AND hm.modum_id = ?
+        ))
         ORDER BY h.chukwon_no, m.ord, m.id
-    """)
+    """, (modum_id, modum_id))
     for row in rows:
         values = [row[key] for key in HOUSEHOLD_FIELDS.values()]
         parts = [row[key] for key in ("birth_y", "birth_m", "birth_d")]

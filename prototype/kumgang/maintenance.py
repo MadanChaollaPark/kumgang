@@ -48,6 +48,8 @@ def snapshot_structure(version, required):
         for table, names in columns.items():
             added.setdefault(table, set()).update(names)
 
+    if version < 15:
+        add({"modum": {"filter_json"}})
     if version < 14:
         added_tables.add("memorial_archive_link")
     if version < 13:

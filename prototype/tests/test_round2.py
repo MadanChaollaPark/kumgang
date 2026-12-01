@@ -222,13 +222,21 @@ class RoundTwoHTTP(WebFixture):
 
     def test_modum_add_remove_counts_and_idempotence(self):
         base = "/modum"
+
+        def apply(fields):
+            status, _, preview = self.request(base, fields)
+            self.assertEqual(status, 200)
+            self.assertIn("모듬 소속 변경 확인", preview)
+            token = preview.split('name="review_token" value="', 1)[1].split('"', 1)[0]
+            return self.submit(base, {**fields, "review_token": token}, "modum-changed")
+
         form = {"group": 1, "household_ids": [2, 3, 3], "action": "add"}
-        location = self.submit(base, form, "modum-changed")
+        location = apply(form)
         self.get(location, "2세대의 모듬 소속을 변경했습니다.")
         self.get(location, "11세대")
-        self.get(self.submit(base, form, "modum-changed"), "0세대의 모듬 소속을 변경했습니다.")
+        self.get(apply(form), "0세대의 모듬 소속을 변경했습니다.")
         form["action"] = "remove"
-        location = self.submit(base, form, "modum-changed")
+        location = apply(form)
         self.get(location, "2세대의 모듬 소속을 변경했습니다.")
         with self.connection() as conn:
             self.assertTrue({2, 3}.isdisjoint(services.modum_household_ids(conn, 1)))

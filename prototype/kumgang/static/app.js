@@ -132,7 +132,7 @@ if (printScope) {
 const selectionForm = document.querySelector("[data-selection-form]");
 if (selectionForm) {
   const choices = selectionForm.querySelectorAll('input[name="household_ids"]');
-  const actions = selectionForm.querySelectorAll("[data-selection-action], button[name='action']");
+  const actions = selectionForm.querySelectorAll("[data-selection-action], button[name='action']:not([data-all-matches])");
   const update = () => {
     const selected = [...choices].some((choice) => choice.checked);
     for (const action of actions) action.disabled = !selected;

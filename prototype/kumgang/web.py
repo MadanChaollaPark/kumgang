@@ -49,10 +49,13 @@ NOTICE = {
     "schedule-deleted": "일정을 삭제했습니다.",
     "user-saved": "계정을 저장했습니다.",
     "flags-reviewed": "수신 동의와 주소불명 값을 확인했습니다.",
+    "modum-saved": "모듬을 저장했습니다.", "modum-filter-saved": "검색 조건을 저장했습니다.",
     **domains.NOTICES,
 }
 COUNT_NOTICES = {"modum-changed": "{count}세대의 모듬 소속을 변경했습니다.",
                  "sms-archived": "{count}건을 문자 보관함에 기록했습니다."}
+MODUM_ACTIONS = {"add": "선택 축원을 모듬에 추가", "add-matching": "검색 결과 전체를 모듬에 추가",
+                 "remove": "선택 축원의 모듬 소속 해제", "clear": "모듬 소속 전체 해제"}
 PRINT_KINDS = {"chukwon": "축원문", "spirit-chukwon": "영가축원문", "lamp": "등표",
                "wipae": "위패", "labels": "봉투·라벨"}
 PRINT_SCOPES = (("all", "전체신도"), ("modum", "모듬"), ("event", "행사"), ("selected", "선택한 축원번호"))
@@ -1111,37 +1114,77 @@ class Page:
         return self.print_document("생일 편지 미리보기", '<div class="print-stack">' + "".join(cards) + "</div>",
                                    "/birthdays")
 
-    def modum(self):
-        query = self.query.get("q", "")
-        group_id = self.query.get("modum", "")
-        if self.fields is not None:
-            def change_group():
-                group = svc.record_id(self.fields.get("group"), "모듬")
-                previous = svc.modum_household_ids(self.conn, group)
-                count = svc.set_modum_members(self.conn, group, self.fields.get("household_ids", ()),
-                                              self.fields.get("action"))
-                current = svc.modum_household_ids(self.conn, group)
-                self.record_write("modum", group, "household_id",
-                                  related={"added": sorted(current - previous), "removed": sorted(previous - current)})
-                return count
+    def modum_review(self, criteria, group_id, target):
+        group = svc.get_modum(self.conn, self.fields.get("group"))
+        action = self.fields.get("action")
+        selection = self.fields.get("household_ids", ())
+        scope = {"filters": criteria, "source_group": group_id}
+        existing, chosen, changed = svc.plan_modum_members(self.conn, group["id"], selection, action, **scope)
+        review = db.signed_review(self.conn, "modum.change", [
+            self.user["id"], group["id"], group["name"], action, sorted(existing), sorted(chosen),
+        ])
+        confirmation = self.fields.get("review_token", "")
+        if confirmation:
+            if not re.fullmatch(r"[0-9a-f]{64}", confirmation) or not hmac.compare_digest(confirmation, review):
+                raise svc.RuleError("모듬 소속이나 대상이 바뀌었습니다. 다시 검토해 주세요.")
+            count = svc.set_modum_members(self.conn, group["id"], selection, action, **scope)
+            adding = action in ("add", "add-matching")
+            self.record_write("modum", group["id"], "household_id",
+                              related={"added": sorted(changed) if adding else [],
+                                       "removed": [] if adding else sorted(changed)})
+            return self.redirect("/modum", "modum-changed", count=count, modum=group_id, target=target, **criteria)
 
-            count = self.attempt(change_group)
-            if count is not None:
-                return self.redirect("/modum", "modum-changed", count=count, modum=group_id, q=query)
-        allowed = svc.modum_household_ids(self.conn, group_id) if group_id else None
+        back = url("/modum", modum=group_id, target=target, **criteria)
+        controls = hidden("group", group["id"]) + hidden("action", action) + hidden("review_token", review)
+        if action in ("add", "remove"):
+            controls += "".join(hidden("household_ids", household_id) for household_id in sorted(chosen))
+        controls += buttons(button("변경 확정", class_="primary"), link("취소", back, class_="button secondary"))
+        summary = metrics([("모듬", h(group["name"])), ("작업", h(MODUM_ACTIONS[action])),
+                           ("대상 축원", f"{len(chosen):,}세대"), ("변경될 소속", f"{len(changed):,}세대")])
+        return self.content("모듬 소속 변경 확인", panel("변경 검토", summary + form(back, controls)), back=back)
+
+    def modum(self):
+        criteria = svc.modum_filter_values(self.query)
+        group_id = self.query.get("modum", "")
+        target = self.query.get("target", "")
+        if self.query.get("preset"):
+            target = str(svc.record_id(self.query["preset"], "모듬"))
+            criteria, group_id = svc.saved_modum_filters(self.conn, target), ""
+        path = url("/modum", modum=group_id, target=target, **criteria)
+        if self.fields is not None:
+            if self.fields.get("action") == "save-filter":
+                saved = self.attempt(lambda: svc.save_modum_filters(self.conn, self.fields.get("group"), criteria))
+                if saved is not None:
+                    self.record_write("modum", saved, "filter_json")
+                    return self.redirect("/modum", "modum-filter-saved", preset=saved)
+            else:
+                response = self.attempt(lambda: self.modum_review(criteria, group_id, target))
+                if response is not None:
+                    return response
+
         groups = svc.modum_groups(self.conn)
         choices = [(row["id"], row["name"]) for row in groups]
+        is_admin = self.user["role"] == auth.ADMIN
+        can_change = self.user["role"] in (auth.ADMIN, auth.CLERK)
         group_rows = [
-            (link(row["name"], url("/modum", modum=row["id"], q=query)), h(f'{row["count"]}세대'))
+            (link(row["name"], url("/modum", modum=row["id"], **criteria)),
+             f'{row["count"]:,}세대', f'{row["mailing_count"]:,}건',
+             link("조건 불러오기", url("/modum", preset=row["id"])) if row["has_filter"] else "—",
+             link("이름 바꾸기", f'/modum/settings/{row["id"]}') if is_admin else "")
             for row in groups
         ]
         filters = (
-            field("대주·가족 성명", input_box, "q", query, autofocus=True, data_search=True, maxlength=200)
+            hidden("target", target)
+            + field("대주·가족 성명", input_box, "q", criteria["q"], autofocus=True, data_search=True, maxlength=200)
             + field("모듬", select_box, "modum", (("", "전체신도"), *choices), group_id)
+            + field("신도 구분", select_box, "kind", (("", "전체"), *svc.HOUSEHOLD_KINDS), criteria["kind"])
+            + field("주소 조건", select_box, "address", (("", "전체"), ("known", "우편 주소 있음"),
+                    ("unknown", "우편 주소 없음")), criteria["address"])
+            + field("소속 조건", select_box, "membership", (("", "전체"), ("grouped", "모듬 소속 있음"),
+                    ("ungrouped", "모듬 소속 없음")), criteria["membership"])
             + buttons(button("검색", class_="primary"))
         )
-        rows = [row for row in svc.search_households(self.conn, query, partial=True)
-                if allowed is None or row["id"] in allowed]
+        rows = svc.modum_search(self.conn, criteria, group_id)
         selected = set(svc.selection_tokens((self.fields or {}).get("household_ids", ())))
         entries = [
             (check("household_ids", f'{row["head_name"]} 선택', str(row["id"]) in selected, row["id"]),
@@ -1149,32 +1192,69 @@ class Page:
              h(address(row) or "주소불명"))
             for row in rows
         ]
-        body = panel("모듬별 현황", table(("모듬", "소속 축원"), group_rows, "등록된 모듬이 없습니다."))
+        body = panel("모듬별 현황", table(("모듬", "소속 축원", "우편물수", "저장한 검색", ""),
+                                       group_rows, "등록된 모듬이 없습니다."))
         body += panel("검색 조건", form("/modum", filters, method="get", class_="filters"))
+        if can_change and choices and any(criteria.values()):
+            save_filter = (field("검색 조건을 저장할 모듬", select_box, "group", (("", "모듬 선택"), *choices),
+                                 target or group_id, required=True)
+                           + buttons(button("검색 조건 저장", name="action", value="save-filter")))
+            body += panel("검색 조건 재사용", form(path, save_filter, class_="filters"))
         results = table(("선택", "축원번호", "대주", "신도 구분", "주소"), entries, "해당하는 축원이 없습니다.")
         if entries:
             change_controls = (
                 field("변경할 모듬", select_box, "group", (("", "모듬 선택"), *choices),
-                                           (self.fields or {}).get("group") or group_id)
+                                           (self.fields or {}).get("group") or target or group_id)
                 + buttons(
                     button("모듬에 추가", name="action", value="add", class_="primary"),
                     button("모듬에서 빼기", name="action", value="remove"),
+                    button("검색 결과 전체 추가", name="action", value="add-matching", data_all_matches=True),
                 )
-            )
+            ) if can_change else ""
             use_controls = buttons(
                 button("선택 축원문 인쇄", formaction="/print/chukwon", formmethod="get", data_selection_action=True),
                 button("선택 라벨 인쇄", formaction="/print/labels", formmethod="get", data_selection_action=True),
                 button("문자 보관함에 담기", formaction="/sms", formmethod="get", data_selection_action=True),
             )
             results = form(
-                url("/modum", modum=group_id, q=query), hidden("scope", "selected") + results
-                + '<div class="filters">' + change_controls + "</div>" + use_controls, class_="stack-form",
+                path, hidden("scope", "selected") + results
+                + (f'<div class="filters">{change_controls}</div>' if change_controls else "") + use_controls,
+                class_="stack-form",
                 data_selection_form=True
             )
         body += panel(f"검색 결과 · {len(entries)}세대", results)
         if group_id.isdigit():
-            body += buttons(domain_links("modum_group", modum=group_id))
-        return self.content("모듬관리", body, status=self.error_status())
+            controls = domain_links("modum_group", modum=group_id)
+            if can_change:
+                controls += link("모듬 전체 Excel", f"/modum/{group_id}/export.xlsx", class_="button secondary")
+                clear = hidden("group", group_id) + button("모듬 소속 전체 해제", name="action", value="clear")
+                body += panel("모듬 작업", buttons(controls) + form(path, clear))
+            elif controls:
+                body += buttons(controls)
+        actions = link("새 모듬", "/modum/settings/new", class_="button primary") if is_admin else ""
+        return self.content("모듬관리", body, actions=actions, status=self.error_status())
+
+    def modum_settings(self, group_id=None):
+        group = dict(svc.get_modum(self.conn, group_id)) if group_id else {}
+        name = group.get("name", "")
+        if self.fields is not None:
+            name = self.fields.get("name", "")
+            saved = self.attempt(lambda: svc.save_modum(self.conn, name, group_id, self.fields.get("original_name")))
+            if saved is not None:
+                self.record_update("modum", saved, group, svc.get_modum(self.conn, saved), ("name",))
+                return self.redirect("/modum", "modum-saved", modum=saved)
+        action = f"/modum/settings/{group_id or 'new'}"
+        controls = (hidden("original_name", group.get("name", ""))
+                    + field("모듬명", input_box, "name", name, required=True, maxlength=60, autofocus=True)
+                    + buttons(button("저장", class_="primary")))
+        return self.content("모듬 이름 바꾸기" if group_id else "새 모듬",
+                            panel("모듬 설정", form(action, controls, class_="form-grid")),
+                            back="/modum", status=self.error_status())
+
+    def modum_export(self, group_id):
+        group = svc.get_modum(self.conn, group_id)
+        rows = transfer.household_export_rows(self.conn, contacts=self.user["role"] == auth.ADMIN, modum_id=group["id"])
+        return self.transfer_download("modum", "xlsx", rows, entity_id=group["id"])
 
     def sms(self):
         params = self.fields if self.fields is not None else self.query
@@ -1845,9 +1925,9 @@ class Page:
         body += panel("결산 내역" if closed else "결산 대상 · 미결산", close_body)
         return self.content("일일 결산", body, back=url("/ledger", date=day), status=self.error_status())
 
-    def transfer_download(self, kind, extension, rows):
+    def transfer_download(self, kind, extension, rows, *, entity_id=None):
         payload, content_type, count = transfer.binary_export(rows, extension)
-        auth.audit(self.conn, self.user, f"export.{kind}", kind, None, {"rows": count})
+        auth.audit(self.conn, self.user, f"export.{kind}", kind, entity_id, {"rows": count})
         self.attachment = (f"{kind}.{extension}", content_type)
         return HTTPStatus.OK, payload
 
@@ -2326,6 +2406,9 @@ ROUTES = (
     (r"/birthdays", "birthdays", "GET"),
     (r"/birthdays/letter", "birthday_letters", "GET"),
     (r"/modum", "modum", "GET POST"),
+    (r"/modum/settings/new", "modum_settings", "GET POST"),
+    (r"/modum/settings/([0-9]{1,18})", "modum_settings", "GET POST"),
+    (r"/modum/([0-9]{1,18})/export\.xlsx", "modum_export", "GET"),
     (r"/sms", "sms", "GET POST"),
     (r"/schedule", "schedule", "GET"),
     (r"/schedule/new", "schedule_editor", "GET POST"),

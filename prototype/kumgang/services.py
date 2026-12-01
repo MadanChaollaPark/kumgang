@@ -1084,18 +1084,89 @@ def korean_amount(amount):
 
 def modum_groups(conn):
     return conn.execute("""
-        SELECT g.id, g.name, COUNT(m.household_id) AS count
-        FROM modum g LEFT JOIN household_modum m ON m.modum_id = g.id GROUP BY g.id ORDER BY g.id
+        SELECT g.id, g.name, g.filter_json != '' AS has_filter, COUNT(h.id) AS count,
+               COUNT(CASE WHEN h.addr_unknown = 0 AND trim(h.road_addr) != '' THEN h.id END) AS mailing_count
+        FROM modum g LEFT JOIN household_modum m ON m.modum_id = g.id
+        LEFT JOIN household h ON h.id = m.household_id GROUP BY g.id ORDER BY g.id
     """).fetchall()
 
 
-def modum_household_ids(conn, group_id):
+def get_modum(conn, group_id):
     group_id = record_id(group_id, "모듬")
-    if conn.execute("SELECT 1 FROM modum WHERE id = ?", (group_id,)).fetchone() is None:
+    group = conn.execute("SELECT * FROM modum WHERE id = ?", (group_id,)).fetchone()
+    if group is None:
         raise NotFound("모듬을 찾을 수 없습니다.")
+    return group
+
+
+@writes
+def save_modum(conn, name, group_id=None, original_name=None):
+    name = clean(name, "모듬명", required=True, limit=60)
+    if group_id is not None:
+        group = get_modum(conn, group_id)
+        if original_name != group["name"]:
+            raise RuleError("모듬명이 바뀌었습니다. 다시 열어 확인해 주세요.")
+        if name == original_name:
+            raise RuleError("현재 이름과 다른 모듬명을 입력해 주세요.")
+    if conn.execute("SELECT 1 FROM modum WHERE name = ?", (name,)).fetchone():
+        raise RuleError("이미 사용 중인 모듬명입니다.")
+    if group_id is None:
+        return conn.execute("INSERT INTO modum (name) VALUES (?)", (name,)).lastrowid
+    conn.execute("UPDATE modum SET name = ? WHERE id = ?", (name, group_id))
+    return group_id
+
+
+def modum_filter_values(data):
+    return {
+        "q": clean(data.get("q"), "검색어"),
+        "kind": choice(data.get("kind", ""), "신도 구분", ("", *HOUSEHOLD_KINDS)),
+        "address": choice(data.get("address", ""), "주소 조건", ("", "known", "unknown")),
+        "membership": choice(data.get("membership", ""), "소속 조건", ("", "grouped", "ungrouped")),
+    }
+
+
+def saved_modum_filters(conn, group_id):
+    raw = get_modum(conn, group_id)["filter_json"]
+    if not raw:
+        raise RuleError("이 모듬에 저장된 검색 조건이 없습니다.")
+    try:
+        return modum_filter_values(json.loads(raw))
+    except (ValueError, AttributeError) as exc:
+        raise RuleError("저장된 검색 조건을 다시 설정해 주세요.") from exc
+
+
+@writes
+def save_modum_filters(conn, group_id, criteria):
+    group = get_modum(conn, group_id)
+    criteria = modum_filter_values(criteria)
+    if not any(criteria.values()):
+        raise RuleError("저장할 검색 조건을 하나 이상 선택해 주세요.")
+    conn.execute("UPDATE modum SET filter_json = ? WHERE id = ?",
+                 (json.dumps(criteria, ensure_ascii=False), group["id"]))
+    return group["id"]
+
+
+def modum_household_ids(conn, group_id):
+    group_id = get_modum(conn, group_id)["id"]
     return {row[0] for row in conn.execute(
         "SELECT household_id FROM household_modum WHERE modum_id = ?", (group_id,)
     )}
+
+
+def modum_search(conn, filters, group_id=""):
+    scope = modum_household_ids(conn, group_id) if group_id else None
+    rows = search_households(conn, filters["q"], partial=True, kind=filters["kind"])
+    if scope is not None:
+        rows = [row for row in rows if row["id"] in scope]
+    membership = filters["membership"]
+    if membership:
+        grouped = {row[0] for row in conn.execute("SELECT DISTINCT household_id FROM household_modum")}
+        rows = [row for row in rows if (row["id"] in grouped) == (membership == "grouped")]
+    address_mode = filters["address"]
+    if address_mode:
+        rows = [row for row in rows
+                if (not row["addr_unknown"] and bool(row["road_addr"].strip())) == (address_mode == "known")]
+    return rows
 
 
 def selected_households(conn, values):
@@ -1105,18 +1176,32 @@ def selected_households(conn, values):
     return [get_household(conn, household_id) for household_id in ids]
 
 
-@writes
-def set_modum_members(conn, group_id, household_ids, action):
-    choice(action, "모듬 작업", ("add", "remove"))
-    group_id = record_id(group_id, "모듬")
+def plan_modum_members(conn, group_id, household_ids, action, *, filters=None, source_group=""):
+    choice(action, "모듬 작업", ("add", "add-matching", "remove", "clear"))
     existing = modum_household_ids(conn, group_id)
-    chosen = {row["id"] for row in selected_households(conn, household_ids)}
-    if action == "add":
-        changed = chosen - existing
+    if action == "clear":
+        chosen = existing
+    elif action == "add-matching":
+        if filters is None:
+            raise RuleError("검색 조건을 확인해 주세요.")
+        chosen = {row["id"] for row in modum_search(conn, filters, source_group)}
+        if not chosen:
+            raise RuleError("검색 결과에 해당하는 축원이 없습니다.")
+    else:
+        chosen = {row["id"] for row in selected_households(conn, household_ids)}
+    changed = chosen - existing if action in ("add", "add-matching") else chosen & existing
+    return existing, chosen, changed
+
+
+@writes
+def set_modum_members(conn, group_id, household_ids, action, *, filters=None, source_group=""):
+    _, _, changed = plan_modum_members(conn, group_id, household_ids, action, filters=filters, source_group=source_group)
+    if action in ("add", "add-matching"):
         conn.executemany("INSERT INTO household_modum (modum_id, household_id) VALUES (?, ?)",
                          [(group_id, household_id) for household_id in sorted(changed)])
+    elif action == "clear":
+        conn.execute("DELETE FROM household_modum WHERE modum_id = ?", (group_id,))
     else:
-        changed = chosen & existing
         conn.executemany("DELETE FROM household_modum WHERE modum_id = ? AND household_id = ?",
                          [(group_id, household_id) for household_id in sorted(changed)])
     return len(changed)

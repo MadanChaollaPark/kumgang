@@ -10,7 +10,7 @@ import secrets
 import sqlite3
 
 KST = timezone(timedelta(hours=9), "KST")
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 DB_SIDECARS = ("-wal", "-shm", "-journal")
 PAYMENT_ACCOUNT_NAMES = ("기도", "인등", "연등", "영가", "불사")
 
@@ -540,6 +540,8 @@ def init(conn):
         migrate_schema11(conn)
         conn.execute(SMS_ARCHIVE_CONTEXT)
         migrate_spirit_codes(conn)
+        if "filter_json" not in column_names(conn, "modum"):
+            conn.execute("ALTER TABLE modum ADD COLUMN filter_json TEXT NOT NULL DEFAULT ''")
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 

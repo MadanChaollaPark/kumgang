@@ -97,11 +97,13 @@ def local_archive_journey(page, expect, screenshots, ctx):
     group = page.get_by_label("모듬", exact=True)
     group.select_option(label="공양 봉사")
     group_id = group.input_value()
-    response = page.request.post("/modum", form={
-        "group": group_id, "household_ids": household.rsplit("/", 1)[1], "action": "add",
-    }, max_redirects=0)
-    assert response.status == 303, response.text()
-    page.get_by_role("button", name="검색", exact=True).click()
+    page.get_by_role("checkbox", name=f"{selected} 선택", exact=True).check()
+    page.get_by_label("변경할 모듬", exact=True).select_option(group_id)
+    page.get_by_role("button", name="모듬에 추가", exact=True).click()
+    expect(page.get_by_role("heading", name="모듬 소속 변경 확인", exact=True)).to_be_visible()
+    page.get_by_role("button", name="변경 확정", exact=True).click()
+    expect(page.get_by_text("1세대의 모듬 소속을 변경했습니다.", exact=True)).to_be_visible()
+    page.goto(f"/modum?modum={group_id}")
     expect(page.get_by_role("cell", name=selected, exact=True)).to_be_visible()
     page.get_by_role("link", name="이 모듬 문자 준비", exact=True).click()
     expect(page.get_by_label("모듬", exact=True)).to_have_value(group_id)
