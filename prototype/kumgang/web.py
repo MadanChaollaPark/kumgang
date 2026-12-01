@@ -20,7 +20,7 @@ import sqlite3
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from . import auth, birthday_lists, calendar_entries, db, domains, transfer
-from . import memorial_archive, office_profile
+from . import memorial_archive, modum_deletion, office_profile
 from . import services as svc
 from .domains.message_image import MAX_ENCODED_LENGTH as MAX_MESSAGE_IMAGE
 
@@ -55,6 +55,7 @@ NOTICE = {
     **domains.NOTICES,
 }
 COUNT_NOTICES = {"modum-changed": "{count}세대의 모듬 소속을 변경했습니다.",
+                 "modum-households-deleted": "선택한 축원 {count}세대를 삭제했습니다.",
                  "sms-archived": "{count}건을 문자 보관함에 기록했습니다."}
 MODUM_ACTIONS = {"add": "선택 축원을 모듬에 추가", "add-matching": "검색 결과 전체를 모듬에 추가",
                  "remove": "선택 축원의 모듬 소속 해제", "clear": "모듬 소속 전체 해제"}
@@ -1407,6 +1408,64 @@ class Page:
                            ("대상 축원", f"{len(chosen):,}세대"), ("변경될 소속", f"{len(changed):,}세대")])
         return self.content("모듬 소속 변경 확인", panel("변경 검토", summary + form(back, controls)), back=back)
 
+    def modum_delete_households(self):
+        title = "지정축원 일괄삭제 검토"
+        changed = "축원이나 모듬 소속이 바뀌었습니다. 삭제 대상을 다시 검토해 주세요."
+        criteria = svc.modum_filter_values(self.query)
+        source_group = self.query.get("modum", "")
+        scope = {"modum": source_group, "target": self.query.get("target", ""), **criteria}
+        back = url("/modum", **scope)
+        stage = svc.choice(self.fields.get("stage"), "삭제 작업", ("review", "confirm"))
+        confirming = stage == "confirm"
+        try:
+            if self.fields.get("scope") != "selected":
+                raise svc.RuleError("현재 목록에서 직접 선택한 축원만 삭제할 수 있습니다.")
+            plan = modum_deletion.review(self.conn, self.fields.get("household_ids", ()), criteria, source_group)
+        except svc.RuleError as exc:
+            self.error = changed if confirming else str(exc)
+            return self.content(title, "", back=back, status=409 if confirming else 422)
+
+        candidates = plan["candidates"]
+        blocked = any(candidate["blocker"] for candidate in candidates)
+        if blocked:
+            self.error = "아래 이력이 있어 선택한 축원을 일괄삭제할 수 없습니다."
+        token = ""
+        ids = [candidate["household"]["id"] for candidate in candidates]
+        if not blocked:
+            token = db.signed_review(self.conn, "modum.household_deletion", [
+                self.user["id"], self.session_token, scope, plan,
+            ])
+        if confirming:
+            supplied = self.fields.get("review_token", "")
+            if blocked or not re.fullmatch(r"[0-9a-f]{64}", supplied) or not hmac.compare_digest(supplied, token):
+                self.error = changed
+            else:
+                try:
+                    deleted = modum_deletion.apply(self.conn, ids)
+                except (svc.RuleError, sqlite3.IntegrityError):
+                    self.error = "연결된 기록을 보존하기 위해 삭제를 중단했습니다. 선택한 축원은 모두 유지됩니다."
+                else:
+                    self.record_write("household", None, "deleted", related={"deleted": deleted})
+                    return self.redirect("/modum", "modum-households-deleted", count=len(deleted), **scope)
+
+        items = [
+            (link(candidate["household"]["chukwon_no"], f'/chukwon/{candidate["household"]["id"]}'),
+             h(candidate["household"]["head_name"]), h(len(candidate["members"])), h(len(candidate["spirits"])),
+             h(" · ".join(group["name"] for group in candidate["memberships"]) or "—"),
+             h(candidate["blocker"] or "삭제 가능"))
+            for candidate in candidates
+        ]
+        body = table(("축원번호", "대주", "가족 행", "영가 행", "모듬", "확인 결과"), items)
+        if token and not confirming:
+            controls = (hidden("scope", "selected") + hidden("stage", "confirm") + hidden("review_token", token)
+                        + "".join(hidden("household_ids", household_id) for household_id in ids)
+                        + buttons(button("영구 삭제 확정", class_="danger")))
+            body += '<p class="notice">선택한 축원과 그 가족·영가 자료를 영구 삭제합니다.</p>'
+            body += form(url(modum_deletion.PATH, **scope), controls,
+                         data_confirm=f"선택한 축원 {len(ids)}세대를 영구 삭제하시겠습니까?")
+        return self.content(title, panel(f"선택한 축원 · {len(ids)}세대", body),
+                            back=back, status=409 if confirming else self.error_status())
+
     def modum(self):
         criteria = svc.modum_filter_values(self.query)
         group_id = self.query.get("modum", "")
@@ -1461,14 +1520,14 @@ class Page:
         body += panel("검색 조건", form("/modum", filters, method="get", class_="filters"))
         if can_change and choices and any(criteria.values()):
             save_filter = (field("검색 조건을 저장할 모듬", select_box, "group", (("", "모듬 선택"), *choices),
-                                 target or group_id, required=True)
+                                 target or group_id, required=True, ident="modum-filter-group")
                            + buttons(button("검색 조건 저장", name="action", value="save-filter")))
             body += panel("검색 조건 재사용", form(path, save_filter, class_="filters"))
         results = table(("선택", "축원번호", "대주", "신도 구분", "주소"), entries, "해당하는 축원이 없습니다.")
         if entries:
             change_controls = (
                 field("변경할 모듬", select_box, "group", (("", "모듬 선택"), *choices),
-                                           (self.fields or {}).get("group") or target or group_id)
+                      (self.fields or {}).get("group") or target or group_id, ident="modum-change-group")
                 + buttons(
                     button("모듬에 추가", name="action", value="add", class_="primary"),
                     button("모듬에서 빼기", name="action", value="remove"),
@@ -1479,6 +1538,9 @@ class Page:
                 button("선택 축원문 인쇄", formaction="/print/chukwon", formmethod="get", data_selection_action=True),
                 button("선택 라벨 인쇄", formaction="/print/labels", formmethod="get", data_selection_action=True),
                 button("문자 보관함에 담기", formaction="/sms", formmethod="get", data_selection_action=True),
+                button("지정축원 일괄삭제", name="stage", value="review", class_="danger",
+                       formaction=url(modum_deletion.PATH, modum=group_id, target=target, **criteria),
+                       data_selection_action=True) if is_admin else "",
             )
             results = form(
                 path, hidden("scope", "selected") + results
@@ -3007,6 +3069,7 @@ ROUTES = (
     (r"/birthdays", "birthdays", "GET"),
     (r"/birthdays/letter", "birthday_letters", "GET"),
     (r"/modum", "modum", "GET POST"),
+    (modum_deletion.PATH, "modum_delete_households", "POST"),
     (r"/modum/settings/new", "modum_settings", "GET POST"),
     (r"/modum/settings/([0-9]{1,18})", "modum_settings", "GET POST"),
     (r"/modum/([0-9]{1,18})/export\.xlsx", "modum_export", "GET"),

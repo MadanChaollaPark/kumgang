@@ -42,7 +42,7 @@ CLERK_POST = (
     "schedule_editor", "schedule_delete",
 )
 ADMIN_POST = ("remove_household", "member_action", "remove_spirit", "ledger_action",
-              "ledger_close", "receipt_void", "event_editor", "modum_settings", "admin_office",
+              "ledger_close", "receipt_void", "event_editor", "modum_settings", "modum_delete_households", "admin_office",
               "archive_household")
 ROLE_POLICY = {
     **{(name, "GET"): ROLES for name in BUSINESS_GET},

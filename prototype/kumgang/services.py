@@ -234,28 +234,35 @@ def confirm_household_flags(conn, household_id):
     conn.execute("UPDATE household SET flags_review = 0 WHERE id = ?", (household_id,))
 
 
-@writes
-def delete_household(conn, household_id):
-    get_household(conn, household_id)
+def household_delete_blocker(conn, household_id):
     if conn.execute("""
         SELECT EXISTS(SELECT 1 FROM ledger WHERE household_id = ?)
             OR EXISTS(SELECT 1 FROM payment WHERE household_id = ?)
     """, (household_id, household_id)).fetchone()[0]:
-        raise RuleError("수입·지출 또는 납부 기록이 있는 축원은 삭제할 수 없습니다. 기록을 정리하거나 관리자에게 문의해 주세요.")
+        return "수입·지출 또는 납부 기록이 있는 축원은 삭제할 수 없습니다. 기록을 정리하거나 관리자에게 문의해 주세요."
     if conn.execute("""
         SELECT 1 FROM registration WHERE household_id = ? AND status = '접수'
     """, (household_id,)).fetchone():
-        raise RuleError("진행 중인 행사 접수가 있는 축원은 삭제할 수 없습니다.")
+        return "진행 중인 행사 접수가 있는 축원은 삭제할 수 없습니다."
     if conn.execute("SELECT 1 FROM receipt WHERE household_id = ?", (household_id,)).fetchone():
-        raise RuleError("기부금영수증 발급 내역이 있는 축원은 삭제할 수 없습니다.")
+        return "기부금영수증 발급 내역이 있는 축원은 삭제할 수 없습니다."
     # Round 9 contract: linked K18/K26 records must not disappear silently with the household.
     if conn.execute("SELECT 1 FROM living_rite WHERE household_id = ?", (household_id,)).fetchone():
-        raise RuleError("생전예수재·위패 기록이 있는 축원은 삭제할 수 없습니다. 해당 기록을 먼저 정리해 주세요.")
+        return "생전예수재·위패 기록이 있는 축원은 삭제할 수 없습니다. 해당 기록을 먼저 정리해 주세요."
     if conn.execute("""
         SELECT 1 FROM memorial_plan JOIN spirit ON spirit.id = memorial_plan.spirit_id
         WHERE spirit.household_id = ?
     """, (household_id,)).fetchone():
-        raise RuleError("49재 일정이 있는 축원은 삭제할 수 없습니다. 해당 일정을 먼저 정리해 주세요.")
+        return "49재 일정이 있는 축원은 삭제할 수 없습니다. 해당 일정을 먼저 정리해 주세요."
+    return None
+
+
+@writes
+def delete_household(conn, household_id):
+    get_household(conn, household_id)
+    blocker = household_delete_blocker(conn, household_id)
+    if blocker:
+        raise RuleError(blocker)
     conn.execute("""
         UPDATE import_match SET household_id = NULL, applied_hash = COALESCE(applied_hash, file_sha256)
         WHERE household_id = ?
